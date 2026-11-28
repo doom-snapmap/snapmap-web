@@ -795,13 +795,16 @@ Doomforge, the companion import tool.
 |---|---|
 | `name`, `version`, `author`, `homepage`, `description` | What players see in the Mods tab. `name` is required. |
 | `strings` | The Toybox names and descriptions your files refer to as `#str_...`, under `"en"`: `"blue_imp_2uxk_imp_blue_name": "Blue Imp"` supplies `#str_blue_imp_2uxk_imp_blue_name`. Start each name with your folder's name so it never meets another mod's. |
-| `requirements` | Console settings the game needs while a map uses the mod. `cvars` maps a setting to its value (up to 32); `commands` holds two lists of console lines, `activate` and `deactivate` (up to 16 each, no `;`). The two settings above are needed by any mod that brings campaign-only models or images into SnapMap. |
+| `requirements` | Console settings the game needs while a map uses the mod. `cvars` maps each setting to its value. `commands` can run a list of console lines when the mod activates or deactivates. When a build detects campaign resources that SnapMap normally blocks, it fills in the two settings shown above. Published maps carry them to other players. |
 | `companions` | Helper objects that spawn with every placed copy of one of your tiles and move with it, such as the screens of a control panel. |
 | `scenes` | Where one of your scene nodes plays its scene, and which demons appear at the node when it starts. |
 | `hud` | How the ammo panel shows a weapon your mod adds, for example the campaign pistol's infinity symbol. |
 
-Snapmap+ adds one member of its own to `mod.json`, `"snapmap-plus"`, when it builds the folder.
-Leave it alone. The rest of the file, your formatting included, is never changed.
+Snapmap+ adds its identity under `"snapmap-plus"` when it builds the folder. Leave that member
+alone. The Mods tab shows the console settings in `requirements.cvars`. When you remove the
+last campaign resource and rebuild, Snapmap+ removes the settings it added and restores any
+values you had there before. Older builds kept no record of which zeros they added, so those
+zeros stay in your file.
 
 A mod can also carry its own sounds (a sound bank, or a sound decl that reuses one of the game's
 sounds), Flash movies, whole modules and virtual-texture families. The full format is in the product
