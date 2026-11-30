@@ -138,7 +138,7 @@ async function objects(mf) {
 /* Every row and object the store keeps for content, empty. Publishers and their names stay by design
  * (they go with forget-key, not with an unpublish). */
 function assertEmpty(s, where) {
-  for (const field of ['units', 'held', 'pending', 'blobs', 'packs', 'packBytes', 'claims', 'claimUnitRows', 'unitBlobRows', 'asked', 'uploads', 'dead',
+  for (const field of ['units', 'held', 'pending', 'blobs', 'packs', 'packBytes', 'claims', 'claimUnitRows', 'unitBlobRows', 'uploads', 'dead',
     'deadLater', 'slackPacks', 'slackBytes']) {
     assert.equal(s[field], 0, where + ': ' + field + ' is ' + s[field]);
   }
@@ -163,7 +163,7 @@ async function unpublished(mf) {
   assertEmpty(await purge(mf), 'after the deletion delay');
   assert.deepEqual(await objects(mf), [], 'the bucket is empty');
   assert.deepEqual(await status(mf, [unit.hash]), { [unit.hash]: 'missing' });
-  assert.equal((await mf.dispatchFetch('http://local.test/mods/unit/' + unit.hash)).status, 404);
+  assert.equal((await mf.dispatchFetch('http://local.test/mods/unit/' + unit.hash + '/archive')).status, 404);
 }
 
 /* A file two units carry survives the purge of one; it goes with the other. */

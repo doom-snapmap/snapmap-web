@@ -1,15 +1,41 @@
 export const LIMITS = Object.freeze({ post: 10, comment: 60, reaction: 120, upload: 30, preview: 120, edit: 60 });
-/* Anonymous mod store limits, per hashed client address per UTC hour. They protect the bucket and
- * its bill from abuse and are not limits on a mod: a count of new uploads, bytes of new uploads,
- * reads, and claim calls. The byte limit is soft (SOFT_MOD_LIMITS): an upload is admitted while
- * the hour's bytes are below it, whatever its own size, so a build of any size can always be
- * published, and an address that has sent that much this hour waits for the next. A build the
- * store already holds, a resumed upload and its parts count nothing. */
+/* Mod store limits, per hashed client address (and per publishing key for hourly writes). They
+ * protect the bucket and its bill from abuse: hourly counts of begins, reads, claims and uploaded
+ * bytes, plus a hard per-address UTC-day byte ceiling (mod_daily_bytes, 200 GiB/day) so minting
+ * fresh keys from one address cannot sustain unbounded storage growth. The hourly byte limit is
+ * soft (SOFT_MOD_LIMITS): an upload is admitted while the hour's bytes are below it, whatever its
+ * own size, so a large single file can still be uploaded while staying under the daily ceiling.
+ * A unit the store already holds, a resumed upload and its parts count nothing. */
 export const MOD_LIMITS = Object.freeze({
-  mod_build_put: 1024, mod_bytes: 64 * 1024 * 1024 * 1024, mod_get: 20000, mod_claim: 256,
+  mod_build_put: 1024,
+  mod_bytes: 64 * 1024 * 1024 * 1024,
+  mod_daily_bytes: 200 * 1024 * 1024 * 1024,
+  mod_get: 20000,
+  mod_claim: 256,
 });
 export const SOFT_MOD_LIMITS = new Set(['mod_bytes']);
 const HOUR_MS = 3600000;
+const DAY_MS = 86400000;
+export const MOD_WINDOWS = Object.freeze({
+  mod_build_put: HOUR_MS,
+  mod_bytes: HOUR_MS,
+  mod_daily_bytes: DAY_MS,
+  mod_get: HOUR_MS,
+  mod_claim: HOUR_MS,
+});
+
+/* The daily per-address byte ceiling a deployment uses: MODS_DAILY_BYTES_LIMIT when it is a
+ * positive whole number of bytes (local tests use a small ceiling), else 200 GiB. */
+export function modDailyBytesLimit(env) {
+  const raw = env ? env.MODS_DAILY_BYTES_LIMIT : undefined;
+  const value = typeof raw === 'string' && /^\d{1,16}$/.test(raw.trim()) ? Number(raw.trim()) : raw;
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : MOD_LIMITS.mod_daily_bytes;
+}
+
+export function modQuotaOverrides(env) {
+  const daily = modDailyBytesLimit(env);
+  return daily === MOD_LIMITS.mod_daily_bytes ? null : { mod_daily_bytes: daily };
+}
 
 /* The mod store's counters are one B-tree keyed by kind (no row id beside the key): each count is one
  * row written, not two. The previous mod_quota table remains in place. */
@@ -32,7 +58,7 @@ export function consumeQuota(storage, kind, now) {
 }
 
 // Admits every [kind, amount] entry or none of them, so a refused upload never spends its count.
-export function consumeModQuota(storage, entries, now) {
+export function consumeModQuota(storage, entries, now, overrides = null) {
   if (!Array.isArray(entries) || entries.length === 0 || entries.length > Object.keys(MOD_LIMITS).length) throw new Error('bad quota entries');
   const seen = new Set();
   for (const entry of entries) {
@@ -42,19 +68,22 @@ export function consumeModQuota(storage, entries, now) {
     if (!Number.isSafeInteger(amount) || amount < 1) throw new Error('bad quota amount');
     seen.add(kind);
   }
-  const window = Math.floor(now / HOUR_MS);
   return storage.transactionSync(() => {
-    const used = entries.map(([kind]) => {
+    const state = entries.map(([kind]) => {
+      const window = Math.floor(now / MOD_WINDOWS[kind]);
       const rows = storage.sql.exec('SELECT window, used FROM mod_hourly WHERE kind = ?', kind).toArray();
-      return rows.length && rows[0].window === window ? rows[0].used : 0;
+      const used = rows.length && rows[0].window === window ? rows[0].used : 0;
+      const limit = overrides && Object.hasOwn(overrides, kind) ? overrides[kind] : MOD_LIMITS[kind];
+      return { window, used, limit };
     });
     for (let i = 0; i < entries.length; i++) {
       const [kind, amount] = entries[i];
-      if (SOFT_MOD_LIMITS.has(kind) ? used[i] >= MOD_LIMITS[kind] : used[i] + amount > MOD_LIMITS[kind]) return { allowed: false, kind };
+      const { used, limit } = state[i];
+      if (SOFT_MOD_LIMITS.has(kind) ? used >= limit : used + amount > limit) return { allowed: false, kind };
     }
     for (let i = 0; i < entries.length; i++) {
       storage.sql.exec('INSERT INTO mod_hourly (kind, window, used) VALUES (?, ?, ?) ON CONFLICT(kind) DO UPDATE SET window = excluded.window, used = excluded.used',
-        entries[i][0], window, used[i] + entries[i][1]);
+        entries[i][0], state[i].window, state[i].used + entries[i][1]);
     }
     return { allowed: true };
   });

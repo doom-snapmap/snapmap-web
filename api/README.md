@@ -12,7 +12,7 @@ Serves the website's Community pages through GitHub Discussions on this reposito
 - `mods_publisher.js` defines publishing keys, the first-come binding of an account name to a key and the check of a signed request.
 - `mods_pack.js` holds the content-addressed storage: packs, unit archives and serving plans.
 - `mods_registry.js` and `mods_registry_store.js` hold the mod store index (units, blobs, packs, map claims, publishers, uploads in parts) and the `ModChecker` that checks each unit's uploads.
-- `wrangler.toml` binds `SESSIONS` KV, `MEDIA` and `MODS` R2, the active SQLite `WRITE_QUOTAS`, `UNIT_REGISTRY` and `MOD_CHECKER` Durable Objects and the daily purge trigger. The original `MOD_REGISTRY` remains dormant.
+- `wrangler.toml` binds `SESSIONS` KV, `MEDIA` and `MODS` R2, the active SQLite `WRITE_QUOTAS`, `UNIT_REGISTRY` and `MOD_CHECKER` Durable Objects and the daily purge trigger. It also declares the `v5-delete-mod-registry` migration to delete the dormant `ModRegistry` class (see [Production storage](#production-storage)).
 - `request_body.js` bounds request bodies before parsing or uploading.
 
 ## Working here
@@ -60,18 +60,17 @@ they use Miniflare 4.20260730.0 and never call GitHub or deployed storage.
 | `POST /community/reactions`, `/community/preview` | React to content or preview Markdown. |
 | `POST /media/upload`, `GET /media/:key` | Store or retrieve a screenshot. |
 | `POST /mods/units` | Whether the store holds each of up to 4,096 units: held, missing or removed. |
-| `GET /mods/unit/:hash`, `/mods/unit/:hash/archive[?want=<mask>]`, `/mods/blob/:sha` | A unit's manifest, a ZIP of `unit.json` and the unit's files (or the files a mask names: bit i of the base64url bytes, byte i >> 3, is the manifest's file i), or one file's bytes (ranges resume). A player's game gets a unit with the archive alone, in one request. |
+| `GET /mods/unit/:hash/archive[?want=<mask>]`, `/mods/blob/:sha` | A ZIP of `unit.json` and the unit's files (or the files a mask names: bit i of the base64url bytes, byte i >> 3, is the manifest's file i), or one file's bytes (ranges resume). A player's game gets a unit with the archive alone, in one request. |
 | `POST /mods/unit/:hash/begin`, `PUT /mods/unit/:hash/archive`, `POST /mods/unit/:hash/complete` | Upload a unit: its manifest, then the files the store lacks (signed). |
 | `POST /mods/blob/:sha/parts`, `PUT /mods/blob/:sha/parts/:n`, `POST /mods/blob/:sha/complete` | Upload one file larger than one request in parts. |
 | `POST /mods/map/claim`, `/mods/map/release` | Make, replace or release a published map's claim of units (signed, with its secret and rev). |
-| `POST /mods/unit/:hash/asked`, `POST /mods/asked` | Report a file a unit lacked, or list those reports for a publisher's claims. |
-| `POST /mods/admin/stats`, `/block`, `/unblock`, `/release-ref`, `/forget-key` | The maintainer's actions (hidden without their secret). |
+| `POST /mods/admin/stats`, `/block`, `/unblock`, `/release-ref`, `/release-by-key`, `/forget-key` | The maintainer's actions (hidden without their secret). |
 
-The `GET` reads of a unit, its archive and a blob also answer `HEAD`; a method a route does not take is
+The `GET` reads of a unit archive and a blob also answer `HEAD`; a method a route does not take is
 answered 405 with an `Allow` header. `GET /community/discussions` takes `category`, `after` and `sort`
 (`top` or `active`), and `/community/search` takes `q` (at least 2 characters; text past 200 is cut).
 
-Community write routes require a session; `/mods/*` reads are anonymous, and its writes are signed by a publishing key except the parts of an upload in parts and a player's `POST /mods/unit/:hash/asked`, which are anonymous.
+Community write routes require a session; `/mods/*` reads are anonymous, and its writes are signed by a publishing key except the parts of an upload in parts, which are anonymous.
 Every `/mods/*` answer may carry `X-Snapmap-Plus-Minimum: <version>` (see `MODS_MINIMUM_VERSION` above).
 Read `worker.js` for payloads, limits and the additional ownership or moderator checks on editing and deletion.
 
@@ -112,9 +111,9 @@ completion). No clock takes part: claims are ordered by `rev`, and an upload is 
 
 ### Storage and the deletion delay
 
-`api/mods_registry_store.js` holds the index in one `UNIT_REGISTRY` Durable Object (SQLite): units (`pending` from their
+`api/mods_registry_store.js` holds the index in one `UNIT_REGISTRY` Durable Object (SQLite, schema 6): units (`pending` from their
 begin, `held` once every blob is), the blobs each names, blobs, packs, map claims and the units they name, publishers and
-their names, asked paths (at most 256 per unit), blocked units and the delete queue. A checked unit archive is kept as
+their names, blocked units and the delete queue. Upgrading from schema 5 drops the retired `asked` table and adds day-granular retention telemetry columns (`unit.last_wanted`, `map_claim.last_asserted`) in one transaction. A checked unit archive is kept as
 it is as a pack (`pack/<unit>/<32 hex>`): each file's bytes follow the local header it arrived with, and are moved
 again only when the purge compacts the pack (below). A blob uploaded in parts is a pack of one
 (`blob/<sha>/<32 hex>`). The archive route writes `unit.json` and the unit's files in the order their bytes lie in the
@@ -122,10 +121,12 @@ packs, reusing each stored header, so one answer reads a few long R2 ranges what
 (`api/mods_pack.js`).
 
 Rows written are what the account's plan counts (100,000 a day on Workers Free, billed past the included amount on
-Workers Paid), every index a row of its own. A blob is one row (schema 5: keyed by its SHA-256, no row id and no
+Workers Paid), every index a row of its own. A blob is one row (keyed by its SHA-256, no row id and no
 index by pack, so finding a missing pack's blobs scans); a unit's link to each of its files is two (the link and its
 index by SHA-256, which every refcount and promotion reads); a purge changes each pack's counts once, not once per
-file; the schema row is written only when it changes. The hourly counters of the quota objects are one row each.
+file; the schema row is written only when it changes; retention telemetry (`last_wanted` on `POST /mods/units` and
+archive reads, `last_asserted` on publisher begin/claim) is day-granular and throttled to at most one write per UTC day
+per unit or claim. Claimed units never expire automatically. The hourly and daily counters of the quota objects are one row each.
 `api/sql_meter.js` counts what each object's SQL reads and writes (`stats.sql` of the admin stats route), and
 `tests/worker_rows_test.js` measures a publish and a download under Miniflare.
 
@@ -153,7 +154,7 @@ each file's ZIP local header (kept so the archive route serves it as uploaded), 
 Production serves an unclaimed unit for 24 hours. The scheduled purge removes it after that delay. Abandoned uploads and unnamed objects also wait a day. Local tests can shorten the unit delay with `MODS_DELETE_DELAY_MS`.
 
 What an unpublish leaves: the map's claim row and its links to units go at the release; each unit, its links to blobs,
-its asked paths, the blobs no other unit names and the packs nothing points into go at the first purge after the delay,
+the blobs no other unit names and the packs nothing points into go at the first purge after the delay,
 their objects deleted from R2 and so off the delete queue; a pack another unit still uses is compacted by that purge,
 and its old object deleted by the first purge a delay later. Publishing keys and their names stay (forget-key removes
 them). The hourly limit counters (`WRITE_QUOTAS`, below) are not store rows: each is one row per kind of limit in the
@@ -177,12 +178,20 @@ one request of at most 16 MiB; a status request names at most 4,096 units.
 Per hour, every signed write counts against its publishing key (the SHA-256 of the key names its quota object) and against
 the client's hashed address (`WRITE_QUOTAS`): 1,024 begins, 64 GiB of uploaded bytes (soft: an upload of any size is
 admitted while the hour is below it; an archive counts its length, the start of an upload in parts counts the file's
-size, its parts and completion count nothing), 256 claim calls (a claim, a release or an asked report). A begin, a claim
+size, its parts and completion count nothing), and 256 claim calls (a claim or a release). A begin, a claim
 and a release are counted against their publishing key only after the signature checks, so such a request its key did
 not sign spends nothing of that key's hour; an archive, whose signature is checked once it has arrived, is counted as it
-starts. The asked report, which is unsigned, counts against the address only. Reads count 20,000 per address
-and fail open. `POST /mods/unit/<hash>/complete` reads at most 64 KiB. A refusal is 429 with `Retry-After`. The
-numbers are the owner's to set (D45).
+starts.
+
+In addition, two abuse caps bound sustained storage growth:
+
+- **Per-address daily byte cap (`WRITE_QUOTAS`):** 200 GiB per UTC day per hashed client address across all publishing keys
+  (hard cap; local tests can lower it with `MODS_DAILY_BYTES_LIMIT`). Refusals return 429 with `Retry-After` until the next UTC day.
+- **Per-key total claimed bytes cap (`UNIT_REGISTRY`):** 20 GiB of distinct claimed unit bytes (`size + mlen`) per publishing
+  key across all its active claims (local tests can lower it with `MODS_KEY_CLAIMED_BYTES_MAX`). Shrinking or releasing an existing
+  claim is always permitted; exceeding the cap returns 429 with `Retry-After`, `claimedBytes` and `limitBytes`.
+
+Reads count 20,000 per address per hour and fail open. `POST /mods/unit/<hash>/complete` reads at most 64 KiB. A refusal is 429 with `Retry-After`. The numbers are the owner's to set (D45).
 
 ### Moderation and the maintainer
 
@@ -192,12 +201,17 @@ The admin routes take `Authorization: Bearer <MODS_ADMIN_TOKEN>` and answer 404 
   deleted, claims stop naming it, and its hash is blocked, so no upload can put it back (status `removed`, 451).
   Players who already have it keep it. `POST /mods/admin/unblock {unit}` lifts the block.
 - `POST /mods/admin/release-ref {ref}` releases every claim of one published item, at its publisher's request (D42).
+- `POST /mods/admin/release-by-key {key}` releases every claim created or last updated by one publishing key in a single
+  transaction, placing any uniquely claimed units into their normal 24-hour deletion delay while leaving units still
+  claimed by other keys untouched.
 - `POST /mods/admin/forget-key {key}` deletes a publishing key's record and its name binding, freeing the name for the
   next key that presents it; the key's claims stay, since their secrets authorise them (SPEC 4.4).
 - `POST /mods/admin/stats` says what the store holds: units (held, pending, claimed, unclaimed), blobs, packs and their
   bytes, claims, `claimUnitRows` (claims' links to units), `unitBlobRows` (units' links to blobs), publishers, names,
-  blocked units, asked paths, uploads in parts, `dead` (objects queued for deletion), `deadLater` (compacted packs' old
-  objects in their delay) and `slackBytes` in `slackPacks` packs (bytes nothing uses, which the next purge compacts).
+  blocked units, uploads in parts, `dead` (objects queued for deletion), `deadLater` (compacted packs' old
+  objects in their delay), `slackBytes` in `slackPacks` packs (bytes nothing uses, which the next purge compacts), and
+  `retention` (day-granular `wanted` oldest/newest and 12/24-month stale unit/byte counts, plus `asserted` oldest/newest
+  and 12/24-month stale claim counts).
 
 The retired routes of earlier stores (`/mods/build/*`, `/mods/bundle/*`, `/mods/author/*`, `/mods/claim`,
 `/mods/release`, `/mods/missing`, `PUT /mods/blob/<sha>`) answer 410 with "This version of Snapmap+ cannot use the mod
@@ -205,6 +219,8 @@ store; run the Snapmap+ installer to update."
 
 ### Production storage
 
-The unit index uses its own SQLite namespace. The original bundle namespace retains its claims and their secret digests. The Worker leaves those tables untouched. Previously issued bundle URLs answer 410. A missing unit hash answers 404 and can be uploaded by a publisher. A moderated unit answers 451.
+The unit index uses its own SQLite namespace (`UNIT_REGISTRY`). Previously issued bundle URLs answer 410. A missing unit archive answers 404 and can be uploaded by a publisher. A moderated unit answers 451.
 
-Keep the existing Worker name, route, session namespace, media bucket and secrets. The unit store uses the normal `snapmap-plus-mods` bucket. Inspect or clear old mod objects separately while publishing is paused. Screenshots and attachments live in `snapmap-plus-media`. A replacement Worker version must retain the class migrations and bindings already applied. Reverting Worker code cannot restore removed mod objects.
+> **Irreversible `v5-delete-mod-registry` migration:** `wrangler.toml` declares `deleted_classes = ["ModRegistry"]` in migration tag `v5-delete-mod-registry` to retire the dormant v1 bundle registry. Deploying this migration to production **irreversibly deletes all v1 bundle records** stored in `ModRegistry` (v1 clients already receive 410). Applying this migration to production is gated on explicit maintainer deploy approval; staging and local tests do not touch production storage.
+
+Keep the existing Worker name, route, session namespace, media bucket and secrets. The unit store uses the normal `snapmap-plus-mods` bucket. Inspect or clear old mod objects separately while publishing is paused. Screenshots and attachments live in `snapmap-plus-media`. A replacement Worker version must retain the class migration tags `v1` through `v5` in order. Reverting Worker code cannot restore removed mod objects or deleted Durable Object namespaces.

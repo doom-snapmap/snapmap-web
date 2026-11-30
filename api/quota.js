@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { initializeQuota, consumeQuota, consumeModQuota } from './quota_store.js';
+import { initializeQuota, consumeQuota, consumeModQuota, modQuotaOverrides } from './quota_store.js';
 import { meteredStorage } from './sql_meter.js';
 
 // One object coordinates every session belonging to the same GitHub account,
@@ -18,7 +18,7 @@ export class CommunityQuota extends DurableObject {
   }
 
   consumeMods(entries) {
-    return consumeModQuota(this.s, entries, Date.now());
+    return consumeModQuota(this.s, entries, Date.now(), modQuotaOverrides(this.env));
   }
 
   // The rows this object's SQL read and wrote since it started (sql_meter.js).

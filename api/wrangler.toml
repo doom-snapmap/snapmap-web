@@ -36,11 +36,6 @@ new_sqlite_classes = ["CommunityQuota"]
 bucket_name = "snapmap-plus-mods"
 binding = "MODS"
 
-# Retain the original bundle registry and its records.
-[[durable_objects.bindings]]
-name = "MOD_REGISTRY"
-class_name = "ModRegistry"
-
 [[migrations]]
 tag = "v2-mod-registry"
 new_sqlite_classes = ["ModRegistry"]
@@ -64,9 +59,11 @@ class_name = "UnitRegistry"
 tag = "v4-unit-registry"
 new_sqlite_classes = ["UnitRegistry"]
 
-# Historical bundle takedowns. Unit moderation is recorded in UnitRegistry.
-[vars]
-MODS_BLOCKED = "[]"
+# Retire the dormant v1 bundle registry (ModRegistry). Applying this migration in production
+# irreversibly deletes all v1 bundle records; v1 clients already receive 410.
+[[migrations]]
+tag = "v5-delete-mod-registry"
+deleted_classes = ["ModRegistry"]
 
 # Daily purge of units no claim has named for 24 hours, of uploads in parts abandoned
 # for a day and of objects no row names (scheduled handler in worker.js).

@@ -131,15 +131,14 @@ async function run() {
       await res.arrayBuffer();
       return 4;
     });
-    await measure(mf, key, 'download, file by file: status, manifest, ' + FILES + ' files', results, async () => {
+    await measure(mf, key, 'download, file by file: status, ' + FILES + ' files', results, async () => {
       await (await post(mf, '/mods/units', JSON.stringify({ units: [unit.hash] }))).arrayBuffer();
-      await (await get(mf, '/mods/unit/' + unit.hash)).arrayBuffer();
       for (const f of unit.files) {
         const res = await get(mf, '/mods/blob/' + f.sha256);
         assert.equal(res.status, 200);
         await res.arrayBuffer();
       }
-      return 2 + FILES;
+      return 1 + FILES;
     });
     await measure(mf, key, 'download, one request: status, the archive', results, async () => {
       await (await post(mf, '/mods/units', JSON.stringify({ units: [unit.hash] }))).arrayBuffer();

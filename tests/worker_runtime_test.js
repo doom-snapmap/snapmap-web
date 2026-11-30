@@ -12,20 +12,21 @@ const sidA = 'a'.repeat(64), sidB = 'b'.repeat(64), sidC = 'c'.repeat(64);
 const image = new Uint8Array(16);
 image.set([0x89, 0x50, 0x4e, 0x47]);
 
-function community(legacy = false) {
+const TOKEN = randomBytes(24).toString('hex');
+
+function community(extraBindings = {}) {
   return new Miniflare({
     name: 'community-runtime-test',
-    modules: true, modulesRoot: root, scriptPath: path.join(root, legacy ? 'tests/fixtures/bundle_registry.js' : 'api/worker.js'),
+    modules: true, modulesRoot: root, scriptPath: path.join(root, 'api/worker.js'),
     modulesRules: [{ type: 'ESModule', include: ['**/*.js'] }],
     compatibilityDate: '2026-07-01',
-    durableObjects: legacy ? { MOD_REGISTRY: { className: 'ModRegistry', useSQLite: true } } : {
-                      MOD_REGISTRY: { className: 'ModRegistry', useSQLite: true },
-                      WRITE_QUOTAS: { className: 'CommunityQuota', useSQLite: true },
+    durableObjects: { WRITE_QUOTAS: { className: 'CommunityQuota', useSQLite: true },
                       UNIT_REGISTRY: { className: 'UnitRegistry', useSQLite: true },
                       MOD_CHECKER: { className: 'ModChecker', useSQLite: true } },
     durableObjectsPersist: path.join(scratch, 'quotas'),
     kvPersist: path.join(scratch, 'sessions'), r2Persist: path.join(scratch, 'buckets'),
     kvNamespaces: ['SESSIONS'], r2Buckets: ['MEDIA', 'MODS'],
+    bindings: { MODS_ADMIN_TOKEN: TOKEN, ...extraBindings },
     outboundService: () => { throw new Error('unexpected external request'); },
   });
 }
@@ -49,33 +50,29 @@ async function registry(mf, name) {
 
 async function run() {
   const hash = 'e'.repeat(64);
-  let before;
-  let mf = community(true);
+  let mf = community();
   try {
     await seed(mf);
     await (await mf.getR2Bucket('MEDIA')).put('legacy-screen.png', image, { httpMetadata: { contentType: 'image/png' } });
-    before = await (await registry(mf, 'MOD_REGISTRY')).seed(hash);
-    assert.ok(JSON.parse(before).rows.every(table => table.length === 1));
-  } finally { await mf.dispose(); }
-
-  mf = community();
-  try {
     assert.deepEqual((await (await mf.getR2Bucket('MODS')).list()).objects, []);
     const index = await registry(mf, 'UNIT_REGISTRY');
     const stats = await index.stats();
     for (const key of ['units', 'blobs', 'packs', 'claims', 'publishers', 'names', 'blocked']) assert.equal(stats[key], 0, key);
+    assert.equal('asked' in stats, false, 'asked counter removed');
+    assert.equal(stats.retention.wanted.stale12mUnits, 0);
+    assert.equal(stats.retention.asserted.stale12mClaims, 0);
     const status = await mf.dispatchFetch('http://local.test/mods/units', { method: 'POST', body: JSON.stringify({ units: [hash] }) });
     assert.deepEqual(await status.json(), { [hash]: 'missing' });
     assert.equal((await mf.dispatchFetch('http://local.test/mods/bundle/' + hash)).status, 410);
     assert.equal((await mf.dispatchFetch('http://local.test/mods/unit/' + hash)).status, 404);
+    assert.equal((await mf.dispatchFetch('http://local.test/mods/unit/' + hash + '/asked', { method: 'POST', body: '{}' })).status, 404);
+    assert.equal((await mf.dispatchFetch('http://local.test/mods/asked', { method: 'POST', body: '{}' })).status, 404);
     const mediaResponse = await mf.dispatchFetch('http://local.test/media/legacy-screen.png');
     assert.equal(mediaResponse.status, 200);
     assert.equal(mediaResponse.headers.get('content-type'), 'image/png');
     assert.deepEqual(new Uint8Array(await mediaResponse.arrayBuffer()), image);
     const account = await mf.dispatchFetch('http://local.test/auth/me', { headers: { Authorization: 'Bearer ' + sidA } });
     assert.deepEqual(await account.json(), { login: 'tester' });
-    const old = await registry(mf, 'MOD_REGISTRY');
-    await assert.rejects(async () => old.snapshot(), /does not implement|not implemented|no such method|method.*exist/i);
     const replies = await Promise.all(Array.from({ length: 45 }, (_, i) => upload(mf, i % 2 ? sidA : sidB)));
     assert.equal(replies.filter(response => response.status === 200).length, 30);
     assert.equal(replies.filter(response => response.status === 429).length, 15);
@@ -100,14 +97,10 @@ async function run() {
   try { unit = await mods(mf); } finally { await mf.dispose(); }
   mf = community();
   try { await modsAfterRestart(mf, unit); } finally { await mf.dispose(); }
+  await capsInRuntime();
 
-  mf = community(true);
-  try {
-    assert.equal(await (await registry(mf, 'MOD_REGISTRY')).snapshot(), before);
-  } finally { await mf.dispose(); }
-  console.log('worker cutover: original bundle tables, claims, sessions and media preserved; fresh unit namespace served and persisted');
-  console.log('worker runtime: concurrent per-account quotas, restart persistence and R2 passed');
-  console.log('worker runtime: mod store units (begin, an archive, a file in parts, status, manifest, blob and archive ranges, claim, release after a restart) passed');
+  console.log('worker runtime: sessions, media, retired routes, concurrent per-account quotas, restart persistence and R2 passed');
+  console.log('worker runtime: mod store units (begin, archive, file in parts, status, blob and archive ranges, claim, retention stats, release-by-key after restart, abuse caps) passed');
 }
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const { generateKeyPairSync, sign: nodeSign } = require('node:crypto');
@@ -204,9 +197,10 @@ async function mods(mf) {
   await res.arrayBuffer();
   res = await mf.dispatchFetch('http://local.test/mods/units', { method: 'POST', body: JSON.stringify({ units: [unit.hash] }) });
   assert.deepEqual(await json(res), { [unit.hash]: 'held' });
-  /* Reads. */
+  /* Reads: manifest-only route is retired (404), blob and archive ranges work. */
   res = await mf.dispatchFetch('http://local.test/mods/unit/' + unit.hash);
-  assert.equal(sha(Buffer.from(await res.arrayBuffer())), unit.hash);
+  assert.equal(res.status, 404);
+  await res.arrayBuffer();
   res = await mf.dispatchFetch('http://local.test/mods/blob/' + bigSha, { headers: { Range: 'bytes=16777000-' } });
   assert.equal(res.status, 206);
   assert.deepEqual(Buffer.from(await res.arrayBuffer()), big.subarray(16777000));
@@ -219,23 +213,69 @@ async function mods(mf) {
   }
   res = await mf.dispatchFetch('http://local.test/mods/unit/' + unit.hash + '/archive', { headers: { Range: 'bytes=1000-' } });
   assert.deepEqual(Buffer.from(await res.arrayBuffer()), whole.subarray(1000));
-  /* Claim, release. */
+  /* Claim, retention telemetry in admin stats. */
   res = await send(mf, key, 'POST', '/mods/map/claim', JSON.stringify({ ref: 'item', units: [unit.hash], secret: 'a'.repeat(64), rev: 1 }));
   assert.equal(res.status, 201, await res.clone().text());
   await res.arrayBuffer();
-  return unit;
+  res = await mf.dispatchFetch('http://local.test/mods/admin/stats', { method: 'POST', body: '{}', headers: { Authorization: 'Bearer ' + TOKEN } });
+  assert.equal(res.status, 200);
+  const stats = await json(res);
+  assert.ok(Number.isSafeInteger(stats.retention.wanted.newest) && stats.retention.wanted.newest > 0);
+  assert.ok(Number.isSafeInteger(stats.retention.asserted.newest) && stats.retention.asserted.newest > 0);
+  return { unit, key };
 }
 
-async function modsAfterRestart(mf, unit) {
+async function modsAfterRestart(mf, { unit, key }) {
   let res = await mf.dispatchFetch('http://local.test/mods/units', { method: 'POST', body: JSON.stringify({ units: [unit.hash] }) });
   assert.deepEqual(await json(res), { [unit.hash]: 'held' }, 'the index survives a restart');
-  const key = makeKey();
-  res = await send(mf, key, 'POST', '/mods/map/release', JSON.stringify({ ref: 'item', secret: 'a'.repeat(64), rev: 2 }));
-  assert.equal(res.status, 204, await res.clone().text());
-  /* Within the deletion delay the unit is still served. */
-  res = await mf.dispatchFetch('http://local.test/mods/unit/' + unit.hash);
+  /* Admin release-by-key releases the claim cleanly across restart. */
+  res = await mf.dispatchFetch('http://local.test/mods/admin/release-by-key', { method: 'POST', body: JSON.stringify({ key: key.pub }),
+    headers: { Authorization: 'Bearer ' + TOKEN } });
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.deepEqual(await json(res), { claims: 1 });
+  /* Within the deletion delay the unit archive is still served. */
+  res = await mf.dispatchFetch('http://local.test/mods/unit/' + unit.hash + '/archive');
   assert.equal(res.status, 200);
   await res.arrayBuffer();
+}
+
+async function capsInRuntime() {
+  const u1 = makeUnit({ 'entities/cap1.decl': Buffer.alloc(400, 1) }, 'entities/cap1');
+  const u2 = makeUnit({ 'entities/cap2.decl': Buffer.alloc(400, 2) }, 'entities/cap2');
+  const a1 = zip([{ name: 'unit.json', data: u1.manifest }, { name: 'entities/cap1.decl', data: u1.bytes['entities/cap1.decl'] }]);
+  const a2 = zip([{ name: 'unit.json', data: u2.manifest }, { name: 'entities/cap2.decl', data: u2.bytes['entities/cap2.decl'] }]);
+  const mf = new Miniflare({
+    name: 'caps-runtime-test', modules: true, modulesRoot: root, scriptPath: path.join(root, 'api/worker.js'),
+    modulesRules: [{ type: 'ESModule', include: ['**/*.js'] }], compatibilityDate: '2026-07-01',
+    durableObjects: { WRITE_QUOTAS: { className: 'CommunityQuota', useSQLite: true },
+                      UNIT_REGISTRY: { className: 'UnitRegistry', useSQLite: true },
+                      MOD_CHECKER: { className: 'ModChecker', useSQLite: true } },
+    durableObjectsPersist: path.join(scratch, 'caps-do'), r2Persist: path.join(scratch, 'caps-r2'),
+    kvNamespaces: ['SESSIONS'], r2Buckets: ['MEDIA', 'MODS'],
+    bindings: { MODS_DAILY_BYTES_LIMIT: String(a1.length + 100), MODS_KEY_CLAIMED_BYTES_MAX: String(400 + u1.manifest.length + 100) },
+    outboundService: () => { throw new Error('unexpected external request'); },
+  });
+  try {
+    const key = makeKey();
+    assert.equal((await send(mf, key, 'POST', '/mods/unit/' + u1.hash + '/begin', u1.manifest)).status, 200);
+    assert.equal((await send(mf, key, 'PUT', '/mods/unit/' + u1.hash + '/archive', a1,
+      { 'Content-Type': 'application/zip', 'Content-Length': String(a1.length) })).status, 201);
+    assert.equal((await send(mf, key, 'POST', '/mods/unit/' + u2.hash + '/begin', u2.manifest)).status, 200);
+    // Second archive from same IP trips MODS_DAILY_BYTES_LIMIT with 429 + Retry-After.
+    const overDaily = await send(mf, key, 'PUT', '/mods/unit/' + u2.hash + '/archive', a2,
+      { 'Content-Type': 'application/zip', 'Content-Length': String(a2.length) });
+    assert.equal(overDaily.status, 429);
+    assert.ok(Number(overDaily.headers.get('Retry-After')) > 0);
+    await overDaily.arrayBuffer();
+    // Upload u2 from another IP so both units are held, then trip MODS_KEY_CLAIMED_BYTES_MAX on claim.
+    assert.equal((await send(mf, key, 'PUT', '/mods/unit/' + u2.hash + '/archive', a2,
+      { 'Content-Type': 'application/zip', 'Content-Length': String(a2.length), 'CF-Connecting-IP': '198.51.100.88' })).status, 201);
+    assert.equal((await send(mf, key, 'POST', '/mods/map/claim', JSON.stringify({ ref: 'cap-1', units: [u1.hash], secret: 'a'.repeat(64), rev: 1 }))).status, 201);
+    const overKey = await send(mf, key, 'POST', '/mods/map/claim', JSON.stringify({ ref: 'cap-2', units: [u2.hash], secret: 'b'.repeat(64), rev: 1 }));
+    assert.equal(overKey.status, 429);
+    assert.ok(Number(overKey.headers.get('Retry-After')) > 0);
+    await overKey.arrayBuffer();
+  } finally { await mf.dispose(); }
 }
 
 run().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => {

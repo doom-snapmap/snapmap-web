@@ -32,7 +32,7 @@ async function loadWorker(name) {
   source = source.replace('./request_body.js', bodyURL).replace('./mods_store.js', modsURL);
   // The Cloudflare-only class exports are exercised by worker_runtime_test.js.
   source = source.replace("export { CommunityQuota } from './quota.js';", '');
-  source = source.replace("export { ModRegistry, UnitRegistry, ModChecker } from './mods_registry.js';", '');
+  source = source.replace("export { UnitRegistry, ModChecker } from './mods_registry.js';", '');
   return (await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))).default;
 }
 

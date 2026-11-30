@@ -15,7 +15,7 @@ When the product's client changes:
 2. Run the product's own client against it: `unit_roundtrip store=http://127.0.0.1:8799 work=<folder> mod=<a built pack>`
    `doom=<install> names=<two placed names> placed=<the entity map 1 places>` (the product's `tests/unit_roundtrip.c`,
    built by its `tests/run-tests.ps1`). It publishes two units with a P-256 key, downloads one into a clean cache and
-   composes it, remixes it with a second key, reports and lists an asked path and releases every claim.
+   composes it, remixes it with a second key and releases every claim.
 3. Compare `record.json` with `client.json`: every request shape (method, path, headers,
    body keys) and every status and answer the client read must be one `client.json` describes.
    Update `client.json` (its `product.commit`, the routes and `recorded`) and the Worker in the

@@ -4,7 +4,7 @@
     "repository": "doom-snapmap/snapmap-plus",
     "branch": "owner-be1 (c5fd4da4)",
     "files": ["src/backend/modnet.c", "src/backend/modnet.h", "src/backend/modcache.c", "src/backend/modkey.c", "src/backend/modzip.c", "src/backend/modunit.c", "src/backend/modclaim.c", "src/backend/modpublish.c"],
-    "recorded": "2026-11-18, tests/unit_roundtrip.c (the product's modcache.c, modnet.c, modkey.c, modzip.c and modunit.c linked unchanged) against this Worker under Miniflare and against the staging Worker: two units of the two-demon pack published with a P-256 key, a second player's download into a clean cache, a remix claim with a second key, a report of a missing file, the asked list, three releases. Read again 2026-11-19 from owner-ds6 (R-DS6): a unit arrives in one archive request, unit.json bringing its manifest, with a mask of the files the player lacks; the client no longer asks for a manifest alone. Recorded again 2026-11-23 from owner-be1 c5fd4da4 (R-BE1, DS-T): tests/claim_roundtrip.c, the publisher's side (modclaim.c: a plan of status and begin, an upload, claims at rev 1, 2 and after a stale 409, a queued claim sent at the next start, the asked list, releases, one already released) and a player's clean cache fetching a row of two units at once, against this Worker under Miniflare: the same eleven kinds of exchange."
+    "recorded": "2026-11-18, tests/unit_roundtrip.c (the product's modcache.c, modnet.c, modkey.c, modzip.c and modunit.c linked unchanged) against this Worker under Miniflare and against the staging Worker: two units of the two-demon pack published with a P-256 key, a second player's download into a clean cache, a remix claim with a second key, three releases. Read again 2026-11-19 from owner-ds6 (R-DS6): a unit arrives in one archive request, unit.json bringing its manifest, with a mask of the files the player lacks; the client no longer asks for a manifest alone. Recorded again 2026-11-23 from owner-be1 c5fd4da4 (R-BE1, DS-T): tests/claim_roundtrip.c, the publisher's side (modclaim.c: a plan of status and begin, an upload, claims at rev 1, 2 and after a stale 409, a queued claim sent at the next start, releases, one already released) and a player's clean cache fetching a row of two units at once, against this Worker under Miniflare. Updated 2026-11-30 (W1): retired the asked and askedList routes."
   },
   "transport": {
     "accept": "application/json, application/octet-stream",
@@ -85,16 +85,6 @@
       "request": { "method": "POST", "path": "/mods/map/release", "headers": { "content-type": "application/json", "signed": true }, "body": { "ref": "string", "rev": "integer>=1", "secret": "hex64" } },
       "accepts": { "status": [204] },
       "means": { "404": "no such claim", "409 with rev": "stale" }
-    },
-    "asked": {
-      "source": "modnet_unit_asked",
-      "request": { "method": "POST", "path": "/mods/unit/<hash>/asked", "headers": { "content-type": "application/json" }, "body": { "path": "string" } },
-      "accepts": { "status": [204] }
-    },
-    "askedList": {
-      "source": "modnet_asked_units",
-      "request": { "method": "POST", "path": "/mods/asked", "headers": { "content-type": "application/json", "signed": true }, "body": { "claims": [ { "ref": "string", "secret": "hex64" } ] } },
-      "accepts": { "status": [200], "body": { "asked": [ { "unit": "hex64", "root": "string", "path": "string" } ] } }
     }
   }
 }

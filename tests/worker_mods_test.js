@@ -21,7 +21,7 @@ const publisherURL = dataURL(read('mods_publisher.js'));
 const modsURL = dataURL(read('mods_store.js').replace('./request_body.js', bodyURL).replace('./mods_pack.js', packURL)
   .replace('./mods_publisher.js', publisherURL));
 const workerURL = dataURL(read('worker.js').replace('./request_body.js', bodyURL).replace('./mods_store.js', modsURL)
-  .replace("export { CommunityQuota } from './quota.js';", '').replace("export { ModRegistry, UnitRegistry, ModChecker } from './mods_registry.js';", ''));
+  .replace("export { CommunityQuota } from './quota.js';", '').replace("export { UnitRegistry, ModChecker } from './mods_registry.js';", ''));
 const modsModule = import(modsURL);
 const workerModule = import(workerURL);
 const quotaModule = import(dataURL(read('quota_store.js')));
@@ -71,9 +71,11 @@ if (!globalThis.crypto.DigestStream) {
 
 function sqliteStorage() {
   const db = new DatabaseSync(':memory:');
+  const writes = [];
   return {
-    db,
+    db, writes,
     sql: { exec(query, ...bindings) {
+      if (/^\s*(INSERT|UPDATE|DELETE)\b/i.test(query)) writes.push(query);
       const rows = db.prepare(query).all(...bindings);
       return { toArray: () => rows };
     } },
@@ -190,30 +192,32 @@ function memoryBucket() {
 }
 
 async function modsEnv(extra = {}) {
-  const { initializeQuota, consumeModQuota } = await quotaModule;
+  const { initializeQuota, consumeModQuota, modQuotaOverrides } = await quotaModule;
   const r = await registryModule;
-  const clock = { offset: 0, now() { return Date.now() + this.offset; } };
+  const clock = { offset: 0, base: null, now() { return (this.base ?? Date.now()) + this.offset; } };
   const quotaObjects = new Map();
   const names = [];
   const s = sqliteStorage();
   r.initializeRegistry(s);
   const now = () => clock.now();
+  const quotaOverrides = modQuotaOverrides(extra);
+  const maxKeyClaimed = r.keyClaimedBytesMax(extra);
   /* The methods of mods_registry.js UnitRegistry, on the same functions, with the test's clock. */
   const methods = {
-    unitStatus: h => r.unitStatus(s, h), unitRow: h => r.unitRow(s, h), unitServed: (h, b) => r.unitServed(s, h, b),
+    unitStatus: h => r.unitStatus(s, h, now()), unitRow: h => r.unitRow(s, h), unitServed: (h, b) => r.unitServed(s, h, b, now()),
     beginUnit: u => r.beginUnit(s, u, now()), unitBlobs: h => r.unitBlobs(s, h),
     commitUnitArchive: (h, o, n, b) => r.commitUnitArchive(s, h, o, n, b, now()), completeUnit: h => r.completeUnit(s, h, now()),
     blobWanted: (sha, n) => r.blobWanted(s, sha, n), commitBlob: (sha, n, c, o) => r.commitBlob(s, sha, n, c, o, now()),
     blobLocation: sha => r.blobLocation(s, sha), markBroken: o => r.markBroken(s, o, now()), purgeUnits: l => r.purgeUnits(s, now(), l),
     compactionPlan: l => r.compactionPlan(s, l), switchPack: q => r.switchPack(s, q, now()), dueDead: l => r.dueDead(s, now(), l),
-    claim: q => r.claimUnits(s, q, now()), release: q => r.releaseClaim(s, q, now()), claimRev: (a, b) => r.claimRev(s, a, b),
-    releaseRef: ref => r.releaseRef(s, ref, now()), reportAsked: (h, p) => r.reportAsked(s, h, p, now()), listAsked: c => r.listAsked(s, c),
-    publisherSeen: (k, n, f) => r.publisherSeen(s, k, n, f, now()), publisher: k => r.publisherRow(s, k), forgetKey: k => r.forgetKey(s, k),
+    claim: q => r.claimUnits(s, q, now(), maxKeyClaimed), release: q => r.releaseClaim(s, q, now()),
+    releaseRef: ref => r.releaseRef(s, ref, now()), releaseByKey: k => r.releaseByKey(s, k, now()),
+    publisherSeen: (k, n, f) => r.publisherSeen(s, k, n, f, now()), forgetKey: k => r.forgetKey(s, k),
     block: (h, why) => r.blockUnit(s, h, why, now()), unblock: h => r.unblockUnit(s, h),
     uploadSession: (sha, n) => r.uploadSession(s, sha, n), openUpload: q => r.openUpload(s, q, now()),
     recordPart: (sha, n, u, p, e) => r.recordPart(s, sha, n, u, p, e, now()), closeUpload: (sha, n, u) => r.closeUpload(s, sha, n, u),
     abandonUploads: l => r.abandonUploads(s, now(), l), deadObjects: l => r.deadObjects(s, l), forgetDead: o => r.forgetDead(s, o),
-    unnamedObjects: k => r.unnamedObjects(s, k), stats: () => r.storeStats(s),
+    unnamedObjects: k => r.unnamedObjects(s, k), stats: () => r.storeStats(s, now()),
     meta: (key, value) => {
       if (value !== undefined) { s.sql.exec('INSERT INTO store_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', key, String(value)); return true; }
       return s.sql.exec('SELECT value FROM store_meta WHERE key = ?', key).toArray()[0]?.value ?? null;
@@ -229,7 +233,7 @@ async function modsEnv(extra = {}) {
       get(name) {
         if (!quotaObjects.has(name)) { const q = sqliteStorage(); initializeQuota(q); quotaObjects.set(name, q); }
         const q = quotaObjects.get(name);
-        return { consumeMods: async entries => consumeModQuota(q, entries, clock.now()) };
+        return { consumeMods: async entries => consumeModQuota(q, entries, clock.now(), quotaOverrides) };
       },
     },
     UNIT_REGISTRY: { idFromName(name) { assert.equal(name, 'registry'); return name; }, get() { return stub; } },
@@ -429,11 +433,10 @@ test('a unit is begun, its missing files sent in one archive, and served: status
   assert.deepEqual(await put.json(), { held: true });
   assert.deepEqual(await status(env, [unit.hash]), { [unit.hash]: 'held' });
 
+  /* Manifest-only GET /mods/unit/<hash> is retired (players fetch the archive). */
   const manifest = await fetchWorker(env, call('GET', '/mods/unit/' + unit.hash));
-  assert.equal(manifest.status, 200);
-  assert.equal(manifest.headers.get('Content-Type'), 'application/json');
-  assert.ok(manifest.headers.get('Cache-Control').includes('immutable'));
-  assert.equal(sha(Buffer.from(await manifest.arrayBuffer())), unit.hash);
+  assert.equal(manifest.status, 404);
+  assertSentence((await manifest.json()).error, 'manifest-only route retired');
 
   const skin = sha(Buffer.alloc(70000, 3));
   const blob = await fetchWorker(env, call('GET', '/mods/blob/' + skin));
@@ -662,7 +665,7 @@ test('the deletion delay: an unclaimed unit is kept and served 24 hours, a claim
   const purged = await purgeMods(env);
   assert.equal(purged.units, 1);
   assert.deepEqual(await status(env, [a.hash, b.hash]), { [a.hash]: 'missing', [b.hash]: 'held' });
-  assert.equal((await fetchWorker(env, call('GET', '/mods/unit/' + a.hash))).status, 404);
+  assert.equal((await fetchWorker(env, call('GET', '/mods/unit/' + a.hash + '/archive'))).status, 404);
   assert.equal((await fetchWorker(env, call('GET', '/mods/blob/' + sha(shared)))).status, 200);
   assert.equal((await fetchWorker(env, call('GET', '/mods/blob/' + sha(Buffer.from('a'))))).status, 404);
   /* A unit begun and never claimed goes the same way. */
@@ -764,7 +767,6 @@ test('moderation removes a unit: 451 everywhere, no upload puts it back, a claim
   const blocked = await admin(env, 'block', { unit: bad.hash, reason: 'test' });
   assert.equal(blocked.status, 200);
   assert.deepEqual(await status(env, [bad.hash, good.hash]), { [bad.hash]: 'removed', [good.hash]: 'held' });
-  assert.equal((await fetchWorker(env, call('GET', '/mods/unit/' + bad.hash))).status, 451);
   assert.equal((await fetchWorker(env, call('GET', '/mods/unit/' + bad.hash + '/archive'))).status, 451);
   assert.equal((await fetchWorker(env, call('GET', '/mods/blob/' + sha(Buffer.from('bad'))))).status, 404);
   const again = await fetchWorker(env, signedCall(key, 'POST', '/mods/unit/' + bad.hash + '/begin', bad.manifest));
@@ -808,25 +810,192 @@ test('the account name binds first come, first served; forget-key frees it', asy
   assert.equal(row(other), null);
 });
 
-test('asked paths: a well-formed path the unit lacks, at most 256 per unit; the publisher reads them by claim', async () => {
+test('retired asked routes return 404 cleanly and the asked table is absent', async () => {
   const env = await modsEnv();
   const key = makeKey();
   const u = makeUnit({ 'entities/a.decl': 'a' }, { name: 'entities/a' });
   await publishUnit(env, key, u);
-  let from = 0;
-  const ask = p => fetchWorker(env, call('POST', '/mods/unit/' + u.hash + '/asked', { body: JSON.stringify({ path: p }), headers: { 'CF-Connecting-IP': '192.0.2.' + (from++ % 250) } }));
-  assert.equal((await ask('materials/a_skin.decl')).status, 204);
-  assert.equal((await ask('entities/a.decl')).status, 400, 'the unit holds it');
-  assert.equal((await ask('../x')).status, 400);
-  assert.equal((await ask('generated/decls/x.decl')).status, 400, 'not a mod path');
-  assert.equal((await fetchWorker(env, call('POST', '/mods/unit/' + 'e'.repeat(64) + '/asked', { body: JSON.stringify({ path: 'images/x.bimage' }) }))).status, 404);
-  for (let i = 0; i < 300; i++) await ask('images/m' + i + '.bimage');
-  assert.equal(env.storage.sql.exec('SELECT count(*) AS n FROM asked').toArray()[0].n, 256);
   assert.equal((await claim(env, key, 'm', [u.hash], SECRET_A, 1)).status, 201);
-  const list = await fetchWorker(env, signedJson(key, '/mods/asked', { claims: [{ ref: 'm', secret: SECRET_A }, { ref: 'other', secret: SECRET_B }] }));
-  const got = await list.json();
-  assert.equal(got.asked.length, 256);
-  assert.deepEqual(got.asked[0], { unit: u.hash, root: 'entities/a', path: 'materials/a_skin.decl' });
+  const report = await fetchWorker(env, call('POST', '/mods/unit/' + u.hash + '/asked', { body: JSON.stringify({ path: 'materials/a_skin.decl' }) }));
+  assert.equal(report.status, 404);
+  assertSentence((await report.json()).error, 'unit asked retired');
+  const list = await fetchWorker(env, signedJson(key, '/mods/asked', { claims: [{ ref: 'm', secret: SECRET_A }] }));
+  assert.equal(list.status, 404);
+  assertSentence((await list.json()).error, 'asked list retired');
+  const tables = env.storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table'").toArray().map(r => r.name);
+  assert.equal(tables.includes('asked'), false, 'asked table is not created');
+  const stats = await (await admin(env, 'stats')).json();
+  assert.equal('asked' in stats, false, 'asked counter is removed from stats');
+});
+
+test('per-address daily byte cap refuses uploads across keys with 429 and resets on the next UTC day', async () => {
+  const u1 = makeUnit({ 'entities/d1.decl': 'a'.repeat(300) });
+  const u2 = makeUnit({ 'entities/d2.decl': 'b'.repeat(600) });
+  const u3 = makeUnit({ 'entities/d3.decl': 'c'.repeat(300) });
+  const arch1 = unitZip(u1, [...u1.blobs.keys()]);
+  const arch2 = unitZip(u2, [...u2.blobs.keys()]);
+  const cap = arch2.length + 100;   // each archive fits alone, but arch1 + arch2 exceeds cap
+  assert.ok(arch1.length < cap && arch2.length < cap && arch1.length + arch2.length > cap);
+  const env = await modsEnv({ MODS_DAILY_BYTES_LIMIT: String(cap) });
+  env.clock.base = 100 * DAY + 1000;
+  const keyA = makeKey(), keyB = makeKey();
+  // First archive fits under cap.
+  await publishUnit(env, keyA, u1);
+  // Different key from the same IP in the next UTC hour: hourly resets, daily cap still blocks!
+  env.clock.offset = 2 * HOUR;
+  const b2 = await fetchWorker(env, signedCall(keyB, 'POST', '/mods/unit/' + u2.hash + '/begin', u2.manifest));
+  assert.equal(b2.status, 200);
+  const over = await fetchWorker(env, signedCall(keyB, 'PUT', '/mods/unit/' + u2.hash + '/archive', arch2,
+    { headers: { 'Content-Type': 'application/zip', 'Content-Length': String(arch2.length) } }));
+  assert.equal(over.status, 429);
+  assert.ok(Number(over.headers.get('Retry-After')) > 0);
+  assertSentence((await over.json()).error, 'daily byte cap archive');
+  // Multipart start from the same IP is also blocked by the daily byte cap.
+  const u2Sha = u2.files[0].sha256;
+  const partsOver = await fetchWorker(env, signedJson(keyB, '/mods/blob/' + u2Sha + '/parts', { size: 600 }));
+  assert.equal(partsOver.status, 429);
+  assert.ok(Number(partsOver.headers.get('Retry-After')) > 0);
+  // A different IP is not blocked.
+  const otherIp = await fetchWorker(env, signedCall(keyB, 'PUT', '/mods/unit/' + u2.hash + '/archive', arch2,
+    { headers: { 'Content-Type': 'application/zip', 'Content-Length': String(arch2.length), 'CF-Connecting-IP': '198.51.100.77' } }));
+  assert.equal(otherIp.status, 201);
+  // Next UTC day: the original IP's daily counter resets.
+  env.clock.offset = DAY;
+  await publishUnit(env, keyA, u3);
+});
+
+test('per-key total claimed bytes cap bounds distinct claimed bytes, allows shrinking, and frees on release', async () => {
+  const u1 = makeUnit({ 'entities/k1.decl': 'x'.repeat(500) });
+  const u2 = makeUnit({ 'entities/k2.decl': 'y'.repeat(500) });
+  const unit1Bytes = 500 + u1.manifest.length;
+  const cap = unit1Bytes + 100;   // fits u1 alone, not u1 + u2
+  const env = await modsEnv({ MODS_KEY_CLAIMED_BYTES_MAX: String(cap) });
+  const keyA = makeKey(), keyB = makeKey();
+  await publishUnit(env, keyA, u1);
+  await publishUnit(env, keyA, u2);
+  // Claiming u1 under two different maps deduplicates u1's bytes for keyA.
+  assert.equal((await claim(env, keyA, 'map-1', [u1.hash], SECRET_A, 1)).status, 201);
+  assert.equal((await claim(env, keyA, 'map-2', [u1.hash], SECRET_B, 1)).status, 201);
+  // Adding u2 pushes keyA over its claimed-bytes cap -> 429 with Retry-After, claimedBytes, limitBytes.
+  const over = await claim(env, keyA, 'map-3', [u2.hash], 'c'.repeat(64), 1);
+  assert.equal(over.status, 429);
+  assert.ok(Number(over.headers.get('Retry-After')) > 0);
+  const body = await over.json();
+  assertSentence(body.error, 'key claimed bytes cap');
+  assert.equal(body.claimedBytes, unit1Bytes);
+  assert.equal(body.limitBytes, cap);
+  assert.equal(env.storage.sql.exec('SELECT count(*) AS n FROM map_claim').toArray()[0].n, 2, 'refused claim changed nothing');
+  // Another key has its own independent cap.
+  assert.equal((await claim(env, keyB, 'map-b', [u2.hash], SECRET_A, 1)).status, 201);
+  // Releasing keyA's claims frees capacity so keyA can claim u2.
+  assert.equal((await fetchWorker(env, signedJson(keyA, '/mods/map/release', { ref: 'map-1', secret: SECRET_A, rev: 2 }))).status, 204);
+  assert.equal((await fetchWorker(env, signedJson(keyA, '/mods/map/release', { ref: 'map-2', secret: SECRET_B, rev: 2 }))).status, 204);
+  assert.equal((await claim(env, keyA, 'map-3', [u2.hash], 'c'.repeat(64), 1)).status, 201);
+});
+
+test('admin release-by-key releases every claim of an abusive key in one operation without disturbing other keys', async () => {
+  const env = await modsEnv();
+  const abusive = makeKey(), honest = makeKey();
+  const u1 = makeUnit({ 'entities/ab1.decl': 'ab1' });
+  const u2 = makeUnit({ 'entities/ab2.decl': 'ab2' });
+  const shared = makeUnit({ 'entities/sh.decl': 'sh' });
+  await publishUnit(env, abusive, u1);
+  await publishUnit(env, abusive, u2);
+  await publishUnit(env, abusive, shared);
+  assert.equal((await claim(env, abusive, 'spam-1', [u1.hash, shared.hash], SECRET_A, 1)).status, 201);
+  assert.equal((await claim(env, abusive, 'spam-2', [u2.hash], SECRET_B, 1)).status, 201);
+  assert.equal((await claim(env, honest, 'legit-1', [shared.hash], SECRET_A, 1)).status, 201);
+  // Auth and validation.
+  assert.equal((await fetchWorker(env, call('POST', '/mods/admin/release-by-key', { body: JSON.stringify({ key: abusive.pub }) }))).status, 403);
+  assert.equal((await admin(env, 'release-by-key', { key: 'not-a-key' })).status, 400);
+  // Release every claim of abusive in one call.
+  const res = await admin(env, 'release-by-key', { key: abusive.pub });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { claims: 2 });
+  assert.deepEqual(await (await admin(env, 'release-by-key', { key: abusive.pub })).json(), { claims: 0 });
+  // Honest claim and shared unit stay claimed; abusive-only units enter deletion delay and purge after 24h.
+  const { purgeMods } = await modsModule;
+  env.clock.offset = DAY + 1000;
+  const purged = await purgeMods(env);
+  assert.equal(purged.units, 2);
+  assert.deepEqual(await status(env, [u1.hash, u2.hash, shared.hash]), { [u1.hash]: 'missing', [u2.hash]: 'missing', [shared.hash]: 'held' });
+  assert.equal(env.storage.sql.exec('SELECT count(*) AS n FROM map_claim').toArray()[0].n, 1);
+});
+
+test('day-granular last_wanted and last_asserted throttle to at most 1 write per UTC day and expose retention stats without expiring claims', async () => {
+  const env = await modsEnv();
+  const day0 = 20000 * DAY;
+  env.clock.base = day0 + 3600000;   // 01:00 UTC on day0
+  const key = makeKey();
+  const u = makeUnit({ 'entities/ret.decl': 'ret'.repeat(100) });
+  await publishUnit(env, key, u);
+  assert.equal((await claim(env, key, 'ret-map', [u.hash], SECRET_A, 1)).status, 201);
+
+  const unitWanted = () => env.storage.sql.exec('SELECT last_wanted FROM unit WHERE hash = ?', u.hash).toArray()[0].last_wanted;
+  const claimAsserted = () => env.storage.sql.exec('SELECT last_asserted FROM map_claim WHERE ref = ?', 'ret-map').toArray()[0].last_asserted;
+  assert.equal(unitWanted(), day0);
+  assert.equal(claimAsserted(), day0);
+
+  // Same UTC day: repeated status, archive and begin checks write 0 rows for last_wanted / last_asserted.
+  env.storage.writes.length = 0;
+  for (let i = 0; i < 5; i++) {
+    assert.deepEqual(await status(env, [u.hash]), { [u.hash]: 'held' });
+    assert.equal((await fetchWorker(env, call('GET', '/mods/unit/' + u.hash + '/archive'))).status, 200);
+    assert.equal((await fetchWorker(env, signedCall(key, 'POST', '/mods/unit/' + u.hash + '/begin', u.manifest))).status, 200);
+  }
+  assert.equal(env.storage.writes.filter(q => q.includes('last_wanted')).length, 0, '0 last_wanted writes on same UTC day');
+  assert.equal(env.storage.writes.filter(q => q.includes('last_asserted')).length, 0, '0 last_asserted writes on same UTC day');
+
+  // Next UTC day (day1): first status writes last_wanted once, subsequent reads write 0; first begin writes last_asserted once, subsequent begins write 0.
+  const day1 = day0 + DAY;
+  env.clock.offset = DAY;
+  env.storage.writes.length = 0;
+  for (let i = 0; i < 5; i++) {
+    assert.deepEqual(await status(env, [u.hash]), { [u.hash]: 'held' });
+    assert.equal((await fetchWorker(env, call('GET', '/mods/unit/' + u.hash + '/archive'))).status, 200);
+  }
+  assert.equal(unitWanted(), day1);
+  assert.equal(env.storage.writes.filter(q => q.includes('last_wanted')).length, 1, 'at most 1 last_wanted write per UTC day');
+
+  env.storage.writes.length = 0;
+  for (let i = 0; i < 5; i++) {
+    assert.equal((await fetchWorker(env, signedCall(key, 'POST', '/mods/unit/' + u.hash + '/begin', u.manifest))).status, 200);
+  }
+  assert.equal(claimAsserted(), day1);
+  assert.equal(env.storage.writes.filter(q => q.includes('last_asserted')).length, 1, 'at most 1 last_asserted write per UTC day');
+
+  // Day2: archive read directly updates last_wanted once, then throttles.
+  const day2 = day0 + 2 * DAY;
+  env.clock.offset = 2 * DAY;
+  env.storage.writes.length = 0;
+  assert.equal((await fetchWorker(env, call('GET', '/mods/unit/' + u.hash + '/archive'))).status, 200);
+  assert.equal((await fetchWorker(env, call('GET', '/mods/unit/' + u.hash + '/archive'))).status, 200);
+  assert.equal(unitWanted(), day2);
+  assert.equal(env.storage.writes.filter(q => q.includes('last_wanted')).length, 1, 'archive read throttles last_wanted to 1 write/day');
+
+  // Retention buckets in admin stats at 0m, >12m, and >24m; claimed units never expire.
+  let stats = await (await admin(env, 'stats')).json();
+  assert.deepEqual(stats.retention, {
+    wanted: { oldest: day2, newest: day2, stale12mUnits: 0, stale12mBytes: 0, stale24mUnits: 0, stale24mBytes: 0 },
+    asserted: { oldest: day1, newest: day1, stale12mClaims: 0, stale24mClaims: 0 },
+  });
+  env.clock.offset = 400 * DAY;
+  stats = await (await admin(env, 'stats')).json();
+  assert.equal(stats.retention.wanted.stale12mUnits, 1);
+  assert.equal(stats.retention.wanted.stale12mBytes, 300);
+  assert.equal(stats.retention.wanted.stale24mUnits, 0);
+  assert.equal(stats.retention.asserted.stale12mClaims, 1);
+  assert.equal(stats.retention.asserted.stale24mClaims, 0);
+
+  const { purgeMods } = await modsModule;
+  env.clock.offset = 800 * DAY;
+  await purgeMods(env);
+  stats = await (await admin(env, 'stats')).json();
+  assert.equal(stats.units, 1, 'claimed units never expire automatically');
+  assert.equal(stats.claims, 1);
+  assert.equal(stats.retention.wanted.stale24mUnits, 1);
+  assert.equal(stats.retention.wanted.stale24mBytes, 300);
+  assert.equal(stats.retention.asserted.stale24mClaims, 1);
 });
 
 test('per-key and per-address limits: a key that spent its hour is refused with Retry-After, another is not', async () => {
@@ -864,13 +1033,15 @@ test('every refusal on the unit routes is one plain sentence', async () => {
   const cases = [
     call('GET', '/mods/unit/' + h), call('GET', '/mods/unit/' + h + '/archive'), call('GET', '/mods/blob/' + h),
     call('POST', '/mods/units', { body: '{"units":"x"}' }), call('POST', '/mods/units', { body: JSON.stringify({ units: Array(4097).fill(h) }) }),
-    call('GET', '/mods/unit/' + h.toUpperCase()), call('DELETE', '/mods/unit/' + h), call('POST', '/mods/unit/' + h + '/complete'),
+    call('GET', '/mods/unit/' + h.toUpperCase() + '/archive'), call('DELETE', '/mods/unit/' + h + '/archive'), call('POST', '/mods/unit/' + h + '/complete'),
     signedCall(key, 'PUT', '/mods/unit/' + h + '/archive', 'x', { headers: { 'Content-Type': 'text/plain' } }),
     signedCall(key, 'POST', '/mods/unit/' + h + '/complete', ''),
     signedJson(key, '/mods/map/claim', { ref: '', units: [], secret: 'x', rev: 0 }),
     signedJson(key, '/mods/map/claim', { ref: 'r', units: ['x'], secret: SECRET_A, rev: 1 }),
     signedJson(key, '/mods/map/release', { ref: 'r', secret: 'short', rev: 1 }),
+    call('POST', '/mods/unit/' + h + '/asked', { body: '{"path":"images/x.bimage"}' }),
     signedJson(key, '/mods/asked', { claims: 'x' }), call('POST', '/mods/admin/stats', { headers: { Authorization: 'Bearer wrong' } }),
+    call('POST', '/mods/admin/release-by-key', { body: '{"key":"bad"}', headers: { Authorization: 'Bearer admin-token' } }),
     call('GET', '/mods/nothing'),
   ];
   for (const req of cases) {
@@ -889,7 +1060,7 @@ test('the oldest product version the store serves rides on every answer when it 
   const ok = await fetchWorker(env, call('POST', '/mods/units', { body: JSON.stringify({ units: ['d'.repeat(64)] }) }));
   assert.equal(ok.status, 200);
   assert.equal(ok.headers.get(MINIMUM_HEADER), '1.0.2');
-  const missing = await fetchWorker(env, call('GET', '/mods/unit/' + 'd'.repeat(64)));
+  const missing = await fetchWorker(env, call('GET', '/mods/unit/' + 'd'.repeat(64) + '/archive'));
   assert.equal(missing.status, 404);
   assert.equal(missing.headers.get(MINIMUM_HEADER), '1.0.2');
   const retired = await fetchWorker(env, call('POST', '/mods/claim', { body: '{}' }));
@@ -961,9 +1132,42 @@ test('a pack found missing breaks its files until an upload repairs them', async
   assert.equal((await claim(env, key, 'r', [u.hash], SECRET_A, 2)).status, 200);
 });
 
+test('upgrading unit registry from schema 5 to 6 drops asked, adds retention columns and preserves existing rows', async () => {
+  const r = await registryModule;
+  const storage = sqliteStorage();
+  try {
+    storage.sql.exec('CREATE TABLE store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    storage.sql.exec("INSERT INTO store_meta VALUES ('schema', '5')");
+    storage.sql.exec('CREATE TABLE unit (id INTEGER PRIMARY KEY, hash TEXT NOT NULL UNIQUE, manifest TEXT, manifest_object TEXT, ' +
+      'mlen INTEGER NOT NULL, size INTEGER NOT NULL, files INTEGER NOT NULL, spelled TEXT, root_kind TEXT NOT NULL, ' +
+      'root_name TEXT NOT NULL, created INTEGER NOT NULL, claims INTEGER NOT NULL DEFAULT 0, unclaimed_at INTEGER, state TEXT NOT NULL, uploaded_by TEXT)');
+    storage.sql.exec('CREATE TABLE map_claim (id TEXT PRIMARY KEY, ref TEXT NOT NULL, secret TEXT NOT NULL, key TEXT, ' +
+      'rev INTEGER NOT NULL, created INTEGER NOT NULL, updated INTEGER NOT NULL)');
+    storage.sql.exec('CREATE TABLE asked (unit TEXT NOT NULL, path TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY (unit, path))');
+    const h = 'a'.repeat(64);
+    storage.sql.exec("INSERT INTO unit VALUES (1, ?, '{}', NULL, 2, 10, 0, NULL, 'entity', 'entities/x', 100, 1, NULL, 'held', NULL)", h);
+    storage.sql.exec("INSERT INTO map_claim VALUES ('" + 'b'.repeat(32) + "', 'map-1', '" + 'c'.repeat(64) + "', NULL, 1, 100, 100)");
+    storage.sql.exec("INSERT INTO asked VALUES (?, 'images/miss.bimage', 100)", h);
+
+    r.initializeRegistry(storage);
+    const tables = storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table'").toArray().map(row => row.name);
+    assert.equal(tables.includes('asked'), false, 'asked table dropped');
+    assert.equal(storage.sql.exec("SELECT value FROM store_meta WHERE key = 'schema'").toArray()[0].value, '6');
+    assert.equal(storage.sql.exec('SELECT hash, last_wanted FROM unit WHERE id = 1').toArray()[0].hash, h);
+    assert.equal(storage.sql.exec('SELECT hash, last_wanted FROM unit WHERE id = 1').toArray()[0].last_wanted, null);
+    assert.equal(storage.sql.exec('SELECT ref, last_asserted FROM map_claim').toArray()[0].ref, 'map-1');
+    assert.equal(storage.sql.exec('SELECT ref, last_asserted FROM map_claim').toArray()[0].last_asserted, null);
+
+    // Second initializeRegistry on schema 6 is idempotent and writes nothing to store_meta.
+    storage.writes.length = 0;
+    r.initializeRegistry(storage);
+    assert.equal(storage.writes.length, 0);
+  } finally { storage.db.close(); }
+});
+
 test('the unit registry refuses an incompatible database without changing its rows or version', async () => {
   const r = await registryModule;
-  for (const version of [null, '3', '6']) {
+  for (const version of [null, '3', '4', '7']) {
     const storage = sqliteStorage();
     try {
       storage.sql.exec('CREATE TABLE mod_claim (id TEXT PRIMARY KEY)');

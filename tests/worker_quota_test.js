@@ -83,3 +83,28 @@ test('upgrading the quota object preserves earlier mod counters and existing Com
     assert.equal(db.prepare("SELECT used FROM mod_quota WHERE kind = 'mod_get'").get().used, 15);
   } finally { db.close(); }
 });
+
+test('per-address daily byte cap enforces UTC-day window, atomic multi-entry rollback and env override', async () => {
+  const { initializeQuota, consumeModQuota, MOD_LIMITS, modDailyBytesLimit, modQuotaOverrides } = await quotaModule;
+  assert.equal(MOD_LIMITS.mod_daily_bytes, 200 * 1024 * 1024 * 1024);
+  assert.equal(modDailyBytesLimit({}), MOD_LIMITS.mod_daily_bytes);
+  assert.equal(modDailyBytesLimit({ MODS_DAILY_BYTES_LIMIT: '0' }), MOD_LIMITS.mod_daily_bytes);
+  assert.equal(modDailyBytesLimit({ MODS_DAILY_BYTES_LIMIT: '5000' }), 5000);
+  const overrides = modQuotaOverrides({ MODS_DAILY_BYTES_LIMIT: '1000' });
+  const db = new DatabaseSync(':memory:');
+  try {
+    const storage = immediateStorage(db);
+    initializeQuota(storage);
+    const DAY = 86400000;
+    const HOUR = 3600000;
+    assert.deepEqual(consumeModQuota(storage, [['mod_bytes', 600], ['mod_daily_bytes', 600]], DAY + 100, overrides), { allowed: true });
+    // Next hour, same UTC day: hourly resets, daily still tracks 600 used -> 500 more exceeds 1000 atomically (neither updates).
+    const refused = consumeModQuota(storage, [['mod_bytes', 500], ['mod_daily_bytes', 500]], DAY + HOUR + 100, overrides);
+    assert.deepEqual(refused, { allowed: false, kind: 'mod_daily_bytes' });
+    assert.equal(db.prepare("SELECT used FROM mod_hourly WHERE kind = 'mod_daily_bytes'").get().used, 600);
+    // Exact remaining 400 still admitted on the same day.
+    assert.deepEqual(consumeModQuota(storage, [['mod_bytes', 400], ['mod_daily_bytes', 400]], DAY + HOUR + 200, overrides), { allowed: true });
+    // Next UTC day: daily counter resets cleanly.
+    assert.deepEqual(consumeModQuota(storage, [['mod_bytes', 900], ['mod_daily_bytes', 900]], 2 * DAY + 1, overrides), { allowed: true });
+  } finally { db.close(); }
+});

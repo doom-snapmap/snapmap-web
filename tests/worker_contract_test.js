@@ -166,9 +166,13 @@ async function run() {
     x = await exchange(mf, 'claim', { json: { ref: 'contract-map', rev: 1, secret: 'a'.repeat(64), units: [u.hash] }, signer: a, expect: 409 });
     assert.equal(x.body.rev, 1);
     x = await exchange(mf, 'claim', { json: { ref: 'contract-remix', rev: 1, secret: 'b'.repeat(64), units: [u.hash] }, signer: b });
-    await exchange(mf, 'asked', { hash: u.hash, json: { path: 'images/contract_missing.bimage' } });
-    x = await exchange(mf, 'askedList', { json: { claims: [{ ref: 'contract-map', secret: 'a'.repeat(64) }] }, signer: a });
-    assert.deepEqual(x.body.asked.map(e => e.path), ['images/contract_missing.bimage']);
+    /* Retired asked routes answer 404 cleanly. */
+    const askedRes = await mf.dispatchFetch('http://local.test/mods/unit/' + u.hash + '/asked', { method: 'POST', body: JSON.stringify({ path: 'images/contract_missing.bimage' }) });
+    assert.equal(askedRes.status, 404);
+    await askedRes.arrayBuffer();
+    const askedListRes = await mf.dispatchFetch('http://local.test/mods/asked', { method: 'POST', body: JSON.stringify({ claims: [] }) });
+    assert.equal(askedListRes.status, 404);
+    await askedListRes.arrayBuffer();
     await exchange(mf, 'release', { json: { ref: 'contract-map', rev: 2, secret: 'a'.repeat(64) }, signer: a });
     await exchange(mf, 'release', { json: { ref: 'contract-map', rev: 3, secret: 'a'.repeat(64) }, signer: a, expect: 404 });
     await exchange(mf, 'release', { json: { ref: 'contract-remix', rev: 2, secret: 'b'.repeat(64) }, signer: b });
