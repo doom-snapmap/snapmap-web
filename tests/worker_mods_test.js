@@ -509,7 +509,17 @@ test('the begin checks the manifest against its hash and SPEC 3.4, and needs a s
   const doc = good.doc;
   await bad('not json', 'not JSON');
   await bad({ ...doc, extra: 1 }, 'an unknown key');
-  await bad({ ...doc, format: 2 }, 'an unknown format');
+  await bad({ ...doc, format: 3 }, 'an unknown format');
+  // Format 2 units with derived asset and map roots (and audio/ files) are accepted alongside format 1
+  for (const [label, okDoc] of [
+    ['format 2 map root', { ...doc, format: 2, root: { kind: 'map', name: 'map' } }],
+    ['format 2 asset root', { ...doc, format: 2, root: { kind: 'asset', name: 'asset/materials/rust' } }],
+    ['format 2 audio folder', { ...doc, format: 2, files: [{ path: 'audio/tone.wav', sha256: 'a'.repeat(64), size: 44 }] }],
+  ]) {
+    const b = Buffer.from(canonical(okDoc));
+    const r = await fetchWorker(env, signedCall(key, 'POST', '/mods/unit/' + sha(b) + '/begin', b));
+    assert.equal(r.status, 200, label);
+  }
   await bad({ ...doc, files: [{ path: '../x.decl', sha256: 'a'.repeat(64), size: 1 }] }, 'a climbing path');
   await bad({ ...doc, files: [{ path: 'Entities/x.decl', sha256: 'a'.repeat(64), size: 1 }] }, 'upper case');
   await bad({ ...doc, files: [{ path: 'assets/x.decl', sha256: 'a'.repeat(64), size: 1 }] }, 'no mod folder');

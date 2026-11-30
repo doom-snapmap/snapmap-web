@@ -47,11 +47,11 @@ const SALT_RE = /^[a-z][a-z0-9]{7}$/;
 const SEGMENT_RE = /^[a-z0-9._$+@~() -]+$/;
 const LUA_SIGNATURE = [0x1b, 0x4c, 0x75, 0x61];   // "\x1bLua", the start of every precompiled chunk
 const UNIT_JSON = 'unit.json';
-const UNIT_FORMAT = 1;
+const UNIT_FORMATS = new Set([1, 2]);
 /* The folders of a mod's own files (R-NM1's layout, SPEC 3.10) and native/ for DOOM files it changes. */
 const KIND_FOLDERS = new Set(['entities', 'materials', 'images', 'meshes', 'animations', 'effects', 'particles', 'sounds',
-  'scripts', 'movies', 'programs', 'map-modules', 'virtual-textures', 'atlases', 'decls', 'environments', 'native']);
-const ROOT_KINDS = new Set(['entity', 'toybox', 'module', 'mod']);
+  'audio', 'scripts', 'movies', 'programs', 'map-modules', 'virtual-textures', 'atlases', 'decls', 'environments', 'native']);
+const ROOT_KINDS = new Set(['entity', 'toybox', 'module', 'asset', 'map', 'mod']);
 const SOURCE_RE = /^[a-z0-9_.-]{1,64}$/;
 
 /* ---------------- responses ---------------- */
@@ -719,7 +719,7 @@ export function unitVerdict(bytes) {
   if (!plainObject(doc)) return bad('is not a JSON object.');
   for (const key of Object.keys(doc)) if (!['files', 'format', 'game', 'mod', 'root', 'spelled'].includes(key)) return bad('has a key a unit does not have: ' + shown(key) + '.');
   for (const key of ['files', 'format', 'game', 'mod', 'root']) if (!(key in doc)) return bad('has no "' + key + '".');
-  if (doc.format !== UNIT_FORMAT) return bad('is in a unit format this mod store does not know.');
+  if (!UNIT_FORMATS.has(doc.format)) return bad('is in a unit format this mod store does not know.');
   if (!Array.isArray(doc.files)) return bad('lists its files by something other than a list.');
   if (!Array.isArray(doc.game)) return bad('lists DOOM\'s files by something other than a list.');
   if (!plainObject(doc.mod)) return bad('gives its mod part as something other than an object.');
