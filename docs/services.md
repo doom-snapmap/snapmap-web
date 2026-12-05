@@ -1,9 +1,10 @@
 # External services
 
 The services behind the website and its API, who holds their credentials, and
-what a fork must provision. None of them is billed today; hosting charges depend
-on the account plan and usage. The mod store is the first service whose cost grows
-with community use; at Cloudflare's listed R2 prices it is expected to cost dollars
+what a fork must provision. The API Worker runs on Cloudflare Workers Paid
+(`[limits] cpu_ms = 300000`); hosting charges depend on the account plan and
+usage. The mod store is the service whose cost grows with community use; at
+Cloudflare's listed Workers Paid and R2 prices it is expected to cost dollars
 per month at plausible scale.
 
 | Service | Purpose | Credentials or bindings | Without it |

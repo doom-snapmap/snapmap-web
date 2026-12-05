@@ -140,9 +140,9 @@ function canonical(value) {
   return JSON.stringify(value);
 }
 
-function makeUnit(files, name) {
+function makeUnit(files, name, { format = 2, kind = 'entity' } = {}) {
   const list = Object.keys(files).sort().map(p => ({ path: p, sha256: sha(files[p]), size: files[p].length }));
-  const manifest = Buffer.from(canonical({ files: list, format: 1, game: [], mod: {}, root: { kind: 'entity', name } }));
+  const manifest = Buffer.from(canonical({ files: list, format, game: [], mod: {}, root: { kind, name } }));
   return { hash: sha(manifest), manifest, files: list, bytes: files };
 }
 
@@ -167,9 +167,19 @@ async function json(response) { return JSON.parse(await response.text()); }
  * rows surviving a restart. */
 async function mods(mf) {
   const key = makeKey();
+  // Retired format 1 returns 410 and retired 'mod' root kind returns 422 in the real runtime.
+  const retiredFmt1 = makeUnit({ 'entities/old.decl': Buffer.from('old') }, 'entities/old', { format: 1 });
+  let res = await send(mf, key, 'POST', '/mods/unit/' + retiredFmt1.hash + '/begin', retiredFmt1.manifest);
+  assert.equal(res.status, 410, 'format 1 retired');
+  await res.arrayBuffer();
+  const retiredModRoot = makeUnit({ 'entities/old.decl': Buffer.from('old') }, 'legacy-mod', { format: 2, kind: 'mod' });
+  res = await send(mf, key, 'POST', '/mods/unit/' + retiredModRoot.hash + '/begin', retiredModRoot.manifest);
+  assert.equal(res.status, 422, 'mod root retired');
+  await res.arrayBuffer();
+
   const big = Buffer.alloc(16 * 1024 * 1024 + 4096, 7);
   const unit = makeUnit({ 'entities/tyrant.decl': Buffer.from('entityDef'), 'images/a.bimage': randomBytes(200000), 'virtual-textures/t_sq1.mega2': big }, 'entities/tyrant');
-  let res = await send(mf, key, 'POST', '/mods/unit/' + unit.hash + '/begin', unit.manifest);
+  res = await send(mf, key, 'POST', '/mods/unit/' + unit.hash + '/begin', unit.manifest);
   assert.equal(res.status, 200, await res.clone().text());
   const begun = await json(res);
   assert.equal(begun.missing.length, 3);

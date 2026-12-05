@@ -291,9 +291,9 @@ function canonical(value) {
 
 let counter = 0;
 /* A unit of `files` ({ path: bytes }); returns { hash, manifest, blobs: Map(sha -> bytes), files }. */
-function makeUnit(files, { kind = 'entity', name = 'entities/thing' + (++counter), game = [], mod = {}, spelled } = {}) {
+function makeUnit(files, { kind = 'entity', name = 'entities/thing' + (++counter), game = [], mod = {}, spelled, format = 2 } = {}) {
   const list = Object.keys(files).sort().map(p => ({ path: p, sha256: sha(files[p]), size: Buffer.from(files[p]).length }));
-  const doc = { files: list, format: 1, game, mod, root: { kind, name } };
+  const doc = { files: list, format, game, mod, root: { kind, name } };
   if (spelled) doc.spelled = spelled;
   const manifest = Buffer.from(canonical(doc));
   const blobs = new Map(Object.values(files).map(b => [sha(b), Buffer.from(b)]));
@@ -510,8 +510,21 @@ test('the begin checks the manifest against its hash and SPEC 3.4, and needs a s
   await bad('not json', 'not JSON');
   await bad({ ...doc, extra: 1 }, 'an unknown key');
   await bad({ ...doc, format: 3 }, 'an unknown format');
-  // Format 2 units with derived asset and map roots (and audio/ files) are accepted alongside format 1
+  // Retired format 1 manifests are refused with 410 Gone and the upgrade sentence.
+  const { RETIRED } = await modsModule;
+  for (const [label, retiredDoc] of [
+    ['retired format 1 entity', { ...doc, format: 1 }],
+    ['retired format 1 mod root', { ...doc, format: 1, root: { kind: 'mod', name: 'legacy-mod' } }],
+  ]) {
+    const b = Buffer.from(canonical(retiredDoc));
+    const r = await fetchWorker(env, signedCall(key, 'POST', '/mods/unit/' + sha(b) + '/begin', b));
+    assert.equal(r.status, 410, label);
+    assert.equal((await r.json()).error, RETIRED, label);
+  }
+  // Format 2 units accept entity, toybox, module, asset and map roots and audio/ files.
   for (const [label, okDoc] of [
+    ['format 2 toybox root', { ...doc, format: 2, root: { kind: 'toybox', name: 'toybox/imp' } }],
+    ['format 2 module root', { ...doc, format: 2, root: { kind: 'module', name: 'map-modules/arena' } }],
     ['format 2 map root', { ...doc, format: 2, root: { kind: 'map', name: 'map' } }],
     ['format 2 asset root', { ...doc, format: 2, root: { kind: 'asset', name: 'asset/materials/rust' } }],
     ['format 2 audio folder', { ...doc, format: 2, files: [{ path: 'audio/tone.wav', sha256: 'a'.repeat(64), size: 44 }] }],
@@ -526,6 +539,7 @@ test('the begin checks the manifest against its hash and SPEC 3.4, and needs a s
   await bad({ ...doc, files: [{ path: 'entities/a\u0001.decl', sha256: 'a'.repeat(64), size: 1 }] }, 'a control byte');
   await bad({ ...doc, files: [{ path: 'entities/b.decl', sha256: 'a'.repeat(64), size: 1 }, { path: 'entities/a.decl', sha256: 'b'.repeat(64), size: 1 }] }, 'out of order');
   await bad({ ...doc, files: [{ path: 'entities/a.decl', sha256: 'a'.repeat(64), size: 1 }, { path: 'entities/b.decl', sha256: 'a'.repeat(64), size: 2 }] }, 'one sha two sizes');
+  await bad({ ...doc, root: { kind: 'mod', name: 'legacy-mod' } }, 'retired mod root kind');
   await bad({ ...doc, root: { kind: 'weapon', name: 'x' } }, 'a root kind');
   await bad({ ...doc, game: [{ path: 'generated/x.decl', sha256: 'a'.repeat(64) }] }, 'a pointer without source');
   await bad({ ...doc, spelled: 'BAD' }, 'a bad namespace');
@@ -1233,4 +1247,97 @@ test('a unit archive is read in a few long ranges of its packs, whatever its num
   const w = new ArchiveWalker(whole.length, { hash: false });
   w.push(new Uint8Array(whole)); w.finish();
   assert.equal(w.error, null);
+});
+
+test('lifted compaction compacts a pack with >150 discontiguous live ranges in one R2 read, byte-identically', async () => {
+  const env = await modsEnv();
+  const key = makeKey();
+  const allFiles = {};
+  const keepFiles = {};
+  for (let i = 0; i < 200; i++) {
+    const pad = String(i).padStart(3, '0');
+    const kept = Buffer.alloc(120 + (i % 37), (i + 1) & 255);
+    const dead = Buffer.alloc(150 + (i % 29), (i + 97) & 255);
+    allFiles['images/f' + pad + '_0keep.bimage'] = kept;
+    allFiles['images/f' + pad + '_1dead.bimage'] = dead;
+    keepFiles['images/f' + pad + '_0keep.bimage'] = kept;
+  }
+  const full = makeUnit(allFiles, { name: 'entities/frag_full' });
+  const live = makeUnit(keepFiles, { name: 'entities/frag_live' });
+  await publishUnit(env, key, full);
+  assert.deepEqual(await publishUnit(env, key, live), { held: true }, 'live shares every kept blob from full\'s pack');
+  assert.equal((await claim(env, key, 'frag-map', [live.hash], SECRET_A, 1)).status, 201);
+  const beforeArchive = Buffer.from(await (await fetchWorker(env, call('GET', '/mods/unit/' + live.hash + '/archive'))).arrayBuffer());
+
+  const { purgeMods, ArchiveWalker } = await modsModule;
+  env.clock.offset = DAY + 1000;
+  const getsBefore = env.MODS.log.filter(l => l[0] === 'get').length;
+  const purged = await purgeMods(env);
+  const getsAfter = env.MODS.log.filter(l => l[0] === 'get').length;
+  assert.equal(purged.units, 1);
+  assert.equal(purged.compacted.packs, 1, 'pack with 200 discontiguous ranges compacted instead of skipping');
+  assert.ok(purged.compacted.bytes > 0);
+  assert.equal(getsAfter - getsBefore, 1, 'fragmented pack compacted in a single sequential R2 read');
+
+  const stats = await (await admin(env, 'stats')).json();
+  assert.equal(stats.slackPacks, 0);
+  assert.equal(stats.slackBytes, 0);
+  assert.equal(stats.deadLater, 1);
+
+  const afterArchive = Buffer.from(await (await fetchWorker(env, call('GET', '/mods/unit/' + live.hash + '/archive'))).arrayBuffer());
+  assert.deepEqual(afterArchive, beforeArchive, 'surviving unit archive is byte-identical after streaming compaction');
+  const entries = unzip(afterArchive);
+  assert.equal(entries.length, 201);
+  for (const f of live.files) assert.equal(sha(entries.find(e => e.name === f.path).data), f.sha256);
+  const w = new ArchiveWalker(afterArchive.length, { hash: false });
+  w.push(new Uint8Array(afterArchive)); w.finish();
+  assert.equal(w.error, null);
+});
+
+test('lifted compaction handles >10 packs in one run and drains larger backlogs across runs without skipping', async () => {
+  const env = await modsEnv();
+  const key = makeKey();
+  const keptUnits = [];
+  for (let i = 0; i < 15; i++) {
+    const shared = Buffer.from('shared-pack-' + i + '-' + 'x'.repeat(200));
+    const drop = Buffer.from('drop-pack-' + i + '-' + 'y'.repeat(300));
+    const a = makeUnit({ 'entities/a.decl': drop, 'images/s.bimage': shared }, { name: 'entities/batch_a_' + i });
+    const b = makeUnit({ 'images/s.bimage': shared }, { name: 'entities/batch_b_' + i });
+    await publishUnit(env, key, a);
+    assert.deepEqual(await publishUnit(env, key, b), { held: true });
+    keptUnits.push(b);
+  }
+  assert.equal((await claim(env, key, 'batch-keep', keptUnits.map(u => u.hash), SECRET_A, 1)).status, 201);
+  const { purgeMods } = await modsModule;
+  env.clock.offset = DAY + 1000;
+  // Default Workers Paid run compacts all 15 packs in one pass (previously capped at 10).
+  const first = await purgeMods(env);
+  assert.equal(first.units, 15);
+  assert.equal(first.compacted.packs, 15);
+  let stats = await (await admin(env, 'stats')).json();
+  assert.equal(stats.slackPacks, 0);
+  assert.equal(stats.slackBytes, 0);
+
+  // When a run's per-run pack budget is smaller than the backlog, successive runs drain every pack to zero.
+  const moreKept = [];
+  for (let i = 0; i < 7; i++) {
+    const shared = Buffer.from('drain-shared-' + i + '-' + 'z'.repeat(180));
+    const drop = Buffer.from('drain-drop-' + i + '-' + 'w'.repeat(240));
+    const a = makeUnit({ 'entities/a.decl': drop, 'images/s.bimage': shared }, { name: 'entities/drain_a_' + i });
+    const b = makeUnit({ 'images/s.bimage': shared }, { name: 'entities/drain_b_' + i });
+    await publishUnit(env, key, a);
+    assert.deepEqual(await publishUnit(env, key, b), { held: true });
+    moreKept.push(b);
+  }
+  assert.equal((await claim(env, key, 'drain-keep', moreKept.map(u => u.hash), SECRET_B, 1)).status, 201);
+  env.clock.offset += DAY + 1000;
+  const r1 = await purgeMods(env, { compactPacks: 3 });
+  assert.equal(r1.compacted.packs, 3);
+  const r2 = await purgeMods(env, { compactPacks: 3 });
+  assert.equal(r2.compacted.packs, 3);
+  const r3 = await purgeMods(env, { compactPacks: 3 });
+  assert.equal(r3.compacted.packs, 1);
+  stats = await (await admin(env, 'stats')).json();
+  assert.equal(stats.slackPacks, 0);
+  assert.equal(stats.slackBytes, 0);
 });

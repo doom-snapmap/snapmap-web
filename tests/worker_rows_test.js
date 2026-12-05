@@ -59,7 +59,7 @@ function makeUnit(n) {
   const bytes = {};
   for (let i = 0; i < n; i++) bytes['images/f' + String(i).padStart(5, '0') + '.bimage'] = randomBytes(256);
   const files = Object.keys(bytes).sort().map(p => ({ path: p, sha256: sha(bytes[p]), size: bytes[p].length }));
-  const manifest = Buffer.from(canonical({ files, format: 1, game: [], mod: {}, root: { kind: 'entity', name: 'entities/x' } }));
+  const manifest = Buffer.from(canonical({ files, format: 2, game: [], mod: {}, root: { kind: 'entity', name: 'entities/x' } }));
   return { hash: sha(manifest), manifest, files, bytes };
 }
 

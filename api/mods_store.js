@@ -20,7 +20,7 @@
  * admitted. Every refusal is one plain sentence in "error". */
 
 import { RequestError, readJsonObject, readBody } from './request_body.js';
-import { planStream, unitArchive, crc32, newObjectKey } from './mods_pack.js';
+import { planStream, compactPackStream, unitArchive, crc32, newObjectKey } from './mods_pack.js';
 import { authOf, verifySigned, verifyBody, claimedKey, foldedName } from './mods_publisher.js';
 
 /* The largest body one PUT takes, and one part of a larger blob. The platform refuses a request body
@@ -35,8 +35,9 @@ const IMMUTABLE = 'public, max-age=31536000, immutable';
 const PURGE_BATCH = 500;
 const PURGE_ROUNDS = 20;
 const SWEEP_PAGES = 200;                  // 200,000 objects listed per daily run
-const COMPACT_PACKS = 10;                 // packs compacted per purge run
-const COMPACT_RANGES = 150;               // R2 range reads the compaction makes per purge run
+const COMPACT_PACKS = 64;                 // packs compacted per purge run; remaining packs finish on subsequent runs
+const COMPACT_READS = 256;                // R2 range-read budget per purge run across multi-range plans
+const COMPACT_STREAM_RANGES = 16;         // packs with more live spans than this compact in one sequential R2 stream
 const ORPHAN_AGE_MS = 86400000;          // an object no row names is deleted once it is a day old
 const READ_CHUNK = 1024 * 1024;           // the check reads an upload back this much at a time
 const REF_MAX = 256;
@@ -47,11 +48,11 @@ const SALT_RE = /^[a-z][a-z0-9]{7}$/;
 const SEGMENT_RE = /^[a-z0-9._$+@~() -]+$/;
 const LUA_SIGNATURE = [0x1b, 0x4c, 0x75, 0x61];   // "\x1bLua", the start of every precompiled chunk
 const UNIT_JSON = 'unit.json';
-const UNIT_FORMATS = new Set([1, 2]);
+const UNIT_FORMATS = new Set([2]);
 /* The folders of a mod's own files (R-NM1's layout, SPEC 3.10) and native/ for DOOM files it changes. */
 const KIND_FOLDERS = new Set(['entities', 'materials', 'images', 'meshes', 'animations', 'effects', 'particles', 'sounds',
   'audio', 'scripts', 'movies', 'programs', 'map-modules', 'virtual-textures', 'atlases', 'decls', 'environments', 'native']);
-const ROOT_KINDS = new Set(['entity', 'toybox', 'module', 'asset', 'map', 'mod']);
+const ROOT_KINDS = new Set(['entity', 'toybox', 'module', 'asset', 'map']);
 const SOURCE_RE = /^[a-z0-9_.-]{1,64}$/;
 
 /* ---------------- responses ---------------- */
@@ -229,8 +230,7 @@ async function registry(env, method, ...args) {
 }
 
 /* How long a client should wait after a failure of the platform: until the next UTC day when it
- * is a daily allowance of the Workers Free plan running out (the account's plan, docs/services.md),
- * else a minute. */
+ * reports a quota or allowance limit, else a minute. */
 const RETRY_SOON = 60;
 function retryAfterFor(error) {
   const text = String(error && error.message || '');
@@ -719,6 +719,7 @@ export function unitVerdict(bytes) {
   if (!plainObject(doc)) return bad('is not a JSON object.');
   for (const key of Object.keys(doc)) if (!['files', 'format', 'game', 'mod', 'root', 'spelled'].includes(key)) return bad('has a key a unit does not have: ' + shown(key) + '.');
   for (const key of ['files', 'format', 'game', 'mod', 'root']) if (!(key in doc)) return bad('has no "' + key + '".');
+  if (doc.format === 1) return { error: RETIRED, status: 410 };
   if (!UNIT_FORMATS.has(doc.format)) return bad('is in a unit format this mod store does not know.');
   if (!Array.isArray(doc.files)) return bad('lists its files by something other than a list.');
   if (!Array.isArray(doc.game)) return bad('lists DOOM\'s files by something other than a list.');
@@ -783,7 +784,7 @@ export async function beginIn(env, hash, bytes, auth) {
   const signed = await verifySigned(auth, hash);
   if (signed.refusal) return { status: 403, body: { error: signed.refusal } };
   const verdict = unitVerdict(bytes);
-  if (verdict.error) return { status: 422, body: { error: verdict.error } };
+  if (verdict.error) return { status: verdict.status || 422, body: { error: verdict.error } };
   let manifest = null, manifestObject = null;
   if (bytes.byteLength <= MANIFEST_INLINE) manifest = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
   else {
@@ -1455,12 +1456,14 @@ async function abortUploads(env, rounds) {
 /* Compacts packs that hold slack (bytes of blobs deleted from them, or of a blob that arrived twice):
  * each is copied, its live blobs only, each with its stored header and in the order they lay, to a new
  * object (the old key with .<32 hex>, so a unit's archive still orders its files the same way and
- * reads byte for byte the same). The pack ranges are piped R2 to R2, the Worker touching no byte. The
- * registry switches the rows only if the pack still holds what was copied, and keeps the old object
- * for the deletion delay. Bounded: COMPACT_PACKS packs and COMPACT_RANGES range reads a run; a pack
- * needing more ranges than that waits (its slack stays counted). Returns { packs, bytes }. */
-async function compactPacks(env) {
-  const plan = await registry(env, 'compactionPlan', COMPACT_PACKS);
+ * reads byte for byte the same). Packs with up to COMPACT_STREAM_RANGES live spans pipe those ranges
+ * directly via planStream; more fragmented packs stream one sequential R2 read through compactPackStream
+ * in constant memory (1 subrequest) so no fragmented pack is ever permanently skipped. The registry
+ * switches the rows only if the pack still holds what was copied, and keeps the old object for the
+ * deletion delay. Bounded per run (maxPacks packs, maxReads range reads); any remaining packs compact
+ * on subsequent runs. Returns { packs, bytes }. */
+async function compactPacks(env, { maxPacks = COMPACT_PACKS, maxReads = COMPACT_READS, streamRanges = COMPACT_STREAM_RANGES } = {}) {
+  const plan = await registry(env, 'compactionPlan', maxPacks);
   let packs = 0, bytes = 0, reads = 0;
   for (const c of plan) {
     const ranges = [];
@@ -1474,12 +1477,17 @@ async function compactPacks(env) {
       blobs.push({ sha: b.sha, at: b.at, newAt: at });
       at += length;
     }
-    if (ranges.length > COMPACT_RANGES) { console.log('mods: pack ' + c.object + ' needs ' + ranges.length + ' ranges to compact; it waits'); continue; }
-    if (reads + ranges.length > COMPACT_RANGES) break;
-    reads += ranges.length;
+    if (!ranges.length) continue;
+    const useStream = ranges.length > streamRanges || (packs === 0 && ranges.length > maxReads);
+    const packReads = useStream ? 1 : ranges.length;
+    if (packs > 0 && reads + packReads > maxReads) break;
+    reads += packReads;
     const newObject = c.object.replace(/\.[0-9a-f]{32}$/, '') + '.' + randomHex(16);
     try {
-      const body = planStream(env, ranges, new Uint8Array(0), 0, at, object => registry(env, 'markBroken', object));
+      const onMissing = object => registry(env, 'markBroken', object);
+      const body = useStream
+        ? compactPackStream(env, c.object, ranges, at, onMissing)
+        : planStream(env, ranges, new Uint8Array(0), 0, at, onMissing);
       const stored = await env.MODS.put(newObject, body);
       if (!stored || stored.size !== at) throw new Error('the copy is ' + (stored ? stored.size : 'missing') + ' bytes, not ' + at);
     } catch (error) {
@@ -1501,7 +1509,9 @@ async function compactPacks(env) {
  * (rows), dead (delete-queue entries whose objects were deleted), uploads (abandoned uploads in
  * parts), queued (of `dead`, the entries an earlier request left), orphans (objects no row named)
  * and delayMs (the deletion delay the registry applied). */
-export async function purgeMods(env, { batch = PURGE_BATCH, rounds = PURGE_ROUNDS, sweepPages = SWEEP_PAGES, now = Date.now() } = {}) {
+export async function purgeMods(env, { batch = PURGE_BATCH, rounds = PURGE_ROUNDS, sweepPages = SWEEP_PAGES,
+  compactPacks: maxCompactPacks = COMPACT_PACKS, compactReads = COMPACT_READS, streamRanges = COMPACT_STREAM_RANGES,
+  now = Date.now() } = {}) {
   let units = 0, blobs = 0, packs = 0, dead = 0, delayMs = null;
   for (let i = 0; i < rounds; i++) {
     const doomed = await registry(env, 'purgeUnits', batch);
@@ -1512,7 +1522,7 @@ export async function purgeMods(env, { batch = PURGE_BATCH, rounds = PURGE_ROUND
     packs += doomed.packs || 0;
     if (doomed.units < batch) break;
   }
-  const compacted = await compactPacks(env);
+  const compacted = await compactPacks(env, { maxPacks: maxCompactPacks, maxReads: compactReads, streamRanges });
   const uploads = await abortUploads(env, rounds);
   let released = 0;
   for (let i = 0; i < rounds; i++) {

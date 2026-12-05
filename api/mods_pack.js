@@ -221,6 +221,65 @@ export function planStream(env, plan, raw, from, to, onMissing, window = 3) {
   return readable;
 }
 
+/* Streams the live byte spans (`ranges`: sorted, non-overlapping [object, at, length] entries all in
+ * `object`, totaling `totalBytes`) out of `object` in a single R2 read spanning from the first live
+ * byte to the last, discarding dead gaps on the fly in constant memory. Used when a fragmented pack
+ * has many discontiguous live spans so compaction never skips a pack or spends hundreds of range
+ * subrequests on one object. */
+export function compactPackStream(env, object, ranges, totalBytes, onMissing) {
+  if (!totalBytes || !ranges.length) {
+    return new ReadableStream({ start(c) { c.close(); } });
+  }
+  const spanStart = ranges[0][1];
+  const last = ranges[ranges.length - 1];
+  const spanLength = last[1] + last[2] - spanStart;
+  const { readable, writable } = new FixedLengthStream(totalBytes);
+  (async () => {
+    const writer = writable.getWriter();
+    let reader = null;
+    let done = false;
+    try {
+      const obj = await env.MODS.get(object, { range: { offset: spanStart, length: spanLength } });
+      if (!obj) {
+        await onMissing(object);
+        throw new Error('a stored pack is missing');
+      }
+      reader = obj.body.getReader();
+      let pos = spanStart;
+      let idx = 0;
+      for (;;) {
+        const step = await reader.read();
+        if (step.done) { done = true; break; }
+        const chunk = step.value;
+        const chunkEnd = pos + chunk.byteLength;
+        while (idx < ranges.length) {
+          const rStart = ranges[idx][1];
+          const rEnd = rStart + ranges[idx][2];
+          if (rEnd <= pos) { idx++; continue; }
+          if (rStart >= chunkEnd) break;
+          const sliceStart = Math.max(pos, rStart) - pos;
+          const sliceEnd = Math.min(chunkEnd, rEnd) - pos;
+          if (sliceEnd > sliceStart) await writer.write(chunk.subarray(sliceStart, sliceEnd));
+          if (rEnd <= chunkEnd) idx++;
+          else break;
+        }
+        pos = chunkEnd;
+        if (idx >= ranges.length) break;
+      }
+      await writer.close();
+    } catch (error) {
+      try { await writer.abort(error); } catch { /* The reader has gone. */ }
+    } finally {
+      writer.releaseLock();
+      if (reader) {
+        if (!done) { try { await reader.cancel(); } catch { /* Already closed or errored. */ } }
+        reader.releaseLock();
+      }
+    }
+  })();
+  return readable;
+}
+
 /* Deletes objects the registry queued and forgets them; what fails stays queued. */
 export async function deleteNow(env, reg, objects) {
   const keys = (objects || []).filter(Boolean);

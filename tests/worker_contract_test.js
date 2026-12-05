@@ -55,7 +55,7 @@ function canonical(value) {
 
 function unit(files) {
   const list = Object.keys(files).sort().map(p => ({ path: p, sha256: sha(files[p]), size: files[p].length }));
-  const manifest = Buffer.from(canonical({ files: list, format: 1, game: [], mod: {}, root: { kind: 'entity', name: 'entities/contract' } }));
+  const manifest = Buffer.from(canonical({ files: list, format: 2, game: [], mod: {}, root: { kind: 'entity', name: 'entities/contract' } }));
   return { hash: sha(manifest), manifest, list, files };
 }
 

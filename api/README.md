@@ -12,7 +12,7 @@ Serves the website's Community pages through GitHub Discussions on this reposito
 - `mods_publisher.js` defines publishing keys, the first-come binding of an account name to a key and the check of a signed request.
 - `mods_pack.js` holds the content-addressed storage: packs, unit archives and serving plans.
 - `mods_registry.js` and `mods_registry_store.js` hold the mod store index (units, blobs, packs, map claims, publishers, uploads in parts) and the `ModChecker` that checks each unit's uploads.
-- `wrangler.toml` binds `SESSIONS` KV, `MEDIA` and `MODS` R2, the active SQLite `WRITE_QUOTAS`, `UNIT_REGISTRY` and `MOD_CHECKER` Durable Objects and the daily purge trigger. It also declares the `v5-delete-mod-registry` migration to delete the dormant `ModRegistry` class (see [Production storage](#production-storage)).
+- `wrangler.toml` binds `SESSIONS` KV, `MEDIA` and `MODS` R2, the active SQLite `WRITE_QUOTAS`, `UNIT_REGISTRY` and `MOD_CHECKER` Durable Objects, the Workers Paid 5-minute CPU limit (`[limits] cpu_ms = 300000`) and the daily purge trigger. It also declares the `v5-delete-mod-registry` migration to delete the dormant `ModRegistry` class (see [Production storage](#production-storage)).
 - `request_body.js` bounds request bodies before parsing or uploading.
 
 ## Working here
@@ -143,9 +143,11 @@ lay, R2 range to R2 object, to the old key with `.<32 hex>` added (so a unit's a
 key and offset, stays byte for byte the same), checks the copy's size, and switches the blob rows in one transaction
 that first confirms the pack still holds exactly what was copied (otherwise the copy is deleted). The old object is
 kept for the deletion delay (`dead_later`, `deadLater` in the stats), since a download already under way reads the
-locations it was planned with, and is deleted by the first purge after it. A run compacts at most 10 packs and makes at
-most 150 range reads; a pack needing more ranges than that is logged and keeps its slack counted. A pack with a broken
-blob waits for its repair. After a purge `slackBytes` is 0.
+locations it was planned with, and is deleted by the first purge after it. A run compacts up to 64 packs within a
+256-read range budget; any fragmented pack with more than 16 discontiguous live ranges streams through one sequential
+R2 read in constant memory (`compactPackStream`), so no fragmented pack is permanently skipped and remaining packs
+continue on subsequent runs. A pack with a broken
+blob waits for its repair. After compaction completes `slackBytes` is 0.
 
 `packBytes` minus `liveBytes` is then structure, not slack: `liveBytes` counts the files' bytes, while a pack also holds
 each file's ZIP local header (kept so the archive route serves it as uploaded), and an uploaded archive's pack also its
@@ -164,8 +166,9 @@ unpublish has nothing there to clean; a Worker cannot list those objects, so the
 ### The checks
 
 Every byte is checked in a `MOD_CHECKER` Durable Object, so the Worker only moves bytes: a begin's manifest against its
-hash and the shape of `SPEC-distribution` 3.4 (exact keys, format 1, paths lower case, relative, inside one of a mod's
-folders, files sorted and unique, one size per SHA-256); an archive's every entry stored, hashed and its CRC-32
+hash and the shape of `SPEC-distribution` 3.4 (exact keys, format 2 -- retired format 1 answers 410, root kind in
+`entity`, `toybox`, `module`, `asset` or `map`, paths lower case, relative, inside one of a mod's folders including
+`audio/`, files sorted and unique, one size per SHA-256); an archive's every entry stored, hashed and its CRC-32
 computed, `unit.json` equal to the begun manifest, every other entry a file the manifest lists with its SHA-256, size
 and CRC-32, nothing else, a Lua script source text; a blob in parts by its SHA-256. A refused upload is deleted. The
 store sets no limit of its own on a unit's total size. What bounds a unit is one request body (100 MB on the Free and

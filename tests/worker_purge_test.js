@@ -71,7 +71,7 @@ function canonical(value) {
 function makeUnit(files, name) {
   const bytes = Object.fromEntries(Object.entries(files).map(([p, v]) => [p, Buffer.from(v)]));
   const list = Object.keys(bytes).sort().map(p => ({ path: p, sha256: sha(bytes[p]), size: bytes[p].length }));
-  const manifest = Buffer.from(canonical({ files: list, format: 1, game: [], mod: {}, root: { kind: 'entity', name } }));
+  const manifest = Buffer.from(canonical({ files: list, format: 2, game: [], mod: {}, root: { kind: 'entity', name } }));
   return { hash: sha(manifest), manifest, files: list, bytes };
 }
 
@@ -247,6 +247,39 @@ async function reclaimed(mf) {
   assert.deepEqual(await objects(mf), []);
 }
 
+/* A highly fragmented pack (>16 discontiguous live spans) compacts via compactPackStream in workerd,
+ * leaving the surviving unit's archive byte-identical and slackBytes == 0. */
+async function fragmented(mf) {
+  const key = makeKey();
+  const fullFiles = {}, keepFiles = {};
+  for (let i = 0; i < 40; i++) {
+    const pad = String(i).padStart(2, '0');
+    const keep = randomBytes(2000 + i * 13);
+    const dead = randomBytes(1500 + i * 11);
+    fullFiles['images/f' + pad + '_0keep.bimage'] = keep;
+    fullFiles['images/f' + pad + '_1dead.bimage'] = dead;
+    keepFiles['images/f' + pad + '_0keep.bimage'] = keep;
+  }
+  const full = makeUnit(fullFiles, 'entities/frag_full');
+  const live = makeUnit(keepFiles, 'entities/frag_live');
+  await publish(mf, key, full);
+  assert.deepEqual(await publish(mf, key, live), { held: true });
+  await claim(mf, key, 'map-frag', [live.hash], SECRET_A, 1);
+  const before = Buffer.from(await (await mf.dispatchFetch('http://local.test/mods/unit/' + live.hash + '/archive')).arrayBuffer());
+  await sleep(DELAY + 500);
+  const s = await purge(mf);
+  assert.equal(s.units, 1);
+  assert.equal(s.slackPacks, 0, 'fragmented pack compacted cleanly under workerd');
+  assert.equal(s.slackBytes, 0);
+  assert.equal(s.deadLater, 1);
+  const after = Buffer.from(await (await mf.dispatchFetch('http://local.test/mods/unit/' + live.hash + '/archive')).arrayBuffer());
+  assert.deepEqual(after, before, 'surviving unit archive byte-identical after streaming compaction');
+  await release(mf, key, 'map-frag', SECRET_A, 2);
+  await sleep(DELAY + 500);
+  assertEmpty(await purge(mf), 'after fragmented cleanup');
+  assert.deepEqual(await objects(mf), []);
+}
+
 /* With production's delay, the same elapsed interval keeps an unclaimed unit. */
 async function production(mf) {
   const key = makeKey();
@@ -267,6 +300,7 @@ async function run() {
     await unpublished(mf);
     await shared(mf);
     await reclaimed(mf);
+    await fragmented(mf);
   } finally { await mf.dispose(); }
   mf = store('production', {});
   try { await production(mf); } finally { await mf.dispose(); }
