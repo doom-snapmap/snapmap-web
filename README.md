@@ -1,52 +1,21 @@
-# snapmap-web
+# Snapmap+ website
 
-## Purpose
+The website, Workshop, Community and map-content API run on one Cloudflare Worker at www.snapmapplus.com and api.snapmapplus.com. Product releases come from the public snapmap-plus GitHub repository. The Worker refreshes its KV copy every ten minutes.
 
-The public website for Snapmap+ at [www.snapmapplus.com](https://www.snapmapplus.com/)
-and the API that serves its Community pages. Snapmap+ itself, the DOOM (2016)
-SnapMap editor extension, lives in [snapmap-plus](https://github.com/doom-snapmap/snapmap-plus);
-this repository holds everything players see in a browser.
+## Run locally
 
-## Contents
+From the repository root in PowerShell, run:
 
-| Path | Responsibility |
-|---|---|
-| [site/](site/README.md) | Jekyll source: landing page, player guide, changelog, privacy policy, Community pages. |
-| [api/](api/README.md) | Cloudflare Worker: GitHub Discussions, sign-in sessions, screenshot uploads. |
-| [tests/](tests/README.md) | Worker unit and local-runtime tests. |
-| [docs/services.md](docs/services.md) | Hosted services, credentials and fork setup. |
-| [.github/](.github/workflows/) | `ci.yml` checks pull requests; `pages.yml` publishes the site. |
-
-## How the pieces connect
-
-- The site is static and published by GitHub Pages on every push to `main`.
-- The changelog page reads the product's published GitHub Releases in the browser.
-  Release notes are written and reviewed in snapmap-plus; nothing here duplicates them.
-- The Download button resolves the newest stable installer from the same Releases call.
-- Community pages talk to the Worker at `https://api.snapmapplus.com`, which stores
-  posts as GitHub Discussions on this repository.
-- The in-app feedback relay is not here: it belongs to the product and files issues on
-  snapmap-plus.
-
-## Working here
-
-Run the Worker tests from the repository root with Node 22.13 or newer:
-
-```text
-node tests/worker_body_test.js
-node tests/worker_quota_test.js
-node tests/worker_mods_test.js
-npm install --prefix build/worker-tests --no-audit --no-fund --no-package-lock miniflare@4.20260730.0
-node tests/worker_runtime_test.js build/worker-tests/node_modules/miniflare
+```powershell
+.\scripts\start_local_stack.ps1
 ```
 
-Preview the site with a local Jekyll build of `site/`. Deploying the Worker is a
-maintainer operation described in [api/README.md](api/README.md).
+Open http://127.0.0.1:8787/. The launcher builds the site, applies D1 migrations and starts local R2, KV and SQLite Durable Objects. The sign-in simulator accepts local test identities. Keep this terminal open while testing. Local state lives in the ignored build directory.
 
-Commit messages follow the snapmap-plus
-[contributing guide](https://github.com/doom-snapmap/snapmap-plus/blob/main/docs/contributing.md):
-an imperative subject and one to three short sentences saying what changed and why.
+- [Product connector](docs/PRODUCT-CONNECTOR-CONTRACT.md) documents signing, linking and publishing.
+- [Architecture, prices and setup](docs/TECH-STACK-AND-SETUP.md) covers the production cutover.
+- [API and storage](api/README.md) describes the store, retention and quotas.
+- [Verification](tests/README.md) describes the local suites. Run `npm test` with Node 22.13 or later and Python 3.
+- [Website source](site/README.md) describes the static pages and assets.
 
-## License
-
-MIT. See [LICENSE](LICENSE).
+The product and its feedback relay live in [snapmap-plus](https://github.com/doom-snapmap/snapmap-plus). MIT license. See [LICENSE](LICENSE).

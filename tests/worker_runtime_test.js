@@ -10,7 +10,7 @@ const root = path.join(__dirname, '..');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'snapmap-web-worker-'));
 const sidA = 'a'.repeat(64), sidB = 'b'.repeat(64), sidC = 'c'.repeat(64);
 const image = new Uint8Array(16);
-image.set([0x89, 0x50, 0x4e, 0x47]);
+image.set([137,80,78,71,13,10,26,10]);
 
 const TOKEN = randomBytes(24).toString('hex');
 
@@ -26,21 +26,25 @@ function community(extraBindings = {}) {
     durableObjectsPersist: path.join(scratch, 'quotas'),
     kvPersist: path.join(scratch, 'sessions'), r2Persist: path.join(scratch, 'buckets'),
     kvNamespaces: ['SESSIONS'], r2Buckets: ['MEDIA', 'MODS'],
+    d1Databases: ['DB'], d1Persist: path.join(scratch,'db'),
     bindings: { MODS_ADMIN_TOKEN: TOKEN, ...extraBindings },
     outboundService: () => { throw new Error('unexpected external request'); },
   });
 }
 
 async function seed(mf) {
-  const sessions = await mf.getKVNamespace('SESSIONS');
+  const db = await mf.getD1Database('DB');
+  const { migrate } = await import('../scripts/local_stack.mjs');
+  await migrate(db);
   for (const [sid, id] of [[sidA, '42'], [sidB, '42'], [sidC, '99']]) {
-    await sessions.put('session:' + sid, JSON.stringify({ id, token: 'local-test-token', login: 'tester' }));
+    await db.prepare('INSERT OR IGNORE INTO account(id,handle,display,created) VALUES(?,?,?,1)').bind(id,'tester-'+id,'tester').run();
+    await db.prepare('INSERT INTO session VALUES(?,?,1,?)').bind(createHash('sha256').update(sid).digest('hex'),id,Math.floor(Date.now()/1000)+600).run();
   }
 }
 
 function upload(mf, sid) {
   return mf.dispatchFetch('http://local.test/media/upload', { method: 'POST', body: image,
-    headers: { Authorization: 'Bearer ' + sid, Origin: 'https://www.snapmapplus.com' } });
+    headers: { Cookie: 'sp_session=' + sid, Origin: 'https://www.snapmapplus.com' } });
 }
 
 async function registry(mf, name) {
@@ -71,8 +75,8 @@ async function run() {
     assert.equal(mediaResponse.status, 200);
     assert.equal(mediaResponse.headers.get('content-type'), 'image/png');
     assert.deepEqual(new Uint8Array(await mediaResponse.arrayBuffer()), image);
-    const account = await mf.dispatchFetch('http://local.test/auth/me', { headers: { Authorization: 'Bearer ' + sidA } });
-    assert.deepEqual(await account.json(), { login: 'tester' });
+    const account = await mf.dispatchFetch('http://local.test/auth/me', { headers: { Cookie: 'sp_session=' + sidA } });
+    assert.equal((await account.json()).handle,'tester-42');
     const replies = await Promise.all(Array.from({ length: 45 }, (_, i) => upload(mf, i % 2 ? sidA : sidB)));
     assert.equal(replies.filter(response => response.status === 200).length, 30);
     assert.equal(replies.filter(response => response.status === 429).length, 15);
@@ -190,8 +194,8 @@ async function mods(mf) {
   const session = await json(res);
   for (let n = 1; n <= session.parts; n++) {
     const part = big.subarray((n - 1) * session.partSize, n * session.partSize);
-    res = await mf.dispatchFetch('http://local.test/mods/blob/' + bigSha + '/parts/' + n, { method: 'PUT', body: part,
-      headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(part.length), 'X-Blob-Size': String(big.length) } });
+    res = await send(mf, key, 'PUT', '/mods/blob/' + bigSha + '/parts/' + n, part,
+      { 'Content-Type': 'application/octet-stream', 'Content-Length': String(part.length), 'X-Blob-Size': String(big.length) });
     assert.equal(res.status, 200, await res.clone().text());
     await res.arrayBuffer();
   }
@@ -274,17 +278,15 @@ async function capsInRuntime() {
     // Second archive from same IP trips MODS_DAILY_BYTES_LIMIT with 429 + Retry-After.
     const overDaily = await send(mf, key, 'PUT', '/mods/unit/' + u2.hash + '/archive', a2,
       { 'Content-Type': 'application/zip', 'Content-Length': String(a2.length) });
-    assert.equal(overDaily.status, 429);
-    assert.ok(Number(overDaily.headers.get('Retry-After')) > 0);
-    await overDaily.arrayBuffer();
+    assert.equal(overDaily.status, 403);
+    assert.equal((await overDaily.json()).error, 'quota');
     // Upload u2 from another IP so both units are held, then trip MODS_KEY_CLAIMED_BYTES_MAX on claim.
     assert.equal((await send(mf, key, 'PUT', '/mods/unit/' + u2.hash + '/archive', a2,
       { 'Content-Type': 'application/zip', 'Content-Length': String(a2.length), 'CF-Connecting-IP': '198.51.100.88' })).status, 201);
     assert.equal((await send(mf, key, 'POST', '/mods/map/claim', JSON.stringify({ ref: 'cap-1', units: [u1.hash], secret: 'a'.repeat(64), rev: 1 }))).status, 201);
     const overKey = await send(mf, key, 'POST', '/mods/map/claim', JSON.stringify({ ref: 'cap-2', units: [u2.hash], secret: 'b'.repeat(64), rev: 1 }));
-    assert.equal(overKey.status, 429);
-    assert.ok(Number(overKey.headers.get('Retry-After')) > 0);
-    await overKey.arrayBuffer();
+    assert.equal(overKey.status, 403);
+    assert.equal((await overKey.json()).error, 'quota');
   } finally { await mf.dispose(); }
 }
 

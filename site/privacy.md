@@ -1,24 +1,23 @@
 ---
 layout: guide
 title: Privacy Policy
-description: What Snapmap+ collects (nothing automatically) and what happens when you send a feedback or crash report.
+description: What the website stores when you sign in, publish a mod or post to Community.
 ---
 
 # Privacy Policy
 
-Snapmap+ collects nothing automatically. It runs no analytics, telemetry, or tracking, and makes no
-network requests on its own.
+## Website accounts
 
-The only time anything leaves your computer is when **you** click **Send** in the feedback or crash-report
-dialog. When you do:
+Anyone can browse the Workshop, read Community posts and download public content. When you sign in, Steam, Discord or GitHub verifies your identity. The website stores the provider's user ID, your public display name and available avatar. It uses a secure session cookie for up to 30 days. Signing out revokes that session.
 
-- **What's sent:** the category, title, and details you typed, plus the Snapmap+ version — and, for a crash
-  report only if you leave the box checked, recent log text with your Windows account name and machine name
-  stripped out first.
-- **Optional:** a contact handle (email / Discord / GitHub), only if you choose to add one so we can reply.
-- **Where it goes:** to Snapmap+'s feedback relay, which files it as a **public** issue on the project's
-  GitHub tracker. Anything you type can be seen publicly — don't include anything sensitive.
-- **Not collected:** no account, no IP logging or tracking on our side, and no personal data beyond what you
-  optionally type.
+Linking a PC associates its publishing public key and the device name you confirm with your website account. Its private key stays on your PC. The website stores your subscriptions when you choose account sync.
 
-Your maps, prefabs, overrides, and settings never leave your computer.
+## Publishing and Community
+
+Workshop listings, release files, notes, posts, comments, reactions and screenshots you share are public. A published map can keep the files it uses after an author unpublishes a Workshop listing. Moderators can act on reports. The service records moderation actions and keeps rate-limit counters to manage abuse. Compose and comment forms use Cloudflare Turnstile. Community drafts can be stored in your browser until submitted.
+
+Existing Community posts and comments came from the project's GitHub Discussions. Signing in with the same GitHub identity lets you edit the entries you wrote.
+
+## Product feedback
+
+When you click **Send** in the product's feedback or crash-report dialog, its relay files a public issue on the project's GitHub tracker. The report includes the category, title, details you typed and product version. You can add a contact handle. For a crash report you can also include recent log text, with your Windows account and machine names stripped first. Only include information you intend to make public.

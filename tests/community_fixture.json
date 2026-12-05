@@ -1,0 +1,94 @@
+{
+  "version": 1,
+  "viewer": "U_admin",
+  "categories": [
+    {
+      "name": "General",
+      "slug": "general",
+      "isAnswerable": false
+    }
+  ],
+  "discussions": [
+    {
+      "id": "D_42",
+      "number": 42,
+      "title": "Building a lift",
+      "body": "An elevator with a timed switch.\n\n![Lift](https://api.snapmapplus.com/media/community/liftmaker/old.png)",
+      "createdAt": "2025-04-15T00:00:00Z",
+      "updatedAt": "2025-04-15T00:00:00Z",
+      "category": {
+        "slug": "general",
+        "name": "General",
+        "isAnswerable": false
+      },
+      "author": {
+        "login": "liftmaker",
+        "databaseId": 4242,
+        "id": "U_4242",
+        "avatarUrl": ""
+      },
+      "labels": [
+        {
+          "name": "Guide",
+          "color": "005577"
+        }
+      ],
+      "reactions": [
+        {
+          "id": "R_1",
+          "content": "THUMBS_UP",
+          "user": {
+            "login": "mapmaker",
+            "databaseId": 4577,
+            "id": "U_4577",
+            "avatarUrl": ""
+          },
+          "createdAt": "2025-04-15T00:00:00Z"
+        }
+      ],
+      "comments": [
+        {
+          "id": "C_1",
+          "body": "Use a counterweight.",
+          "author": {
+            "login": "mapmaker",
+            "databaseId": 4577,
+            "id": "U_4577",
+            "avatarUrl": ""
+          },
+          "createdAt": "2025-04-15T00:00:00Z",
+          "updatedAt": "2025-04-15T00:00:00Z",
+          "reactions": [],
+          "replies": [
+            {
+              "id": "C_2",
+              "body": "That works for me.",
+              "author": {
+                "login": "liftmaker",
+                "databaseId": 4242,
+                "id": "U_4242",
+                "avatarUrl": ""
+              },
+              "createdAt": "2025-04-15T00:00:00Z",
+              "updatedAt": "2025-04-15T00:00:00Z",
+              "replies": [],
+              "reactions": [
+                {
+                  "id": "R_2",
+                  "content": "HEART",
+                  "user": {
+                    "login": "mapmaker",
+                    "databaseId": 4577,
+                    "id": "U_4577",
+                    "avatarUrl": ""
+                  },
+                  "createdAt": "2025-04-15T00:00:00Z"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

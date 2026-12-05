@@ -8,7 +8,7 @@
   "use strict";
 
   var REPO = "doom-snapmap/snapmap-plus";
-  var API = "https://api.github.com/repos/" + REPO + "/releases";
+  var API = "/releases/latest";
 
   /* ---------- 1. download resolver ---------- */
 
@@ -45,6 +45,7 @@
     if (!releasesPromise) {
       releasesPromise = fetch(API)
         .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (data) { return data && data.releases; })
         .catch(function () { return null; });
     }
     return releasesPromise;

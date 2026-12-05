@@ -5,7 +5,7 @@ export const LIMITS = Object.freeze({ post: 10, comment: 60, reaction: 120, uplo
  * fresh keys from one address cannot sustain unbounded storage growth. The hourly byte limit is
  * soft (SOFT_MOD_LIMITS): an upload is admitted while the hour's bytes are below it, whatever its
  * own size, so a large single file can still be uploaded while staying under the daily ceiling.
- * A unit the store already holds, a resumed upload and its parts count nothing. */
+ * Each multipart PUT spends its verified length, including retransmissions. */
 export const MOD_LIMITS = Object.freeze({
   mod_build_put: 1024,
   mod_bytes: 64 * 1024 * 1024 * 1024,
@@ -79,7 +79,7 @@ export function consumeModQuota(storage, entries, now, overrides = null) {
     for (let i = 0; i < entries.length; i++) {
       const [kind, amount] = entries[i];
       const { used, limit } = state[i];
-      if (SOFT_MOD_LIMITS.has(kind) ? used >= limit : used + amount > limit) return { allowed: false, kind };
+      if (SOFT_MOD_LIMITS.has(kind) ? used >= limit : used + amount > limit) return { allowed: false, kind, used, amount, limit };
     }
     for (let i = 0; i < entries.length; i++) {
       storage.sql.exec('INSERT INTO mod_hourly (kind, window, used) VALUES (?, ?, ?) ON CONFLICT(kind) DO UPDATE SET window = excluded.window, used = excluded.used',

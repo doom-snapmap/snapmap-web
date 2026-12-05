@@ -25,7 +25,7 @@ function store(name, vars) {
     durableObjects: { WRITE_QUOTAS: { className: 'CommunityQuota', useSQLite: true }, UNIT_REGISTRY: { className: 'UnitRegistry', useSQLite: true },
                       MOD_CHECKER: { className: 'ModChecker', useSQLite: true } },
     durableObjectsPersist: path.join(scratch, name, 'do'), r2Persist: path.join(scratch, name, 'r2'),
-    kvNamespaces: ['SESSIONS'], r2Buckets: ['MEDIA', 'MODS'],
+    d1Databases: ['DB'], kvNamespaces: ['SESSIONS'], r2Buckets: ['MEDIA', 'MODS'],
     bindings: { MODS_ADMIN_TOKEN: TOKEN, ...vars },
     outboundService: () => { throw new Error('unexpected external request'); },
   });
@@ -235,13 +235,15 @@ async function reclaimed(mf) {
   await publish(mf, key, unit);
   await claim(mf, key, 'map-c', [unit.hash], SECRET_C, 1);
   await release(mf, key, 'map-c', SECRET_C, 2);
-  await claim(mf, key, 'map-c', [unit.hash], SECRET_C, 1);   // republished within the delay
+  const reclaim = rev => send(mf, key, 'POST', '/mods/map/claim', JSON.stringify({ ref: 'map-c', units: [unit.hash], secret: SECRET_C, rev }));
+  assert.equal((await expect(await reclaim(1), 409)).rev, 2);
+  assert.equal((await expect(await reclaim(3), 200)).rev, 3);
   await sleep(DELAY + 500);
   const res = await purge(mf);
   assert.equal(res.units, 1);
   assert.equal(res.claimed, 1);
   assert.deepEqual(await status(mf, [unit.hash]), { [unit.hash]: 'held' });
-  await release(mf, key, 'map-c', SECRET_C, 2);
+  await release(mf, key, 'map-c', SECRET_C, 4);
   await sleep(DELAY + 500);
   assertEmpty(await purge(mf), 'after the last release');
   assert.deepEqual(await objects(mf), []);
@@ -297,13 +299,14 @@ async function production(mf) {
 async function run() {
   let mf = store('short-delay', { MODS_DELETE_DELAY_MS: String(DELAY) });
   try {
+    await (await import('../scripts/local_stack.mjs')).migrate(await mf.getD1Database('DB'));
     await unpublished(mf);
     await shared(mf);
     await reclaimed(mf);
     await fragmented(mf);
   } finally { await mf.dispose(); }
   mf = store('production', {});
-  try { await production(mf); } finally { await mf.dispose(); }
+  try { await (await import('../scripts/local_stack.mjs')).migrate(await mf.getD1Database('DB')); await production(mf); } finally { await mf.dispose(); }
   console.log('worker purge: publish, unpublish and purge leave an empty store; a shared file survives; a unit claimed again is kept; ' +
     'production keeps 24 hours passed');
 }

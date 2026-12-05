@@ -43,7 +43,7 @@ export function keyClaimedBytesMax(env) {
   const value = typeof raw === 'string' && /^\d{1,16}$/.test(raw.trim()) ? Number(raw.trim()) : raw;
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : KEY_CLAIMED_BYTES_MAX;
 }
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 export function utcDayStart(now) {
   return Math.floor(now / DAY_MS) * DAY_MS;
@@ -82,6 +82,7 @@ const SCHEMA = [
   /* A published map's claim (one per item and secret): the SHA-256 of its secret, the publishing
    * key that last changed it, its rev (D33), and day-granular last_asserted telemetry. */
   'CREATE TABLE IF NOT EXISTS map_claim (id TEXT PRIMARY KEY, ref TEXT NOT NULL, secret TEXT NOT NULL, key TEXT, ' +
+    "state TEXT NOT NULL DEFAULT 'active', " +
     'rev INTEGER NOT NULL, created INTEGER NOT NULL, updated INTEGER NOT NULL, last_asserted INTEGER)',
   'CREATE UNIQUE INDEX IF NOT EXISTS map_claim_by_secret ON map_claim (ref, secret)',
   'CREATE INDEX IF NOT EXISTS map_claim_by_key ON map_claim (key)',
@@ -92,6 +93,9 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS publisher_name (name TEXT PRIMARY KEY, display TEXT NOT NULL, key TEXT NOT NULL UNIQUE, bound INTEGER NOT NULL)',
   /* Units moderation removed: never served or uploaded again (5.19). */
   'CREATE TABLE IF NOT EXISTS blocked (hash TEXT PRIMARY KEY, reason TEXT NOT NULL, created INTEGER NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS blocked_blob (sha TEXT PRIMARY KEY, reason TEXT NOT NULL, created INTEGER NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS blob_sanction (sha TEXT NOT NULL, mod TEXT NOT NULL, reason TEXT NOT NULL, PRIMARY KEY(sha, mod)) WITHOUT ROWID',
+  'CREATE TABLE IF NOT EXISTS moderation_fence (mod TEXT PRIMARY KEY, fence INTEGER NOT NULL, blocked INTEGER NOT NULL)',
   /* R2 objects no row names any more, to delete. */
   'CREATE TABLE IF NOT EXISTS dead (object TEXT PRIMARY KEY, queued INTEGER NOT NULL)',
   /* Packs holding bytes no blob row uses any more (bytes: headers and data of the blobs that left or
@@ -136,13 +140,16 @@ export function initializeRegistry(storage) {
     const tables = rows(storage, "SELECT name FROM sqlite_master WHERE type = 'table'")
       .map(row => row.name).filter(name => !name.startsWith('_cf_') && !name.startsWith('sqlite_'));
     const version = tables.includes('store_meta') ? one(storage, "SELECT value FROM store_meta WHERE key = 'schema'") : null;
-    if (tables.length && version?.value === '5' && tables.includes('unit') && tables.includes('map_claim')) {
+    if (tables.length && ['5','6'].includes(version?.value) && tables.includes('unit') && tables.includes('map_claim')) {
       storage.sql.exec('DROP TABLE IF EXISTS asked');
       if (!tableColumns(storage, 'unit').has('last_wanted')) {
         storage.sql.exec('ALTER TABLE unit ADD COLUMN last_wanted INTEGER');
       }
       if (!tableColumns(storage, 'map_claim').has('last_asserted')) {
         storage.sql.exec('ALTER TABLE map_claim ADD COLUMN last_asserted INTEGER');
+      }
+      if (!tableColumns(storage, 'map_claim').has('state')) {
+        storage.sql.exec("ALTER TABLE map_claim ADD COLUMN state TEXT NOT NULL DEFAULT 'active'");
       }
       for (const statement of SCHEMA) storage.sql.exec(statement);
       storage.sql.exec("UPDATE store_meta SET value = ? WHERE key = 'schema'", String(SCHEMA_VERSION));
@@ -159,7 +166,7 @@ export function initializeRegistry(storage) {
 function bury(storage, objects, now) {
   const queued = [];
   for (const object of objects) {
-    if (!object) continue;
+    if (!object || one(storage, 'SELECT 1 FROM pack WHERE object = ? UNION ALL SELECT 1 FROM upload WHERE object = ? LIMIT 1', object, object)) continue;
     storage.sql.exec('INSERT INTO dead (object, queued) VALUES (?, ?) ON CONFLICT(object) DO NOTHING', object, now);
     queued.push(object);
   }
@@ -251,7 +258,7 @@ function dropUnnamedBlobs(storage, shas, now, tally = null) {
 
 /* The SHA-256s a unit names that the store does not hold whole. */
 function missingOf(storage, unitId) {
-  return rows(storage, 'SELECT x.sha AS sha FROM unit_blob x LEFT JOIN blob b ON b.sha = x.sha AND b.broken = 0 ' +
+  return rows(storage, 'SELECT x.sha AS sha FROM unit_blob x LEFT JOIN blob b ON b.sha = x.sha AND b.size = x.size AND b.broken = 0 ' +
     'WHERE x.unit = ? AND b.sha IS NULL ORDER BY x.sha', unitId).map(r => r.sha);
 }
 
@@ -263,7 +270,7 @@ function promote(storage, shas, now) {
     for (const r of rows(storage, "SELECT u.id AS id, u.hash AS hash FROM unit_blob x JOIN unit u ON u.id = x.unit WHERE x.sha = ? AND u.state = 'pending'", sha)) {
       if (seen.has(r.id)) continue;
       seen.add(r.id);
-      if (!missingOf(storage, r.id).length) {
+      if (!isBlocked(storage, r.hash) && !missingOf(storage, r.id).length) {
         storage.sql.exec("UPDATE unit SET state = 'held' WHERE id = ?", r.id);
         held.push(r.hash);
       }
@@ -328,17 +335,15 @@ export function markBroken(storage, object, now) {
  * for its repair. Finding a pack's blobs scans the blob table (no index by pack): once per call. */
 export function compactionPlan(storage, limit) {
   const packs = rows(storage, 'SELECT s.pack AS id, s.bytes AS slack, p.object AS object, p.size AS size, p.live AS live ' +
-    'FROM pack_slack s JOIN pack p ON p.id = s.pack ORDER BY s.pack LIMIT ?', limit);
+     'FROM pack_slack s JOIN pack p ON p.id = s.pack JOIN blob b ON b.pack = p.id GROUP BY s.pack ' +
+    'HAVING max(b.broken) = 0 AND count(*) = p.live ORDER BY s.pack LIMIT ?', limit);
   if (!packs.length) return [];
   const blobs = new Map(packs.map(p => [p.id, []]));
-  const broken = new Set();
   for (const b of rows(storage, 'SELECT sha, pack, at, hlen, size, broken FROM blob WHERE pack IN (' + packs.map(() => '?').join(', ') +
     ') ORDER BY pack, at', ...packs.map(p => p.id))) {
-    if (b.broken) broken.add(b.pack);
     blobs.get(b.pack).push({ sha: b.sha, at: b.at, hlen: b.hlen, size: b.size });
   }
-  return packs.filter(p => !broken.has(p.id) && blobs.get(p.id).length === p.live)
-    .map(p => ({ pack: p.id, object: p.object, size: p.size, slack: p.slack, blobs: blobs.get(p.id) }));
+  return packs.map(p => ({ pack: p.id, object: p.object, size: p.size, slack: p.slack, blobs: blobs.get(p.id) }));
 }
 
 /* A compacted copy of pack `pack` (its object `object`) is stored as `newObject` (`newSize` bytes),
@@ -352,6 +357,8 @@ export function switchPack(storage, { pack, object, newObject, newSize, blobs },
   if (!Number.isSafeInteger(pack) || !Number.isSafeInteger(newSize) || newSize < 0 || !Array.isArray(blobs)) throw new Error('bad switch');
   return storage.transactionSync(() => {
     const p = one(storage, 'SELECT object, size, live FROM pack WHERE id = ?', pack);
+    // A lost switch reply must never place its successful destination on the delete queue.
+    if (one(storage, 'SELECT 1 FROM pack WHERE object = ?', newObject)) return { switched: false, freed: 0, discard: [] };
     const same = p && p.object === object && p.live === blobs.length && new Set(blobs.map(b => b.sha)).size === blobs.length &&
       blobs.every(b => {
         const row = one(storage, 'SELECT pack, at, broken FROM blob WHERE sha = ?', b.sha);
@@ -370,6 +377,7 @@ export function switchPack(storage, { pack, object, newObject, newSize, blobs },
  * not held or no held unit names it. */
 export function blobLocation(storage, sha) {
   if (!HEX64.test(sha)) return null;
+  if (one(storage, 'SELECT 1 FROM blocked_blob WHERE sha = ?', sha)) return { blocked: true };
   const r = one(storage, "SELECT b.size AS size, b.crc AS crc, b.at AS at, b.hlen AS hlen, p.object AS object FROM blob b JOIN pack p ON p.id = b.pack " +
     "WHERE b.sha = ? AND b.broken = 0 AND EXISTS (SELECT 1 FROM unit_blob x JOIN unit u ON u.id = x.unit WHERE x.sha = b.sha AND u.state = 'held')", sha);
   return r ? { object: r.object, at: r.at + r.hlen, size: r.size, crc: r.crc } : null;
@@ -378,7 +386,8 @@ export function blobLocation(storage, sha) {
 /* ---------------- units ---------------- */
 
 function isBlocked(storage, hash) {
-  return !!one(storage, 'SELECT 1 AS hit FROM blocked WHERE hash = ?', hash);
+  return !!one(storage, 'SELECT 1 FROM blocked WHERE hash = ? UNION ALL SELECT 1 FROM unit u ' +
+    'JOIN unit_blob x ON x.unit = u.id JOIN blocked_blob b ON b.sha = x.sha WHERE u.hash = ? LIMIT 1', hash, hash);
 }
 
 function touchWanted(storage, unitId, lastWanted, now) {
@@ -465,14 +474,19 @@ export function beginUnit(storage, u, now) {
   for (const f of files) if (!Array.isArray(f) || !HEX64.test(f[0]) || !Number.isSafeInteger(f[1]) || f[1] < 0) throw new Error('bad unit');
   return storage.transactionSync(() => {
     const discard = manifestObject ? [manifestObject] : [];
-    if (isBlocked(storage, hash)) return { blocked: true, discard: bury(storage, discard, now) };
+    if (isBlocked(storage, hash) || files.some(([sha]) => one(storage, 'SELECT 1 FROM blocked_blob WHERE sha = ?', sha))) return { blocked: true, discard: bury(storage, discard, now) };
     for (const [sha, n] of files) {
       const blob = one(storage, 'SELECT size FROM blob WHERE sha = ?', sha);
       if (blob && blob.size !== n) return { conflict: sha, discard: bury(storage, discard, now) };
     }
     const today = utcDayStart(now);
-    let row = one(storage, 'SELECT id, state, claims, last_wanted FROM unit WHERE hash = ?', hash);
+    let row = one(storage, 'SELECT id, state, claims, last_wanted, manifest_object FROM unit WHERE hash = ?', hash);
     if (row) {
+      // A new verified copy can repair a missing external manifest. Each object key is write-once.
+      if (manifestObject && u.repairObject && row.manifest_object === u.repairObject) {
+        storage.sql.exec('UPDATE unit SET manifest_object = ? WHERE id = ?', manifestObject, row.id);
+        discard.splice(0, 1, row.manifest_object);
+      }
       if (row.claims <= 0) storage.sql.exec('UPDATE unit SET unclaimed_at = ? WHERE id = ?', now, row.id);
       touchWanted(storage, row.id, row.last_wanted, now);
       touchAssertedForUnit(storage, hash, key, now);
@@ -506,7 +520,12 @@ export function commitUnitArchive(storage, hash, object, size, blobs, now) {
   checkObject(object);
   return storage.transactionSync(() => {
     const u = one(storage, 'SELECT id FROM unit WHERE hash = ?', hash);
+    if (isBlocked(storage, hash)) return { blocked: true, discard: bury(storage, [object], now) };
     if (!u) return { gone: true, discard: bury(storage, [object], now) };
+    if (one(storage, 'SELECT 1 FROM pack WHERE object = ?', object)) {
+      const missing = missingOf(storage, u.id);
+      return { held: !missing.length, missing, discard: [] };
+    }
     const { discard, added } = recordPack(storage, object, size, blobs, now);
     promote(storage, added, now);
     const missing = missingOf(storage, u.id);
@@ -519,6 +538,7 @@ export function commitUnitArchive(storage, hash, object, size, blobs, now) {
 export function completeUnit(storage, hash, now) {
   return storage.transactionSync(() => {
     const u = one(storage, 'SELECT id FROM unit WHERE hash = ?', hash);
+    if (isBlocked(storage, hash)) return { blocked: true };
     if (!u) return { notFound: true };
     const missing = missingOf(storage, u.id);
     if (missing.length) return { missing };
@@ -532,7 +552,7 @@ export function completeUnit(storage, hash, now) {
  * size and the store does not hold it whole. */
 export function blobWanted(storage, sha, size) {
   if (!HEX64.test(sha) || !Number.isSafeInteger(size)) return false;
-  return !goodBlob(storage, sha) && !!one(storage, 'SELECT 1 AS hit FROM unit_blob WHERE sha = ? AND size = ? LIMIT 1', sha, size);
+  return !one(storage, 'SELECT 1 FROM blocked_blob WHERE sha = ?', sha) && !goodBlob(storage, sha) && !!one(storage, 'SELECT 1 AS hit FROM unit_blob WHERE sha = ? AND size = ? LIMIT 1', sha, size);
 }
 
 /* A blob uploaded in parts and checked (its SHA-256, size and CRC-32), stored as `object` with no
@@ -540,7 +560,15 @@ export function blobWanted(storage, sha, size) {
 export function commitBlob(storage, sha, size, crc, object, now) {
   checkObject(object);
   return storage.transactionSync(() => {
-    if (!one(storage, 'SELECT 1 AS hit FROM unit_blob WHERE sha = ? LIMIT 1', sha)) return { held: [], discard: bury(storage, [object], now) };
+    if (one(storage, 'SELECT 1 FROM pack WHERE object = ?', object)) {
+      storage.sql.exec('DELETE FROM upload WHERE object = ?', object);
+      return { held: [], discard: [] };
+    }
+    const upload = one(storage, 'SELECT upload FROM upload WHERE sha = ? AND size = ? AND object = ?', sha, size, object);
+    if (!upload) return { gone: true, discard: [] };
+    storage.sql.exec('DELETE FROM upload WHERE sha = ? AND size = ? AND object = ?', sha, size, object);
+    if (one(storage, 'SELECT 1 FROM blocked_blob WHERE sha = ?', sha)) return { blocked: true, discard: bury(storage, [object], now) };
+    if (!one(storage, 'SELECT 1 FROM unit_blob WHERE sha = ? AND size = ? LIMIT 1', sha, size)) return { gone: true, discard: bury(storage, [object], now) };
     const { discard, added } = recordPack(storage, object, size, [{ sha, size, crc, at: 0, hlen: 0, hdr: '' }], now);
     return { held: promote(storage, added, now), discard };
   });
@@ -561,7 +589,8 @@ function dropUnit(storage, u, now, tally = null) {
 export function purgeUnits(storage, now, limit, delay = DELETE_DELAY_MS) {
   return storage.transactionSync(() => {
     const doomed = rows(storage, 'SELECT id, hash, manifest_object FROM unit WHERE claims <= 0 AND unclaimed_at IS NOT NULL AND unclaimed_at <= ? ' +
-      'ORDER BY unclaimed_at LIMIT ?', now - delay, limit);
+      'AND NOT EXISTS (SELECT 1 FROM unit_blob x JOIN upload a ON a.sha = x.sha AND a.size = x.size ' +
+      'WHERE x.unit = unit.id AND a.updated >= ?) ORDER BY unclaimed_at LIMIT ?', now - delay, now - UPLOAD_IDLE_MS, limit);
     const objects = [];
     const tally = { blobs: 0, packs: 0 };
     for (const u of doomed) objects.push(...dropUnit(storage, u, now, tally));
@@ -595,10 +624,22 @@ export function claimUnits(storage, { ref, units, secretHash, rev, key = null, i
   const list = hashList(units);
   if (typeof ref !== 'string' || !ref.length || !HEX64.test(secretHash) || !Number.isSafeInteger(rev) || !HEX32.test(id)) throw new Error('bad claim');
   return storage.transactionSync(() => {
-    const found = one(storage, 'SELECT id, rev FROM map_claim WHERE ref = ? AND secret = ?', ref, secretHash);
-    if (rev !== (found ? found.rev + 1 : 1)) return { stale: found ? found.rev : 0 };
+    const found = one(storage, 'SELECT id, rev, key, state FROM map_claim WHERE ref = ? AND secret = ?', ref, secretHash);
+    const before = new Set(found ? claimedUnits(storage, found.id) : []);
     const removed = list.filter(hash => isBlocked(storage, hash));
     const kept = list.filter(hash => !removed.includes(hash));
+    const workshop = ref.startsWith('ws:');
+    const state = workshop && list.length === 0 ? 'released' : 'active';
+    const same = found?.state === state && before.size === list.length && list.every(hash => before.has(hash));
+    if (workshop) {
+      if (removed.length) return { removed };
+      if (found && (rev < found.rev || (rev === found.rev && !same))) return { stale: found.rev };
+    } else if (same && found.key !== key && rev !== found.rev + 1) {
+      // An exact-set retry at an unrelated revision never transfers quota ownership.
+      return { claim: found.id, rev: found.rev, created: false, removed };
+    } else if (!(same && key === found.key) && rev !== (found ? found.rev + 1 : 1)) {
+      return { stale: found ? found.rev : 0 };
+    }
     const keptRows = new Map();
     const missing = [];
     for (const hash of kept) {
@@ -620,7 +661,7 @@ export function claimUnits(storage, { ref, units, secretHash, rev, key = null, i
       for (const bytes of afterMap.values()) totalAfter += bytes;
       if (totalAfter > maxKeyClaimedBytes) {
         const beforeMap = new Map(otherMap);
-        if (found) {
+        if (found && found.key === key) {
           for (const r of rows(storage, 'SELECT u.hash AS hash, u.size AS size, u.mlen AS mlen FROM map_claim_unit cu JOIN unit u ON u.hash = cu.unit WHERE cu.claim = ?', found.id)) {
             beforeMap.set(r.hash, r.size + r.mlen);
           }
@@ -633,12 +674,16 @@ export function claimUnits(storage, { ref, units, secretHash, rev, key = null, i
       }
     }
     const claim = found ? found.id : id;
-    const before = new Set(found ? claimedUnits(storage, claim) : []);
     const after = new Set(kept);
     const today = utcDayStart(now);
-    if (found) storage.sql.exec('UPDATE map_claim SET rev = ?, key = ?, updated = ?, last_asserted = ? WHERE id = ?', rev, key, now, today, claim);
-    else storage.sql.exec('INSERT INTO map_claim (id, ref, secret, key, rev, created, updated, last_asserted) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      claim, ref, secretHash, key, rev, now, now, today);
+    if (same && found.key === key && !workshop) {
+      // An exact-set retry acknowledges the current revision, including after other PCs advanced it.
+      storage.sql.exec('UPDATE map_claim SET last_asserted = ? WHERE id = ? AND (last_asserted IS NULL OR last_asserted < ?)', today, claim, today);
+      return { claim, rev: found.rev, created: false, removed };
+    }
+    if (found) storage.sql.exec('UPDATE map_claim SET rev=?, key=?, updated=?, last_asserted=?, state=? WHERE id=?', rev, key, now, today, state, claim);
+    else storage.sql.exec('INSERT INTO map_claim (id, ref, secret, key, rev, created, updated, last_asserted, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      claim, ref, secretHash, key, rev, now, now, today, state);
     for (const hash of before) {
       if (after.has(hash)) continue;
       storage.sql.exec('DELETE FROM map_claim_unit WHERE claim = ? AND unit = ?', claim, hash);
@@ -660,8 +705,9 @@ export function claimUnits(storage, { ref, units, secretHash, rev, key = null, i
 export function releaseClaim(storage, { ref, secretHash, rev }, now) {
   if (typeof ref !== 'string' || !ref.length || !HEX64.test(secretHash) || !Number.isSafeInteger(rev)) throw new Error('bad claim');
   return storage.transactionSync(() => {
-    const found = one(storage, 'SELECT id, rev FROM map_claim WHERE ref = ? AND secret = ?', ref, secretHash);
+    const found = one(storage, 'SELECT id, rev, state FROM map_claim WHERE ref = ? AND secret = ?', ref, secretHash);
     if (!found) return { notFound: true };
+    if (found.state === 'released') return rev === found.rev ? { ok: true } : { stale: found.rev };
     if (rev !== found.rev + 1) return { stale: found.rev };
     dropClaim(storage, found.id, now);
     return { ok: true };
@@ -671,13 +717,13 @@ export function releaseClaim(storage, { ref, secretHash, rev }, now) {
 function dropClaim(storage, id, now) {
   for (const hash of claimedUnits(storage, id)) loseClaim(storage, hash, now);
   storage.sql.exec('DELETE FROM map_claim_unit WHERE claim = ?', id);
-  storage.sql.exec('DELETE FROM map_claim WHERE id = ?', id);
+  storage.sql.exec("UPDATE map_claim SET state = 'released', rev = rev + 1, updated = ? WHERE id = ?", now, id);
 }
 
 /* Moderation (D42): releases every claim of one published item. Returns { claims }. */
 export function releaseRef(storage, ref, now) {
   return storage.transactionSync(() => {
-    const ids = rows(storage, 'SELECT id FROM map_claim WHERE ref = ?', ref).map(r => r.id);
+    const ids = rows(storage, "SELECT id FROM map_claim WHERE ref = ? AND state = 'active'", ref).map(r => r.id);
     for (const id of ids) dropClaim(storage, id, now);
     return { claims: ids.length };
   });
@@ -687,9 +733,45 @@ export function releaseRef(storage, ref, now) {
 export function releaseByKey(storage, key, now) {
   if (typeof key !== 'string' || !KEY_RE.test(key)) throw new Error('bad key');
   return storage.transactionSync(() => {
-    const ids = rows(storage, 'SELECT id FROM map_claim WHERE key = ?', key).map(r => r.id);
+    const ids = rows(storage, "SELECT id FROM map_claim WHERE key = ? AND state = 'active'", key).map(r => r.id);
     for (const id of ids) dropClaim(storage, id, now);
     return { claims: ids.length };
+  });
+}
+
+export function inspectClaim(storage, ref, secretHash) {
+  const found = one(storage, 'SELECT id, state, rev FROM map_claim WHERE ref = ? AND secret = ?', ref, secretHash);
+  return found ? { rev: found.rev, state: found.state, units: claimedUnits(storage, found.id).sort() } : null;
+}
+
+// Each D1 operation supplies a durable, monotonically increasing fence, including reconciliation.
+export function workshopClaim(storage, mod, units, fence, now) {
+  if (!/^[a-z][a-z0-9]{7}$/.test(mod) || !Number.isSafeInteger(fence) || fence < 1) throw new Error('bad workshop claim');
+  const result = claimUnits(storage, { ref: 'ws:' + mod, units, rev: fence, id: crypto.randomUUID().replaceAll('-', ''),
+    secretHash: '0'.repeat(64) }, now, 0);
+  return result.claim ? { ok: true } : result;
+}
+
+export function workshopBlocks(storage, mod, hashes, reason, blocked, fence, now) {
+  if (!/^[a-z][a-z0-9]{7}$/.test(mod) || !Number.isSafeInteger(fence) || fence < 1) throw new Error('bad moderation fence');
+  const list = hashList(hashes);
+  return storage.transactionSync(() => {
+    const current = one(storage, 'SELECT fence, blocked FROM moderation_fence WHERE mod = ?', mod);
+    const flag = Number(blocked);
+    if (current && (fence < current.fence || (fence === current.fence && flag !== current.blocked))) return { stale: true };
+    storage.sql.exec('INSERT INTO moderation_fence VALUES (?,?,?) ON CONFLICT(mod) DO UPDATE SET fence=excluded.fence,blocked=excluded.blocked', mod, fence, flag);
+    for (const sha of list) {
+      if (blocked) {
+        storage.sql.exec('INSERT INTO blob_sanction VALUES (?,?,?) ON CONFLICT(sha,mod) DO UPDATE SET reason=excluded.reason', sha, mod, reason);
+        storage.sql.exec('INSERT INTO blocked_blob VALUES (?,?,?) ON CONFLICT(sha) DO UPDATE SET reason=excluded.reason', sha, reason, now);
+      } else {
+        storage.sql.exec('DELETE FROM blob_sanction WHERE sha=? AND mod=?', sha, mod);
+        const other = one(storage, 'SELECT reason FROM blob_sanction WHERE sha=? LIMIT 1', sha);
+        if (other) storage.sql.exec('UPDATE blocked_blob SET reason=? WHERE sha=?', other.reason, sha);
+        else storage.sql.exec('DELETE FROM blocked_blob WHERE sha=?', sha);
+      }
+    }
+    return { ok: true };
   });
 }
 
@@ -761,6 +843,19 @@ export function uploadSession(storage, sha, size) {
   return uploadRow(one(storage, 'SELECT * FROM upload WHERE sha = ? AND size = ?', sha, size));
 }
 
+// Renew the lease before entering R2. A completion that loses its lease cannot adopt an orphan key.
+export function touchUpload(storage, sha, size, now) {
+  return storage.transactionSync(() => {
+    const found = uploadSession(storage, sha, size);
+    if (found) {
+      storage.sql.exec('UPDATE upload SET updated = ? WHERE sha = ? AND size = ?', now, sha, size);
+      storage.sql.exec('UPDATE unit SET unclaimed_at = ? WHERE claims = 0 AND id IN ' +
+        '(SELECT unit FROM unit_blob WHERE sha = ? AND size = ?)', now, sha, size);
+    }
+    return found;
+  });
+}
+
 export function openUpload(storage, { sha, size, object, upload, partSize, parts }, now) {
   checkObject(object);
   if (!HEX64.test(sha) || !Number.isSafeInteger(size) || size < 1 || typeof upload !== 'string' || !upload ||
@@ -788,10 +883,14 @@ export function recordPart(storage, sha, size, upload, part, etag, now) {
   });
 }
 
-export function closeUpload(storage, sha, size, upload) {
-  const found = one(storage, 'SELECT 1 AS hit FROM upload WHERE sha = ? AND size = ? AND upload = ?', sha, size, upload) ? 1 : 0;
-  storage.sql.exec('DELETE FROM upload WHERE sha = ? AND size = ? AND upload = ?', sha, size, upload);
-  return found;
+export function failUpload(storage, sha, size, object, now) {
+  return storage.transactionSync(() => {
+    const found = one(storage, 'SELECT upload FROM upload WHERE sha=? AND size=? AND object=?', sha, size, object);
+    if (!found) return [];
+    storage.sql.exec('DELETE FROM upload WHERE sha=? AND size=? AND object=?', sha, size, object);
+    if (one(storage, 'SELECT 1 FROM pack WHERE object=?', object)) return [];
+    return bury(storage, [object], now);
+  });
 }
 
 export function abandonUploads(storage, now, limit) {
@@ -799,7 +898,7 @@ export function abandonUploads(storage, now, limit) {
     const doomed = rows(storage, 'SELECT sha, size, object, upload FROM upload WHERE updated <= ? ORDER BY updated LIMIT ?',
       now - UPLOAD_IDLE_MS - 1, limit);
     for (const { sha, size } of doomed) storage.sql.exec('DELETE FROM upload WHERE sha = ? AND size = ?', sha, size);
-    return doomed.map(({ object, upload }) => ({ object, upload }));
+    return doomed.filter(({ object }) => !one(storage, 'SELECT 1 FROM pack WHERE object = ?', object)).map(({ object, upload }) => ({ object, upload }));
   });
 }
 
@@ -826,10 +925,10 @@ export function storeStats(storage, now = Date.now()) {
   const asserted = one(storage, 'SELECT min(last_asserted) AS oldest, max(last_asserted) AS newest, ' +
     'coalesce(sum(last_asserted IS NULL OR last_asserted <= ?), 0) AS stale12mClaims, ' +
     'coalesce(sum(last_asserted IS NULL OR last_asserted <= ?), 0) AS stale24mClaims ' +
-    'FROM map_claim', cutoff12m, cutoff24m);
+    "FROM map_claim WHERE state = 'active'", cutoff12m, cutoff24m);
   return { units: u.units, held: u.held, pending: u.pending, claimed: u.claimed, unclaimed: u.unclaimed, unitBytes: u.unitBytes,
     blobs: blobs.blobs, blobBytes: blobs.bytes, brokenBlobs: blobs.broken, packs: packs.packs, packBytes: packs.bytes, liveBytes: packs.live,
-    claims: one(storage, 'SELECT count(*) AS n FROM map_claim').n, claimUnitRows: one(storage, 'SELECT count(*) AS n FROM map_claim_unit').n,
+    claims: one(storage, "SELECT count(*) AS n FROM map_claim WHERE state = 'active'").n, claimUnitRows: one(storage, 'SELECT count(*) AS n FROM map_claim_unit').n,
     unitBlobRows: one(storage, 'SELECT count(*) AS n FROM unit_blob').n, publishers: one(storage, 'SELECT count(*) AS n FROM publisher').n,
     names: one(storage, 'SELECT count(*) AS n FROM publisher_name').n, blocked: one(storage, 'SELECT count(*) AS n FROM blocked').n,
     uploads: one(storage, 'SELECT count(*) AS n FROM upload').n,

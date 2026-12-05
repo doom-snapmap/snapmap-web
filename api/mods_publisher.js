@@ -6,7 +6,8 @@
  *   X-Publisher-Signature: <base64url IEEE P1363 r||s, 64 bytes>
  * signed over the UTF-8 bytes of
  *   "snapmap-plus/request/1\n" + method + "\n" + path + "\n" + name + "\n" + lowercase hex SHA-256 of the body.
- * No clock takes part (I12): a claim change is ordered by its rev (D33), and an upload is idempotent.
+ * Store writes use revisions and content hashes. Account and Workshop writes sign the v2 transcript
+ * with the Unix-seconds timestamp between the name and body hash.
  * The key names the publisher for limits (D45) and binds the account name first come, first served
  * (D31). It authorises nothing about content: units are named by hash, and claims by their secrets.
  * The name is header text: UTF-8 percent-encoded by the product (encodeURIComponent's form) so any
@@ -29,7 +30,10 @@ function hex(buffer) {
 }
 
 /* The message a request's signature covers. */
-export function signedMessage(method, path, name, bodyHash) {
+export function signedMessage(method, path, name, bodyHash, timestamp) {
+  if (timestamp !== undefined) {
+    return new TextEncoder().encode(['snapmap-plus/request/2', method, path, name, timestamp, bodyHash].join('\n'));
+  }
   return new TextEncoder().encode('snapmap-plus/request/1\n' + method + '\n' + path + '\n' + name + '\n' + bodyHash);
 }
 
@@ -65,6 +69,10 @@ export function claimedKey(auth) {
 /* Whether `auth` signs a body whose SHA-256 is `bodyHash` (lowercase hex) (4.3): { key, name } when it
  * does, else { refusal: sentence }. */
 export async function verifySigned(auth, bodyHash) {
+  if (auth?.timestamp !== undefined && (!/^[1-9][0-9]{0,11}$/.test(auth.timestamp) ||
+      Math.abs(Math.floor(Date.now() / 1000) - Number(auth.timestamp)) > 300)) {
+    return { refusal: 'The signed request timestamp is outside the five-minute window.' };
+  }
   if (!auth || !auth.key || !auth.signature) return { refusal: 'This request must be signed with a publishing key.' };
   const raw = b64url(auth.key), sig = b64url(auth.signature);
   if (!raw || raw.byteLength !== 65 || raw[0] !== 4) return { refusal: 'The publishing key is not a P-256 public key.' };
@@ -75,7 +83,7 @@ export async function verifySigned(auth, bodyHash) {
   try {
     const pub = await crypto.subtle.importKey('raw', raw, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
     ok = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, pub, sig,
-      signedMessage(auth.method, auth.path, auth.nameHeader || '', bodyHash));
+      signedMessage(auth.method, auth.path, auth.nameHeader || '', bodyHash, auth.timestamp));
   } catch { ok = false; }
   if (!ok) return { refusal: 'The request is not signed by the publishing key it names.' };
   return { key: auth.key, name };

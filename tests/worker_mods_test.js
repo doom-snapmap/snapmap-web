@@ -20,10 +20,7 @@ const packURL = dataURL(read('mods_pack.js'));
 const publisherURL = dataURL(read('mods_publisher.js'));
 const modsURL = dataURL(read('mods_store.js').replace('./request_body.js', bodyURL).replace('./mods_pack.js', packURL)
   .replace('./mods_publisher.js', publisherURL));
-const workerURL = dataURL(read('worker.js').replace('./request_body.js', bodyURL).replace('./mods_store.js', modsURL)
-  .replace("export { CommunityQuota } from './quota.js';", '').replace("export { UnitRegistry, ModChecker } from './mods_registry.js';", ''));
 const modsModule = import(modsURL);
-const workerModule = import(workerURL);
 const quotaModule = import(dataURL(read('quota_store.js')));
 const registryModule = import(dataURL(read('mods_registry_store.js')));
 const packModule = import(packURL);
@@ -122,7 +119,7 @@ function memoryBucket() {
         const upload = uploads.get(uploadId);
         if (!upload) throw new Error('uploadPart: no such upload');
         const chunks = [];
-        const reader = value.getReader();
+        const reader = value instanceof Uint8Array ? new Response(value).body.getReader() : value.getReader();
         for (;;) { const { value: chunk, done } = await reader.read(); if (done) break; chunks.push(chunk); }
         const etag = 'e' + (++etagCounter);
         upload.parts.set(partNumber, { bytes: new Uint8Array(Buffer.concat(chunks)), etag });
@@ -215,7 +212,9 @@ async function modsEnv(extra = {}) {
     publisherSeen: (k, n, f) => r.publisherSeen(s, k, n, f, now()), forgetKey: k => r.forgetKey(s, k),
     block: (h, why) => r.blockUnit(s, h, why, now()), unblock: h => r.unblockUnit(s, h),
     uploadSession: (sha, n) => r.uploadSession(s, sha, n), openUpload: q => r.openUpload(s, q, now()),
-    recordPart: (sha, n, u, p, e) => r.recordPart(s, sha, n, u, p, e, now()), closeUpload: (sha, n, u) => r.closeUpload(s, sha, n, u),
+    touchUpload: (sha, n) => r.touchUpload(s, sha, n, now()), failUpload: (sha, n, o) => r.failUpload(s, sha, n, o, now()),
+    inspectClaim: (ref, secret) => r.inspectClaim(s, ref, secret),
+    recordPart: (sha, n, u, p, e) => r.recordPart(s, sha, n, u, p, e, now()),
     abandonUploads: l => r.abandonUploads(s, now(), l), deadObjects: l => r.deadObjects(s, l), forgetDead: o => r.forgetDead(s, o),
     unnamedObjects: k => r.unnamedObjects(s, k), stats: () => r.storeStats(s, now()),
     meta: (key, value) => {
@@ -250,7 +249,7 @@ function call(method, route, { body, headers = {} } = {}) {
 }
 
 async function fetchWorker(env, request) {
-  return (await workerModule).default.fetch(request, env);
+  return (await modsModule).handleMods(request, env, new URL(request.url).pathname);
 }
 
 /* A publishing key as the product makes one (SPEC 4.2): P-256, the raw point base64url. */
@@ -606,9 +605,15 @@ test('a file over one request goes up in parts, resumes, is checked whole and co
   assert.equal(session.parts, 2);
   const sendPart = n => {
     const bytes = big.subarray((n - 1) * session.partSize, n * session.partSize);
-    return fetchWorker(env, call('PUT', '/mods/blob/' + bigSha + '/parts/' + n, { body: bytes,
+    return fetchWorker(env, signedCall(key, 'PUT', '/mods/blob/' + bigSha + '/parts/' + n, bytes, {
       headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(bytes.length), 'X-Blob-Size': String(big.length) } }));
   };
+  const last = big.subarray(session.partSize), lastPath = '/mods/blob/' + bigSha + '/parts/2';
+  const hdrs = {'Content-Type':'application/octet-stream','Content-Length':String(last.length),'X-Blob-Size':String(big.length)};
+  assert.equal((await fetchWorker(env, call('PUT',lastPath,{body:last,headers:hdrs}))).status,403);
+  const forged = {...hdrs,...signed(key,'PUT',lastPath,Buffer.alloc(0))};
+  assert.equal((await fetchWorker(env, call('PUT',lastPath,{body:last,headers:forged}))).status,403);
+  assert.equal(env.MODS.log.filter(([op]) => op === 'part').length,0);
   assert.equal((await sendPart(1)).status, 200);
   res = await fetchWorker(env, signedJson(key, '/mods/blob/' + bigSha + '/parts', { size: big.length }));
   assert.deepEqual((await res.json()).have, [1]);
@@ -811,24 +816,24 @@ test('the account name binds first come, first served; forget-key frees it', asy
   const env = await modsEnv();
   const alice = makeKey(), other = makeKey();
   const u = makeUnit({ 'entities/n.decl': 'n' });
-  await fetchWorker(env, signedCall(alice, 'POST', '/mods/unit/' + u.hash + '/begin', u.manifest, { name: 'Ålice' }));
+  await fetchWorker(env, signedCall(alice, 'POST', '/mods/unit/' + u.hash + '/begin', u.manifest, { name: '\xc5lice' }));
   const row = k => env.storage.sql.exec('SELECT display FROM publisher_name WHERE key = ?', k.pub).toArray()[0]?.display ?? null;
-  assert.equal(row(alice), 'Ålice');
-  await fetchWorker(env, signedCall(other, 'POST', '/mods/unit/' + u.hash + '/begin', u.manifest, { name: 'ålice' }));
+  assert.equal(row(alice), '\xc5lice');
+  await fetchWorker(env, signedCall(other, 'POST', '/mods/unit/' + u.hash + '/begin', u.manifest, { name: '\xe5lice' }));
   assert.equal(row(other), null, 'a name another key holds is not bound');
   /* A key presenting a new free name binds it and releases its old one. */
   await fetchWorker(env, signedCall(alice, 'POST', '/mods/unit/' + u.hash + '/begin', u.manifest, { name: 'Alice2' }));
   assert.equal(row(alice), 'Alice2');
-  await fetchWorker(env, signedCall(other, 'POST', '/mods/unit/' + u.hash + '/begin', u.manifest, { name: 'ålice' }));
-  assert.equal(row(other), 'ålice');
+  await fetchWorker(env, signedCall(other, 'POST', '/mods/unit/' + u.hash + '/begin', u.manifest, { name: '\xe5lice' }));
+  assert.equal(row(other), '\xe5lice');
   /* The owner forgets a key: its name is free; its claims stay. */
   await publishUnit(env, other, u);
   assert.equal((await claim(env, other, 'x', [u.hash], SECRET_A, 1)).status, 201);
   const forgot = await (await admin(env, 'forget-key', { key: other.pub })).json();
-  assert.deepEqual(forgot, { forgotten: true, name: 'ålice' });
-  assert.equal(env.storage.sql.exec('SELECT count(*) AS n FROM map_claim').toArray()[0].n, 1);
-  await fetchWorker(env, signedCall(alice, 'POST', '/mods/unit/' + u.hash + '/begin', u.manifest, { name: 'Ålice' }));
-  assert.equal(row(alice), 'Ålice');
+  assert.deepEqual(forgot, { forgotten: true, name: '\xe5lice' });
+  assert.equal(env.storage.sql.exec("SELECT count(*) AS n FROM map_claim WHERE state = 'active'").toArray()[0].n, 1);
+  await fetchWorker(env, signedCall(alice, 'POST', '/mods/unit/' + u.hash + '/begin', u.manifest, { name: '\xc5lice' }));
+  assert.equal(row(alice), '\xc5lice');
   /* Signed out: no name, nothing changes. */
   await fetchWorker(env, signedCall(other, 'POST', '/mods/unit/' + u.hash + '/begin', u.manifest));
   assert.equal(row(other), null);
@@ -852,7 +857,7 @@ test('retired asked routes return 404 cleanly and the asked table is absent', as
   assert.equal('asked' in stats, false, 'asked counter is removed from stats');
 });
 
-test('per-address daily byte cap refuses uploads across keys with 429 and resets on the next UTC day', async () => {
+test('per-address daily byte cap refuses uploads across keys with 403 and resets on the next UTC day', async () => {
   const u1 = makeUnit({ 'entities/d1.decl': 'a'.repeat(300) });
   const u2 = makeUnit({ 'entities/d2.decl': 'b'.repeat(600) });
   const u3 = makeUnit({ 'entities/d3.decl': 'c'.repeat(300) });
@@ -871,14 +876,18 @@ test('per-address daily byte cap refuses uploads across keys with 429 and resets
   assert.equal(b2.status, 200);
   const over = await fetchWorker(env, signedCall(keyB, 'PUT', '/mods/unit/' + u2.hash + '/archive', arch2,
     { headers: { 'Content-Type': 'application/zip', 'Content-Length': String(arch2.length) } }));
-  assert.equal(over.status, 429);
-  assert.ok(Number(over.headers.get('Retry-After')) > 0);
-  assertSentence((await over.json()).error, 'daily byte cap archive');
-  // Multipart start from the same IP is also blocked by the daily byte cap.
+  assert.equal(over.status, 403);
+  assert.equal(over.headers.get('Retry-After'), null);
+  assert.equal((await over.json()).error, 'quota');
+  // Every part transmission spends bytes, including retransmits.
   const u2Sha = u2.files[0].sha256;
-  const partsOver = await fetchWorker(env, signedJson(keyB, '/mods/blob/' + u2Sha + '/parts', { size: 600 }));
-  assert.equal(partsOver.status, 429);
-  assert.ok(Number(partsOver.headers.get('Retry-After')) > 0);
+  assert.equal((await fetchWorker(env, signedJson(keyB, '/mods/blob/' + u2Sha + '/parts', { size: 600 }))).status, 201);
+  const sendPart = () => fetchWorker(env, signedCall(keyB, 'PUT', '/mods/blob/' + u2Sha + '/parts/1', Buffer.alloc(600, 'b'),
+    { headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': '600', 'X-Blob-Size': '600' } }));
+  let partsOver = await sendPart();
+  if (partsOver.status === 200) partsOver = await sendPart();
+  assert.equal(partsOver.status, 403);
+  assert.equal((await partsOver.json()).limitBytes, cap);
   // A different IP is not blocked.
   const otherIp = await fetchWorker(env, signedCall(keyB, 'PUT', '/mods/unit/' + u2.hash + '/archive', arch2,
     { headers: { 'Content-Type': 'application/zip', 'Content-Length': String(arch2.length), 'CF-Connecting-IP': '198.51.100.77' } }));
@@ -900,15 +909,15 @@ test('per-key total claimed bytes cap bounds distinct claimed bytes, allows shri
   // Claiming u1 under two different maps deduplicates u1's bytes for keyA.
   assert.equal((await claim(env, keyA, 'map-1', [u1.hash], SECRET_A, 1)).status, 201);
   assert.equal((await claim(env, keyA, 'map-2', [u1.hash], SECRET_B, 1)).status, 201);
-  // Adding u2 pushes keyA over its claimed-bytes cap -> 429 with Retry-After, claimedBytes, limitBytes.
+  // Adding u2 pushes keyA over its claimed-bytes cap -> 403 with claimedBytes and limitBytes.
   const over = await claim(env, keyA, 'map-3', [u2.hash], 'c'.repeat(64), 1);
-  assert.equal(over.status, 429);
-  assert.ok(Number(over.headers.get('Retry-After')) > 0);
+  assert.equal(over.status, 403);
+  assert.equal(over.headers.get('Retry-After'), null);
   const body = await over.json();
-  assertSentence(body.error, 'key claimed bytes cap');
+  assert.equal(body.error, 'quota');
   assert.equal(body.claimedBytes, unit1Bytes);
   assert.equal(body.limitBytes, cap);
-  assert.equal(env.storage.sql.exec('SELECT count(*) AS n FROM map_claim').toArray()[0].n, 2, 'refused claim changed nothing');
+  assert.equal(env.storage.sql.exec("SELECT count(*) AS n FROM map_claim WHERE state = 'active'").toArray()[0].n, 2, 'refused claim changed nothing');
   // Another key has its own independent cap.
   assert.equal((await claim(env, keyB, 'map-b', [u2.hash], SECRET_A, 1)).status, 201);
   // Releasing keyA's claims frees capacity so keyA can claim u2.
@@ -943,7 +952,7 @@ test('admin release-by-key releases every claim of an abusive key in one operati
   const purged = await purgeMods(env);
   assert.equal(purged.units, 2);
   assert.deepEqual(await status(env, [u1.hash, u2.hash, shared.hash]), { [u1.hash]: 'missing', [u2.hash]: 'missing', [shared.hash]: 'held' });
-  assert.equal(env.storage.sql.exec('SELECT count(*) AS n FROM map_claim').toArray()[0].n, 1);
+  assert.equal(env.storage.sql.exec("SELECT count(*) AS n FROM map_claim WHERE state = 'active'").toArray()[0].n, 1);
 });
 
 test('day-granular last_wanted and last_asserted throttle to at most 1 write per UTC day and expose retention stats without expiring claims', async () => {
@@ -1156,7 +1165,7 @@ test('a pack found missing breaks its files until an upload repairs them', async
   assert.equal((await claim(env, key, 'r', [u.hash], SECRET_A, 2)).status, 200);
 });
 
-test('upgrading unit registry from schema 5 to 6 drops asked, adds retention columns and preserves existing rows', async () => {
+test('upgrading unit registry from schema 5 to 7 drops asked, adds retention columns and preserves existing rows', async () => {
   const r = await registryModule;
   const storage = sqliteStorage();
   try {
@@ -1176,22 +1185,29 @@ test('upgrading unit registry from schema 5 to 6 drops asked, adds retention col
     r.initializeRegistry(storage);
     const tables = storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table'").toArray().map(row => row.name);
     assert.equal(tables.includes('asked'), false, 'asked table dropped');
-    assert.equal(storage.sql.exec("SELECT value FROM store_meta WHERE key = 'schema'").toArray()[0].value, '6');
+    assert.equal(storage.sql.exec("SELECT value FROM store_meta WHERE key = 'schema'").toArray()[0].value, '7');
     assert.equal(storage.sql.exec('SELECT hash, last_wanted FROM unit WHERE id = 1').toArray()[0].hash, h);
     assert.equal(storage.sql.exec('SELECT hash, last_wanted FROM unit WHERE id = 1').toArray()[0].last_wanted, null);
     assert.equal(storage.sql.exec('SELECT ref, last_asserted FROM map_claim').toArray()[0].ref, 'map-1');
     assert.equal(storage.sql.exec('SELECT ref, last_asserted FROM map_claim').toArray()[0].last_asserted, null);
 
-    // Second initializeRegistry on schema 6 is idempotent and writes nothing to store_meta.
+    // Second initializeRegistry on schema 7 is idempotent and writes nothing to store_meta.
     storage.writes.length = 0;
     r.initializeRegistry(storage);
     assert.equal(storage.writes.length, 0);
+
+    // An idempotent claim retry populates a migrated row's NULL last_asserted.
+    const day0 = r.utcDayStart(1700000000000);
+    storage.sql.exec("INSERT INTO map_claim_unit VALUES ('" + 'b'.repeat(32) + "', ?)", h);
+    const retried = r.claimUnits(storage, { ref: 'map-1', units: [h], secretHash: 'c'.repeat(64), rev: 1, key: null, id: 'd'.repeat(32) }, day0);
+    assert.equal(retried.rev, 1);
+    assert.equal(storage.sql.exec('SELECT last_asserted FROM map_claim').toArray()[0].last_asserted, day0);
   } finally { storage.db.close(); }
 });
 
 test('the unit registry refuses an incompatible database without changing its rows or version', async () => {
   const r = await registryModule;
-  for (const version of [null, '3', '4', '7']) {
+  for (const version of [null, '3', '4', '8']) {
     const storage = sqliteStorage();
     try {
       storage.sql.exec('CREATE TABLE mod_claim (id TEXT PRIMARY KEY)');
@@ -1340,4 +1356,77 @@ test('lifted compaction handles >10 packs in one run and drains larger backlogs 
   stats = await (await admin(env, 'stats')).json();
   assert.equal(stats.slackPacks, 0);
   assert.equal(stats.slackBytes, 0);
+});
+test('claim lookup, revision tombstones, reserved refs and key transfer caps', async () => {
+  const units = ['a','b'].map(name => makeUnit({ ['entities/' + name + '.decl']: name.repeat(100) }));
+  const cap = Math.max(...units.map(u => u.manifest.length + 100)) + 1;
+  const env = await modsEnv({ MODS_KEY_CLAIMED_BYTES_MAX: cap });
+  const [a,b] = units, first = makeKey(), second = makeKey();
+  for (const u of units) await publishUnit(env, first, u);
+  const ref = 'pending:' + '0'.repeat(32);
+  const get = secret => fetchWorker(env, signedCall(first, 'GET', '/mods/map/claim?ref=' + encodeURIComponent(ref),
+    undefined, {headers:{'X-Claim-Secret':secret}}));
+  assert.equal((await claim(env, first, ref, [a.hash], SECRET_A, 1)).status, 201);
+  assert.equal((await claim(env, first, 'ws:example1', [b.hash], SECRET_B, 1)).status, 400);
+  assert.equal((await fetchWorker(env, signedJson(first,'/mods/map/release',{ref:'ws:example1',secret:SECRET_A,rev:2}))).status,400);
+  assert.deepEqual(await (await get(SECRET_A)).json(),{rev:1,state:'active',digest:sha(a.hash)});
+  assert.equal((await get(SECRET_B)).status,404);
+  assert.equal((await claim(env, first, ref, [a.hash], SECRET_A, 58)).status,200);
+  assert.equal((await claim(env, second, 'other', [b.hash], SECRET_B, 1)).status,201);
+  assert.equal((await claim(env, second, ref, [a.hash], SECRET_A, 2)).status,403);
+  assert.equal((await fetchWorker(env,signedJson(first,'/mods/map/release',{ref,secret:SECRET_A,rev:2}))).status,204);
+  assert.deepEqual(await (await get(SECRET_A)).json(),{rev:2,state:'released',digest:sha('')});
+  assert.equal((await claim(env, first, ref, [a.hash], SECRET_A, 1)).status,409);
+  assert.equal((await (await claim(env, first, ref, [a.hash], SECRET_A, 3)).json()).rev,3);
+});
+
+test('large external manifest repair preserves its claim, archive and digest', async () => {
+  const env = await modsEnv(), key = makeKey();
+  const unit = makeUnit({}, {kind:'support', mod:{body:'x'.repeat(MIB+1)}});
+  await publishUnit(env,key,unit);
+  assert.equal((await claim(env,key,'huge',[unit.hash],SECRET_A,1)).status,201);
+  const row = () => env.storage.sql.exec('SELECT manifest_object,claims FROM unit WHERE hash=?',unit.hash).toArray()[0];
+  const original = row().manifest_object;
+  await env.MODS.delete(original);
+  await publishUnit(env,key,unit);
+  assert.equal(row().claims,1);
+  assert.notEqual(row().manifest_object,original);
+  const archive = await fetchWorker(env,call('GET','/mods/unit/'+unit.hash+'/archive'));
+  assert.equal(sha(unzip(Buffer.from(await archive.arrayBuffer()))[0].data),unit.hash);
+});
+
+test('readiness checks manifest byte length when two pending units disagree',async () => {
+  const env = await modsEnv(), key = makeKey(), good = makeUnit({'entities/size.decl':'three'});
+  const doc = structuredClone(good.doc);
+  doc.files[0].size++;
+  const bytes=Buffer.from(canonical(doc)), wrong=sha(bytes);
+  const begun=await fetchWorker(env,signedCall(key,'POST','/mods/unit/'+wrong+'/begin',bytes));
+  assert.equal(begun.status,200);
+  await publishUnit(env,key,good);
+  assert.deepEqual(await status(env,[wrong,good.hash]),{[wrong]:'missing',[good.hash]:'held'});
+  assert.equal((await claim(env,key,'wrong',[wrong],SECRET_A,1)).status,409);
+});
+
+test('compaction skips a broken leading pack before taking its batch limit',async () => {
+  const env=await modsEnv(), key=makeKey();
+  const reg=await registryModule;
+  for(const n of [0,1]) {
+    const unit=makeUnit({['entities/'+n+'.decl']:'pack'+n});
+    await publishUnit(env,key,unit);
+  }
+  const packs=env.storage.sql.exec('SELECT id,object FROM pack ORDER BY id').toArray();
+  for(const p of packs) env.storage.sql.exec('INSERT INTO pack_slack VALUES(?,1)',p.id);
+  reg.markBroken(env.storage,packs[0].object,Date.now());
+  assert.equal(reg.compactionPlan(env.storage,1)[0].object,packs[1].object);
+});
+
+test('orphaned legacy upload cannot mark a committed live object for deletion',async () => {
+  const env=await modsEnv(), key=makeKey(), reg=await registryModule;
+  const u=makeUnit({'entities/p.decl':'already committed'});
+  await publishUnit(env,key,u);
+  const sha=u.files[0].sha256, size=u.files[0].size, loc=reg.blobLocation(env.storage,sha);
+  reg.openUpload(env.storage,{sha,size,object:loc.object,upload:'stale',partSize:16,parts:2},0);
+  assert.deepEqual(reg.abandonUploads(env.storage,DAY+1,10),[]);
+  assert.deepEqual(reg.commitBlob(env.storage,sha,size,0,loc.object,DAY+1),{held:[],discard:[]});
+  assert.ok(await env.MODS.head(loc.object));
 });

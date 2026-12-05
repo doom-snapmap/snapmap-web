@@ -140,7 +140,7 @@ async function run() {
     assert.equal(Math.ceil(big.length / x.body.partSize), x.body.parts);
     for (let n = 1; n <= x.body.parts; n++) {
       const part = big.subarray((n - 1) * x.body.partSize, n * x.body.partSize);
-      await exchange(mf, 'part', { hash: bigSha, n, body: part, headers: { 'X-Blob-Size': String(big.length) } });
+      await exchange(mf, 'part', { hash: bigSha, n, body: part, signer: a, headers: { 'X-Blob-Size': String(big.length) } });
     }
     await exchange(mf, 'partsComplete', { hash: bigSha, json: { size: big.length }, signer: a });
     const rest = u.list.filter(f => f.sha256 !== bigSha).map(f => ({ name: f.path, data: u.files[f.path] }));
@@ -163,7 +163,7 @@ async function run() {
     x = await exchange(mf, 'claim', { json: { ref: 'contract-map', rev: 1, secret: 'a'.repeat(64), units: [u.hash] }, signer: a });
     assert.equal(x.status, 201);
     assert.equal(x.body.rev, 1);
-    x = await exchange(mf, 'claim', { json: { ref: 'contract-map', rev: 1, secret: 'a'.repeat(64), units: [u.hash] }, signer: a, expect: 409 });
+    x = await exchange(mf, 'claim', { json: { ref: 'contract-map', rev: 1, secret: 'a'.repeat(64), units: [u.hash] }, signer: a, expect: 200 });
     assert.equal(x.body.rev, 1);
     x = await exchange(mf, 'claim', { json: { ref: 'contract-remix', rev: 1, secret: 'b'.repeat(64), units: [u.hash] }, signer: b });
     /* Retired asked routes answer 404 cleanly. */
@@ -174,11 +174,11 @@ async function run() {
     assert.equal(askedListRes.status, 404);
     await askedListRes.arrayBuffer();
     await exchange(mf, 'release', { json: { ref: 'contract-map', rev: 2, secret: 'a'.repeat(64) }, signer: a });
-    await exchange(mf, 'release', { json: { ref: 'contract-map', rev: 3, secret: 'a'.repeat(64) }, signer: a, expect: 404 });
+    await exchange(mf, 'release', { json: { ref: 'contract-map', rev: 3, secret: 'a'.repeat(64) }, signer: a, expect: 409 });
     await exchange(mf, 'release', { json: { ref: 'contract-remix', rev: 2, secret: 'b'.repeat(64) }, signer: b });
     x = await exchange(mf, 'archive', { hash: u.hash });   /* the deletion delay: still served */
     for (const name of Object.keys(contract.routes)) assert.ok(observed.has(name), 'route not exercised: ' + name);
-    console.log('worker contract: ' + observed.size + ' kinds of exchange, every one the product client makes, answered as it accepts');
+    console.log('worker contract: ' + observed.size + ' connector exchange kinds passed');
   } finally { await mf.dispose(); }
 }
 

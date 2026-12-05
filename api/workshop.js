@@ -1,0 +1,750 @@
+import { principal, optionalSession } from './accounts.js';
+import { renderMarkdown } from './markdown.js';
+import { readJsonObject, RequestError } from './request_body.js';
+import { readWorkshopManifest, replaceWorkshopClaim, setWorkshopBlockedBlobs } from './mods_store.js';
+import { workshopPage } from './workshop_pages.js';
+
+const ID = /^[a-z][a-z0-9]{7}$/;
+const SHA = /^[a-f0-9]{64}$/;
+const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const GIB = 1024 ** 3;
+const CAPS = { release: 4 * GIB, mod: 10 * GIB, account: 50 * GIB };
+const body = (req) => readJsonObject(req, 96 * 1024);
+const stmt = (db, sql, ...args) => db.prepare(sql).bind(...args);
+const first = (db, sql, ...args) => stmt(db, sql, ...args).first();
+const rows = async (db, sql, ...args) => (await stmt(db, sql, ...args).all()).results;
+const json = (obj, status = 200) => Response.json(obj, { status, headers: { 'Cache-Control': 'no-store' } });
+function fail(error, status, detail = {}) {
+  throw json({ error, ...detail }, status);
+}
+function quota(scope) {
+  fail('quota', 403, { scope, limit: CAPS[scope], caps: CAPS });
+}
+function string(value, limit, allowEmpty = true) {
+  if (typeof value !== 'string' || value.length > limit || (!allowEmpty && !value.trim()))
+    fail('Invalid text field.', 400);
+  return value.trim();
+}
+function requiredId(id) {
+  if (!ID.test(id)) fail('Invalid mod id.', 400);
+  return id;
+}
+function summarize(r) {
+  return {
+    id: r.id,
+    slug: r.slug,
+    name: r.name,
+    summary: r.summary,
+    tags: JSON.parse(r.tags),
+    state: r.state,
+    head_seq: r.head_seq,
+    subscribers: r.subscribers,
+    created: r.created,
+    updated: r.updated,
+    ...(r.removed_reason ? { reason: r.removed_reason } : {})
+  };
+}
+function releaseRow(r) {
+  return {
+    ...r,
+    roots: JSON.parse(r.roots),
+    removed_roots: JSON.parse(r.removed_roots),
+    changed_roots: JSON.parse(r.changed_roots),
+    requires: JSON.parse(r.requires)
+  };
+}
+const SECTION_CHARS = 48 * 1024;
+const SECTIONS = ['roots', 'changed_roots', 'removed_roots', 'requires'];
+function releaseSections(db, id, seq, values) {
+  const inline = {},
+    overflow = [];
+  for (const field of SECTIONS) {
+    const encoded = JSON.stringify(values[field]);
+    inline[field] = encoded.length <= SECTION_CHARS ? encoded : '';
+    if (inline[field]) continue;
+    let part = 0;
+    for (let at = 0; at < encoded.length; ) {
+      let end = Math.min(encoded.length, at + SECTION_CHARS);
+      const last = encoded.charCodeAt(end - 1);
+      if (end < encoded.length && last >= 0xd800 && last <= 0xdbff) end--;
+      overflow.push(
+        stmt(
+          db,
+          'INSERT INTO release_section(mod,seq,field,part,value) VALUES(?,?,?,?,?)',
+          id,
+          seq,
+          field,
+          part++,
+          encoded.slice(at, end)
+        )
+      );
+      at = end;
+    }
+  }
+  return { inline, overflow };
+}
+async function loadSections(db, releases, fields = SECTIONS) {
+  const lookup = new Map();
+  for (const r of releases) {
+    if (fields.some((f) => r[f] === '')) lookup.set(r.mod + '/' + r.seq, r);
+  }
+  if (!lookup.size) return;
+  const ids = Array.from(lookup.values(), (r) => [r.mod, r.seq]);
+  const parts = await rows(
+    db,
+    `SELECT p.* FROM json_each(?) key JOIN release_section p
+    ON p.mod=json_extract(key.value,'$[0]') AND p.seq=json_extract(key.value,'$[1]')
+    WHERE p.field IN (SELECT value FROM json_each(?)) ORDER BY p.mod,p.seq,p.field,p.part`,
+    JSON.stringify(ids),
+    JSON.stringify(fields)
+  );
+  for (const p of parts) lookup.get(p.mod + '/' + p.seq)[p.field] += p.value;
+}
+async function browse(db, url) {
+  const q = string(url.searchParams.get('q') || '', 200);
+  const tag = string(url.searchParams.get('tag') || '', 40).toLowerCase();
+  const sort = url.searchParams.get('sort') || 'updated';
+  const sorts = { updated: 'updated', subscribers: 'subscribers', newest: 'created' };
+  if (!Object.hasOwn(sorts, sort)) fail('Unknown sort order.', 400);
+  const column = 'm.' + sorts[sort];
+  let query =
+    "SELECT m.id,m.slug,m.name,m.summary,m.tags,m.state,m.head_seq,m.subscribers,m.created,m.updated FROM mod m WHERE m.state='listed'";
+  const args = [];
+  if (q) {
+    const terms = q.match(/[\p{L}\p{N}_]+/gu);
+    if (!terms) return { mods: [], cursor: null };
+    query += ' AND m.rowid IN (SELECT rowid FROM mod_fts WHERE mod_fts MATCH ?)';
+    args.push(terms.map((term) => '"' + term + '"*').join(' AND '));
+  }
+  if (tag) {
+    query += ' AND EXISTS (SELECT 1 FROM json_each(m.tags) WHERE value=?)';
+    args.push(tag);
+  }
+  const cursor = url.searchParams.get('cursor');
+  if (cursor) {
+    let c;
+    try {
+      c = JSON.parse(atob(cursor));
+    } catch {
+      fail('Invalid cursor.', 400);
+    }
+    if (!Array.isArray(c) || c.length !== 3 || c[0] !== sort || !Number.isSafeInteger(c[1]) || !ID.test(c[2]))
+      fail('Invalid cursor.', 400);
+    query += ' AND (' + column + '<? OR (' + column + '=? AND m.id>?))';
+    args.push(c[1], c[1], c[2]);
+  }
+  const found = await rows(db, query + ' ORDER BY ' + column + ' DESC,m.id LIMIT 25', ...args);
+  const page = found.slice(0, 24);
+  const last = page.at(-1);
+  return {
+    mods: page.map(summarize),
+    cursor: found.length === 25 ? btoa(JSON.stringify([sort, last[sorts[sort]], last.id])) : null
+  };
+}
+
+async function detail(db, token) {
+  const m = await first(db, 'SELECT * FROM mod WHERE id=? OR slug=? ORDER BY id=? DESC LIMIT 1', token, token, token);
+  if (!m) fail('Mod not found.', 404);
+  if (m.state === 'removed')
+    return { ...summarize(m), summary: '', body_md: '', body_html: '', homepage: '', tags: [], releases: [] };
+  const history = await rows(db, 'SELECT * FROM release WHERE mod=? ORDER BY seq DESC', m.id);
+  await loadSections(db, history);
+  return {
+    ...summarize(m),
+    owner: m.owner,
+    body_md: m.body_md,
+    body_html: m.body_html,
+    homepage: m.homepage,
+    releases: history.map(releaseRow)
+  };
+}
+
+async function heads(req, db) {
+  const { mods } = await body(req);
+  if (!Array.isArray(mods) || mods.length > 256 || mods.some((id) => typeof id !== 'string' || !ID.test(id)))
+    fail('Expected up to 256 mod ids.', 400);
+  const found = await rows(
+    db,
+    `SELECT m.*,r.mod,r.seq,r.unit,r.bytes,r.removed_roots,r.changed_roots,r.product_min
+    FROM mod m LEFT JOIN release r ON r.mod=m.id AND r.seq=m.head_seq WHERE m.id IN (SELECT value FROM json_each(?))`,
+    JSON.stringify(mods)
+  );
+  await loadSections(db, found, ['removed_roots', 'changed_roots']);
+  const result = Object.fromEntries(mods.map((id) => [id, { state: 'missing' }]));
+  for (const r of found)
+    result[r.id] = {
+      seq: r.head_seq,
+      unit: ['listed', 'unlisted'].includes(r.state) ? r.unit : null,
+      bytes: r.bytes,
+      name: r.name,
+      state: r.state,
+      ...(r.removed_reason ? { reason: r.removed_reason } : {}),
+      removed_roots: JSON.parse(r.removed_roots || '[]'),
+      changed_roots: JSON.parse(r.changed_roots || '[]'),
+      product_min: r.product_min
+    };
+  return result;
+}
+
+// Root names use the author layout. The client records them without the decl extension.
+function rootsOf(manifest) {
+  const roots = new Map();
+  for (const f of [...manifest.files, ...manifest.game]) {
+    const path = f.at || f.path;
+    if (/^(entities\/|decls\/snapeditorentitydef\/|map-modules\/(?!palettes\/)).+\.decl$/.test(path))
+      roots.set(path.slice(0, -5), f.sha256);
+    if (/^rules\/[^/]+\/rule\.json$/.test(path)) roots.set(path.slice(0, -10), f.sha256);
+  }
+  return roots;
+}
+export function compareWorkshopReleases(previous, current) {
+  const before = previous ? rootsOf(previous) : new Map();
+  const after = rootsOf(current);
+  const renamed = current.mod.renamed && typeof current.mod.renamed === 'object' && !Array.isArray(current.mod.renamed) ? current.mod.renamed : {};
+  const removed = [],
+    changed = [];
+  for (const [root, digest] of before) {
+    if (after.has(root)) {
+      if (after.get(root) !== digest) changed.push(root);
+    } else if (Object.hasOwn(renamed, root) && after.has(renamed[root])) changed.push(root);
+    else removed.push(root);
+  }
+  const oldBlobs = new Set((previous?.files || []).map((f) => f.sha256));
+  const blobs = new Map(current.files.map((f) => [f.sha256, f.size]));
+  let changedBytes = 0;
+  for (const [sha, bytes] of blobs) if (!oldBlobs.has(sha)) changedBytes += bytes;
+  return {
+    roots: [...after.keys()].sort(),
+    removed_roots: removed.sort(),
+    changed_roots: changed.sort(),
+    changed_bytes: changedBytes
+  };
+}
+async function generation(db, id) {
+  const row = await first(
+    db,
+    `INSERT INTO workshop_generation(id,gen,dirty) VALUES(?,1,1)
+    ON CONFLICT(id) DO UPDATE SET gen=gen+1,dirty=1 RETURNING gen`,
+    id
+  );
+  return row.gen;
+}
+const guard = (db, id, gen) => stmt(db, 'INSERT INTO workshop_guard(id,gen) VALUES(?,?)', id, gen);
+const live = (db, id) =>
+  rows(db, "SELECT seq,unit,bytes FROM release WHERE mod=? AND state='live' ORDER BY seq DESC", id);
+async function claim(env, id, units, fence) {
+  const result = await replaceWorkshopClaim(env, id, units, fence);
+  if (result?.ok) return;
+  if (result?.removed?.length || result?.removed === true) fail('removed', 451);
+  if (result?.missing?.length) fail('Release unit is no longer held.', 409, { missing: result.missing });
+  fail('The mod changed during this operation. Refresh and retry.', 409);
+}
+async function cleanClaim(env, id, gen) {
+  const retained = await live(env.DB, id);
+  await claim(
+    env,
+    id,
+    retained.map((r) => r.unit),
+    gen * 2 + 1
+  );
+  await stmt(
+    env.DB,
+    'UPDATE workshop_generation SET dirty=0,checked_at=? WHERE id=? AND gen=?',
+    Date.now(),
+    id,
+    gen
+  ).run();
+}
+
+async function publish(req, env, id) {
+  const account = await principal(req, env, { signedOnly: true });
+  const input = await body(req);
+  if (typeof input.unit !== 'string' || !SHA.test(input.unit)) fail('Invalid release unit.', 400);
+  const label = string(input.label ?? '', 80),
+    notes = string(input.notes ?? '', 32768),
+    minimum = string(input.product_min ?? '', 40);
+  if (minimum && !/^\d+(?:\.\d+){1,3}$/.test(minimum)) fail('Invalid minimum product version.', 400);
+  const manifest = await readWorkshopManifest(env, input.unit);
+  if (
+    !manifest ||
+    manifest.root.kind !== 'release' ||
+    manifest.root.name !== id ||
+    (manifest.mod.salt && manifest.mod.salt !== id) ||
+    (manifest.spelled && manifest.spelled !== id)
+  )
+    fail('This salt needs its own held release unit.', 409);
+  const bytes = manifest.files.reduce((n, f) => n + f.size, 0);
+  if (!Number.isSafeInteger(bytes) || bytes > CAPS.release) quota('release');
+  const db = env.DB;
+  async function checkOwner() {
+    const m = await first(db, 'SELECT * FROM mod WHERE id=?', id);
+    if (m && m.owner !== account.id) fail('This salt belongs to another author.', 409);
+    if (m?.state === 'removed' || m?.moderated) fail('This listing is under moderation.', 403);
+    return m;
+  }
+  await checkOwner();
+  const gen = await generation(db, id);
+  const m = await checkOwner();
+  const existing = await first(
+    db,
+    'SELECT * FROM release WHERE mod=? AND unit=? ORDER BY seq DESC LIMIT 1',
+    id,
+    input.unit
+  );
+  if (existing && m.state !== 'unpublished') {
+    await cleanClaim(env, id, gen);
+    if (existing.state !== 'live') fail('This release was retired. Publish a new release unit.', 409);
+    await loadSections(db, [existing]);
+    return json(releaseRow(existing));
+  }
+  const prior = await live(db, id);
+  const oldManifest = prior.length ? await readWorkshopManifest(env, prior[0].unit) : null;
+  if (prior.length && !oldManifest) fail('The previous head is unavailable.', 503);
+  const diff = compareWorkshopReleases(oldManifest, manifest);
+  const seq = (m?.head_seq || 0) + 1;
+  const now = Date.now();
+  const protectedSet = [...new Set([input.unit, ...prior.map((r) => r.unit)])];
+  await claim(env, id, protectedSet, gen * 2);
+  const hashes = [...new Map(manifest.files.map((f) => [f.sha256, f.size]))];
+  const changes = [guard(db, id, gen)];
+  if (!m)
+    changes.push(
+      stmt(
+        db,
+        `INSERT INTO mod(id,owner,slug,name,summary,state,created,updated,subscribers)
+    VALUES(?,?,?,?,?,'listed',?,?,(SELECT COUNT(*) FROM subscription WHERE mod=? AND state='subscribed'))`,
+        id,
+        account.id,
+        id,
+        String(manifest.mod.name || id).slice(0, 100),
+        String(manifest.mod.description || '').slice(0, 500),
+        now,
+        now,
+        id
+      )
+    );
+  // JSON blocks keep the number of D1 parameters bounded even on large game mods.
+  for (let i = 0; i < hashes.length; i += 512)
+    changes.push(
+      stmt(
+        db,
+        `INSERT INTO workshop_blob(mod,sha,bytes,last_seq)
+    SELECT ?,unhex(json_extract(value,'$[0]')),json_extract(value,'$[1]'),? FROM json_each(?) WHERE true
+    ON CONFLICT(mod,sha) DO UPDATE SET last_seq=excluded.last_seq`,
+        id,
+        seq,
+        JSON.stringify(hashes.slice(i, i + 512))
+      )
+    );
+  const { inline, overflow } = releaseSections(db, id, seq, { ...diff, requires: Array.isArray(manifest.mod.requires) ? manifest.mod.requires : [] });
+  changes.push(
+    stmt(
+      db,
+      `INSERT INTO release(mod,seq,unit,label,notes_md,bytes,changed_bytes,roots,removed_roots,changed_roots,
+    requires,product_min,created,state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'live')`,
+      id,
+      seq,
+      input.unit,
+      label,
+      notes,
+      bytes,
+      diff.changed_bytes,
+      inline.roots,
+      inline.removed_roots,
+      inline.changed_roots,
+      inline.requires,
+      minimum,
+      now
+    ),
+    ...overflow
+  );
+  const floor = prior.slice(0, 2).at(-1)?.seq || seq;
+  changes.push(
+    stmt(db, "UPDATE release SET state='retired' WHERE mod=? AND state='live' AND seq<?", id, floor),
+    stmt(
+      db,
+      `UPDATE mod SET head_seq=?,updated=?,state=CASE WHEN state='unpublished' THEN 'listed' ELSE state END,
+      retained_bytes=(SELECT COALESCE(SUM(bytes),0) FROM workshop_blob WHERE mod=? AND last_seq>=?) WHERE id=?`,
+      seq,
+      now,
+      id,
+      floor,
+      id
+    )
+  );
+  await db.batch(changes);
+  await cleanClaim(env, id, gen);
+  return json({ mod: id, seq, unit: input.unit, bytes, ...diff, product_min: minimum, state: 'live' }, 201);
+}
+
+async function patchListing(req, env, id) {
+  const account = await principal(req, env),
+    db = env.DB,
+    input = await body(req);
+  const changes = {};
+  const limits = { name: 100, slug: 80, summary: 500, body_md: 32768, homepage: 1000 };
+  if (Object.keys(input).some((k) => !Object.hasOwn(limits, k) && k !== 'tags' && k !== 'state'))
+    fail('Unknown listing field.', 400);
+  for (const [k, limit] of Object.entries(limits))
+    if (Object.hasOwn(input, k)) changes[k] = string(input[k], limit, k !== 'name' && k !== 'slug');
+  if (
+    changes.slug &&
+    (!SLUG.test(changes.slug) ||
+      ['admin', 'mods', 'heads'].includes(changes.slug) ||
+      (ID.test(changes.slug) && changes.slug !== id))
+  )
+    fail('Invalid or reserved slug.', 400);
+  if (changes.homepage && !URL.canParse(changes.homepage)) fail('Invalid homepage.', 400);
+  if (changes.homepage && !['http:', 'https:'].includes(new URL(changes.homepage).protocol))
+    fail('Invalid homepage.', 400);
+  if (changes.body_md !== undefined) changes.body_html = renderMarkdown(changes.body_md);
+  if (input.tags !== undefined) {
+    if (!Array.isArray(input.tags) || input.tags.length > 12) fail('Provide up to twelve tags.', 400);
+    changes.tags = JSON.stringify([...new Set(input.tags.map((t) => string(t, 40, false).toLowerCase()))].sort());
+  }
+  if (input.state !== undefined && !['listed', 'unlisted', 'unpublished'].includes(input.state))
+    fail('Unknown listing state.', 400);
+  const m = await first(db, 'SELECT * FROM mod WHERE id=?', id);
+  if (!m) fail('Mod not found.', 404);
+  if (m.owner !== account.id || m.moderated || m.state === 'removed')
+    fail('This account cannot edit this listing.', 403);
+  if (input.state && input.state !== 'unpublished' && m.state === 'unpublished')
+    fail('Publish a new release before listing the mod.', 409);
+  const gen = await generation(db, id);
+  // Recheck after acquiring the generation in case a moderator took the listing down.
+  const current = await first(db, 'SELECT state,moderated FROM mod WHERE id=?', id);
+  if (current.moderated || current.state === 'removed') fail('This listing is under moderation.', 403);
+  if (current.state === 'unpublished' && input.state && input.state !== 'unpublished')
+    fail('Publish a new release before listing the mod.', 409);
+  if (input.state) changes.state = input.state;
+  changes.updated = Date.now();
+  const updates = [guard(db, id, gen)];
+  if (input.state === 'unpublished') {
+    changes.retained_bytes = 0;
+    updates.push(stmt(db, "UPDATE release SET state='retired' WHERE mod=? AND state='live'", id));
+  }
+  updates.push(
+    stmt(
+      db,
+      'UPDATE mod SET ' +
+        Object.keys(changes)
+          .map((k) => k + '=?')
+          .join(',') +
+        ' WHERE id=?',
+      ...Object.values(changes),
+      id
+    )
+  );
+  await db.batch(updates);
+  await cleanClaim(env, id, gen);
+  return json(summarize(await first(db, 'SELECT * FROM mod WHERE id=?', id)));
+}
+
+async function finishBlocks(env, id) {
+  const db = env.DB;
+  let job = await first(db, 'SELECT * FROM workshop_block_job WHERE mod=?', id);
+  if (!job) return;
+  for (;;) {
+    const page = await rows(
+      db,
+      'SELECT lower(hex(sha)) AS sha FROM workshop_block WHERE mod=? AND sha>unhex(?) ORDER BY sha LIMIT 256',
+      id,
+      job.after_sha
+    );
+    // Even an empty batch advances the registry fence past a delayed older request.
+    const result = await setWorkshopBlockedBlobs(
+      env,
+      id,
+      page.map((r) => r.sha),
+      job.reason,
+      Boolean(job.blocked),
+      job.fence
+    );
+    if (result?.stale) return;
+    if (page.length) {
+      job.after_sha = page.at(-1).sha;
+      const changed = await stmt(
+        db,
+        'UPDATE workshop_block_job SET after_sha=? WHERE mod=? AND fence=? AND after_sha<?',
+        job.after_sha,
+        id,
+        job.fence,
+        job.after_sha
+      ).run();
+      if (!changed.meta.changes) return;
+    }
+    if (page.length < 256) break;
+  }
+  if (job.blocked) {
+    await stmt(db, 'DELETE FROM workshop_block_job WHERE mod=? AND fence=?', id, job.fence).run();
+    return;
+  }
+  const mod = await first(db, 'SELECT * FROM mod WHERE id=?', id);
+  const removed = await rows(db, "SELECT seq,unit FROM release WHERE mod=? AND state='removed' ORDER BY seq DESC", id);
+  let retained = [];
+  for (const row of removed) {
+    try {
+      if (await readWorkshopManifest(env, row.unit)) retained.push(row);
+    } catch (err) {
+      if (!(err instanceof Response && err.status === 451)) throw err;
+    }
+  }
+  // A restore after the retention delay can put back only units still in the registry.
+  let state = retained.length && retained[0].seq === mod.head_seq ? mod.prior_state || 'unlisted' : 'unpublished';
+  if (state === 'unpublished') retained = [];
+  // An older cron may resume after another moderator has already acted.
+  const reservation = await first(
+    db,
+    `UPDATE workshop_generation SET gen=gen+1,dirty=1 WHERE id=?
+    AND EXISTS(SELECT 1 FROM workshop_block_job WHERE mod=? AND fence=? AND blocked=0) RETURNING gen`,
+    id,
+    id,
+    job.fence
+  );
+  if (!reservation) return;
+  const gen = reservation.gen;
+  await claim(
+    env,
+    id,
+    retained.map((r) => r.unit),
+    gen * 2
+  );
+  async function restore(state, seqs) {
+    await db.batch([
+      guard(db, id, gen),
+      stmt(
+        db,
+        "UPDATE release SET state=CASE WHEN seq IN (SELECT value FROM json_each(?)) THEN 'live' ELSE 'retired' END WHERE mod=? AND state='removed'",
+        seqs,
+        id
+      ),
+      stmt(
+        db,
+        `UPDATE mod SET state=?,prior_state=NULL,removed_reason=NULL,moderated=0,updated=?,retained_bytes=
+      COALESCE((SELECT SUM(bytes) FROM workshop_blob WHERE mod=? AND last_seq IN (SELECT value FROM json_each(?))),0) WHERE id=?`,
+        state,
+        Date.now(),
+        id,
+        seqs,
+        id
+      ),
+      stmt(db, 'DELETE FROM workshop_block WHERE mod=?', id),
+      stmt(db, 'DELETE FROM workshop_block_job WHERE mod=? AND fence=?', id, job.fence)
+    ]);
+  }
+  try {
+    await restore(state, JSON.stringify(retained.map((r) => r.seq)));
+  } catch (err) {
+    // A second mod can consume the author's cap during a takedown. Restore the
+    // author's control and map slices even when the Workshop copy cannot be retained.
+    if (!/workshop (?:account|mod) quota/.test(String(err.message))) throw err;
+    await restore('unpublished', '[]');
+  }
+  await cleanClaim(env, id, gen);
+}
+async function moderate(req, env, action) {
+  const account = await principal(req, env);
+  if (!['mod', 'admin'].includes(account.role)) fail('Moderator role required.', 403);
+  const input = await body(req),
+    id = requiredId(input.id);
+  const reason = string(input.reason, 1000, false);
+  const db = env.DB;
+  await finishBlocks(env, id);
+  const gen = await generation(db, id);
+  const mod = await first(db, 'SELECT * FROM mod WHERE id=?', id);
+  if (!mod) fail('Mod not found.', 404);
+  if (await first(db, 'SELECT 1 FROM workshop_block_job WHERE mod=?', id))
+    fail('Moderation is in progress. Retry shortly.', 409);
+  const now = Date.now();
+  const ops = [
+    guard(db, id, gen),
+    stmt(db, 'INSERT INTO audit(actor,action,target,detail,at) VALUES(?,?,?,?,?)', account.id, action, id, reason, now)
+  ];
+  if (input.report_id !== undefined) {
+    if (!Number.isSafeInteger(input.report_id)) fail('Invalid report id.', 400);
+    ops.push(stmt(db, "UPDATE report SET state='closed' WHERE id=? AND mod=?", input.report_id, id));
+  }
+  if (action === 'delist') {
+    if (mod.state === 'removed' || mod.state === 'unpublished') fail('There is no live listing to delist.', 409);
+    ops.push(
+      stmt(
+        db,
+        "UPDATE mod SET prior_state=COALESCE(prior_state,state),state='unlisted',moderated=1,updated=? WHERE id=?",
+        now,
+        id
+      )
+    );
+  } else if (action === 'takedown') {
+    if (mod.state !== 'removed') {
+      ops.push(
+        stmt(
+          db,
+          `INSERT INTO workshop_block(mod,sha)
+        SELECT b.mod,b.sha FROM workshop_blob b WHERE b.mod=? AND NOT EXISTS(
+          SELECT 1 FROM workshop_blob other JOIN mod m ON m.id=other.mod
+          WHERE other.sha=b.sha AND m.owner<>?)`,
+          id,
+          mod.owner
+        ),
+        stmt(db, "UPDATE release SET state='removed' WHERE mod=? AND state='live'", id),
+        stmt(
+          db,
+          "UPDATE mod SET state='removed',prior_state=COALESCE(prior_state,state),moderated=1,removed_reason=?,retained_bytes=0,updated=? WHERE id=?",
+          reason,
+          now,
+          id
+        ),
+        stmt(db, 'INSERT INTO workshop_block_job(mod,fence,blocked,reason) VALUES(?,?,1,?)', id, gen, reason)
+      );
+    }
+  } else if (action === 'restore') {
+    if (mod.state === 'removed')
+      ops.push(stmt(db, 'INSERT INTO workshop_block_job(mod,fence,blocked,reason) VALUES(?,?,0,?)', id, gen, reason));
+    else if (mod.moderated)
+      ops.push(
+        stmt(
+          db,
+          "UPDATE mod SET state=COALESCE(prior_state,'unlisted'),prior_state=NULL,moderated=0,updated=? WHERE id=?",
+          now,
+          id
+        )
+      );
+    else fail('This mod has no moderation action to restore.', 409);
+  } else fail('Unknown moderation action.', 404);
+  await db.batch(ops);
+  if (action === 'restore' && mod.state === 'removed') await finishBlocks(env, id);
+  else {
+    await cleanClaim(env, id, gen);
+    await finishBlocks(env, id);
+  }
+  return json({ id, action, state: (await first(db, 'SELECT state FROM mod WHERE id=?', id)).state });
+}
+
+export async function reconcileWorkshop(env) {
+  const db = env.DB;
+  const jobs = await rows(db, 'SELECT mod FROM workshop_block_job ORDER BY mod LIMIT 8');
+  for (const { mod } of jobs) await finishBlocks(env, mod);
+  // Ten-minute ticks allow 18,432 checks per day. Split the scans so both use
+  // the index. A lost first publication still has a generation without a mod.
+  const budget = 128;
+  const dirty = await rows(
+    db,
+    'SELECT id,gen FROM workshop_generation WHERE dirty=1 ORDER BY checked_at,id LIMIT ?',
+    budget
+  );
+  const due =
+    dirty.length === budget
+      ? []
+      : await rows(
+          db,
+          'SELECT id,gen FROM workshop_generation WHERE dirty=0 AND checked_at<? ORDER BY checked_at,id LIMIT ?',
+          Date.now() - 86400000,
+          budget - dirty.length
+        );
+  for (const { id, gen } of [...dirty, ...due]) {
+    // Acquire only the observed generation, so a tick cannot cancel a newer publish.
+    const acquired = await first(
+      db,
+      'UPDATE workshop_generation SET gen=gen+1,dirty=1 WHERE id=? AND gen=? RETURNING gen',
+      id,
+      gen
+    );
+    if (!acquired) continue;
+    try {
+      await cleanClaim(env, id, acquired.gen);
+    } catch (err) {
+      if (!(err instanceof Response && [409, 451].includes(err.status))) throw err;
+      // A separate moderation decision can block content shared by two mods of
+      // one owner. Keep that entry eligible for repair and continue the sweep.
+      await stmt(db, 'UPDATE workshop_generation SET checked_at=? WHERE id=? AND gen=?', Date.now(), id, acquired.gen).run();
+    }
+  }
+}
+async function publicHtml(req, env, ctx, slug) {
+  const source = new URL(req.url);
+  const url = new URL(source.pathname, source.origin);
+  if (!slug) {
+    for (const field of ['q', 'tag', 'sort', 'cursor']) {
+      if (source.searchParams.has(field)) url.searchParams.set(field, source.searchParams.get(field));
+    }
+  }
+  const account = await optionalSession(req, env);
+  let cache, key;
+  if (!account && typeof caches !== 'undefined' && ctx?.waitUntil) {
+    const { revision } = await first(env.DB, 'SELECT revision FROM workshop_revision');
+    key = new URL(url);
+    key.searchParams.set('_ws_revision', String(revision));
+    cache = caches.default;
+    const hit = await cache.match(key.toString());
+    if (hit) return hit;
+  }
+  const data = slug ? await detail(env.DB, slug) : await browse(env.DB, url);
+  const response = workshopPage(url, slug, data, account);
+  if (cache && response.status === 200) ctx.waitUntil(cache.put(key.toString(), response.clone()));
+  return response;
+}
+
+export async function handleWorkshop(req, env, ctx) {
+  try {
+    const url = new URL(req.url),
+      path = url.pathname.replace(/\/$/, '');
+    const route = path.split('/').slice(2),
+      [area, id, action] = route;
+    const read = req.method === 'GET' || req.method === 'HEAD';
+    if (!area && read) return await publicHtml(req, env, ctx, null);
+    if (area === 'heads' && !id && req.method === 'POST') return json(await heads(req, env.DB));
+    if (area === 'admin' && id && !action && req.method === 'POST') return await moderate(req, env, id);
+    if (area === 'mods') {
+      if (!id && read) return json(await browse(env.DB, url));
+      requiredId(id);
+      if (route.length > 3) fail('Unknown Workshop route.', 404);
+      if (!action && read) {
+        const mod = await detail(env.DB, id);
+        return json(mod, mod.state === 'removed' ? 451 : 200);
+      }
+      if (!action && req.method === 'PATCH') return await patchListing(req, env, id);
+      if (action === 'releases' && req.method === 'POST') return await publish(req, env, id);
+      if (action === 'download' && read) {
+        const head = await first(
+          env.DB,
+          'SELECT m.state,r.unit FROM mod m LEFT JOIN release r ON r.mod=m.id AND r.seq=m.head_seq WHERE m.id=?',
+          id
+        );
+        if (head?.state === 'removed') fail('removed', 451);
+        if (!head?.unit || head.state === 'unpublished') fail('No release to download.', 404);
+        return new Response(null, {
+          status: 302,
+          headers: { Location: '/mods/unit/' + head.unit + '/archive?release=' + id, 'Cache-Control': 'no-store' }
+        });
+      }
+      if (action === 'report' && req.method === 'POST') {
+        const actor = await principal(req, env, { sessionOnly: true }),
+          input = await body(req);
+        if (!(await first(env.DB, 'SELECT 1 FROM mod WHERE id=?', id))) fail('Mod not found.', 404);
+        const r = await first(
+          env.DB,
+          "INSERT INTO report(mod,reporter,reason,state,created) VALUES(?,?,?,'open',?) RETURNING id",
+          id,
+          actor.id,
+          string(input.reason, 2000, false),
+          Date.now()
+        );
+        return json(r, 201);
+      }
+    }
+    if (area && !id && SLUG.test(area) && read) return await publicHtml(req, env, ctx, area);
+    fail('Unknown Workshop route.', 404);
+  } catch (err) {
+    if (err instanceof Response) return err;
+    if (err instanceof RequestError) return json({ error: err.message }, err.status);
+    const message = String(err?.message);
+    if (message.includes('workshop mod quota'))
+      return json({ error: 'quota', scope: 'mod', limit: CAPS.mod, caps: CAPS }, 403);
+    if (message.includes('workshop account quota'))
+      return json({ error: 'quota', scope: 'account', limit: CAPS.account, caps: CAPS }, 403);
+    if (message.includes('workshop blocked blob')) return json({ error: 'removed' }, 451);
+    if (message.includes('stale workshop operation') || message.includes('UNIQUE constraint failed'))
+      return json({ error: 'Listing changed or slug already taken.' }, 409);
+    throw err;
+  }
+}

@@ -100,7 +100,9 @@ test('per-address daily byte cap enforces UTC-day window, atomic multi-entry rol
     assert.deepEqual(consumeModQuota(storage, [['mod_bytes', 600], ['mod_daily_bytes', 600]], DAY + 100, overrides), { allowed: true });
     // Next hour, same UTC day: hourly resets, daily still tracks 600 used -> 500 more exceeds 1000 atomically (neither updates).
     const refused = consumeModQuota(storage, [['mod_bytes', 500], ['mod_daily_bytes', 500]], DAY + HOUR + 100, overrides);
-    assert.deepEqual(refused, { allowed: false, kind: 'mod_daily_bytes' });
+    assert.equal(refused.allowed, false);
+    assert.equal(refused.kind, 'mod_daily_bytes');
+    assert.ok(refused.used + refused.amount > refused.limit);
     assert.equal(db.prepare("SELECT used FROM mod_hourly WHERE kind = 'mod_daily_bytes'").get().used, 600);
     // Exact remaining 400 still admitted on the same day.
     assert.deepEqual(consumeModQuota(storage, [['mod_bytes', 400], ['mod_daily_bytes', 400]], DAY + HOUR + 200, overrides), { allowed: true });

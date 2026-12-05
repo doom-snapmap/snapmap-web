@@ -2,7 +2,8 @@ import { DurableObject } from 'cloudflare:workers';
 import {
   initializeRegistry, unitStatus, unitRow, unitServed, beginUnit, unitBlobs, commitUnitArchive, completeUnit, blobWanted,
   commitBlob, blobLocation, markBroken, purgeUnits, claimUnits, releaseClaim, releaseRef, releaseByKey,
-  publisherSeen, forgetKey, blockUnit, unblockUnit, uploadSession, openUpload, recordPart, closeUpload,
+  publisherSeen, forgetKey, blockUnit, unblockUnit, uploadSession, openUpload, recordPart,
+  touchUpload, failUpload, inspectClaim, workshopClaim, workshopBlocks,
   abandonUploads, deadObjects, forgetDead, unnamedObjects, storeStats, deleteDelayMs, keyClaimedBytesMax, compactionPlan, switchPack, dueDead,
 } from './mods_registry_store.js';
 import { beginIn, checkUnitArchiveIn, checkBlobIn, archivePlanIn } from './mods_store.js';
@@ -35,6 +36,11 @@ export class UnitRegistry extends DurableObject {
   switchPack(request) { return switchPack(this.s, request, Date.now(), deleteDelayMs(this.env)); }
   dueDead(limit) { return dueDead(this.s, Date.now(), limit); }
   claim(request) { return claimUnits(this.s, request, Date.now(), keyClaimedBytesMax(this.env)); }
+  inspectClaim(ref, secretHash) { return inspectClaim(this.s, ref, secretHash); }
+  workshopClaim(id, units, fence) { return workshopClaim(this.s, id, units, fence, Date.now()); }
+  workshopBlocks(id, hashes, reason, blocked, fence) { return workshopBlocks(this.s, id, hashes, reason, blocked, fence, Date.now()); }
+  touchUpload(sha, size) { return touchUpload(this.s, sha, size, Date.now()); }
+  failUpload(sha, size, object) { return failUpload(this.s, sha, size, object, Date.now()); }
   release(request) { return releaseClaim(this.s, request, Date.now()); }
   releaseRef(ref) { return releaseRef(this.s, ref, Date.now()); }
   releaseByKey(key) { return releaseByKey(this.s, key, Date.now()); }
@@ -45,7 +51,6 @@ export class UnitRegistry extends DurableObject {
   uploadSession(sha, size) { return uploadSession(this.s, sha, size); }
   openUpload(request) { return openUpload(this.s, request, Date.now()); }
   recordPart(sha, size, upload, part, etag) { return recordPart(this.s, sha, size, upload, part, etag, Date.now()); }
-  closeUpload(sha, size, upload) { return closeUpload(this.s, sha, size, upload); }
   abandonUploads(limit) { return abandonUploads(this.s, Date.now(), limit); }
   deadObjects(limit) { return deadObjects(this.s, limit); }
   forgetDead(objects) { return forgetDead(this.s, objects); }
@@ -68,5 +73,5 @@ export class ModChecker extends DurableObject {
   begin(hash, bytes, auth) { return beginIn(this.env, hash, bytes, auth); }
   archive(hash, object, size, auth) { return checkUnitArchiveIn(this.env, hash, object, size, auth); }
   blob(sha, object, size) { return checkBlobIn(this.env, sha, object, size); }
-  plan(hash, want) { return archivePlanIn(this.env, hash, want); }
+  plan(hash, want, release) { return archivePlanIn(this.env, hash, want, release); }
 }

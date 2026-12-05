@@ -1,5 +1,5 @@
 {
-  "about": "What the Snapmap+ product's map-content client sends and what it accepts, route by route, read from the product's own source and recorded from a run of that client against this Worker. tests/worker_contract_test.js replays it against the Worker under Miniflare; a Worker change that breaks any line fails CI. When the product's client changes, record it again (README.md in this folder) and update this file in the same change as the Worker.",
+  "about": "Map-content connector exchanges exercised by tests/worker_contract_test.js. The original capture is listed below. Stage 1 extends this fixture with signed multipart PUTs, idempotent matching claims and monotonic revisions after release. These extensions are verified by the protocol driver.",
   "product": {
     "repository": "doom-snapmap/snapmap-plus",
     "branch": "owner-be1 (c5fd4da4)",
@@ -60,7 +60,7 @@
     },
     "part": {
       "source": "modnet_put_blob",
-      "request": { "method": "PUT", "path": "/mods/blob/<hash>/parts/<n>", "headers": { "content-type": "application/octet-stream", "content-length": "integer", "x-blob-size": "integer" }, "body": "bytes [(n-1)*partSize, min(size, n*partSize))" },
+      "request": { "method": "PUT", "path": "/mods/blob/<hash>/parts/<n>", "headers": { "content-type": "application/octet-stream", "content-length": "integer", "x-blob-size": "integer", "signed": true }, "body": "bytes [(n-1)*partSize, min(size, n*partSize))" },
       "accepts": { "status": [200] }
     },
     "partsComplete": {

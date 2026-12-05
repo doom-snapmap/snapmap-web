@@ -1,14 +1,9 @@
-# GitHub Pages (Jekyll) config for the Snapmap+ site.
-# The site is site/ (deployed by .github/workflows/pages.yml): the HTML pages (index, changelog,
-# community, 404) are served verbatim; the markdown pages (the guide, the privacy policy) are
-# rendered through _layouts/ (their front matter picks the layout). One source for the guide.
-# The changelog and Community pages fetch their content in the browser.
+# Shared site source. CI verifies the original Jekyll build.
 title: Snapmap+
-description: Snapmap+ opens up DOOM (2016) SnapMap — full property editing, no editor limits.
+description: Full property editing and mod support for DOOM (2016) SnapMap.
 markdown: kramdown
 kramdown:
   input: GFM
-
-# The directory guide is repository documentation, not a public page.
 exclude:
   - README.md
+  - CNAME

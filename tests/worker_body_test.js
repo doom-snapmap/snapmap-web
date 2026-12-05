@@ -22,39 +22,6 @@ function streamed(chunks, declared) {
   return { body, headers, pulls: () => pulls, cancelled: () => cancelled };
 }
 
-const packURL = 'data:text/javascript;base64,' + Buffer.from(fs.readFileSync(path.join(root, 'api/mods_pack.js'), 'utf8')).toString('base64');
-const publisherURL = 'data:text/javascript;base64,' + Buffer.from(fs.readFileSync(path.join(root, 'api/mods_publisher.js'), 'utf8')).toString('base64');
-const modsSource = fs.readFileSync(path.join(root, 'api/mods_store.js'), 'utf8').replace('./request_body.js', bodyURL).replace('./mods_pack.js', packURL).replace('./mods_publisher.js', publisherURL);
-const modsURL = 'data:text/javascript;base64,' + Buffer.from(modsSource).toString('base64');
-
-async function loadWorker(name) {
-  let source = fs.readFileSync(path.join(root, name, 'worker.js'), 'utf8');
-  source = source.replace('./request_body.js', bodyURL).replace('./mods_store.js', modsURL);
-  // The Cloudflare-only class exports are exercised by worker_runtime_test.js.
-  source = source.replace("export { CommunityQuota } from './quota.js';", '');
-  source = source.replace("export { UnitRegistry, ModChecker } from './mods_registry.js';", '');
-  return (await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))).default;
-}
-
-function requestFor(url, body, method = 'POST', extra = {}) {
-  return new Request('https://service.test' + url, { method, body, duplex: 'half', headers: {
-    Authorization: 'Bearer ' + 'a'.repeat(64), Origin: 'https://www.snapmapplus.com', ...extra,
-  } });
-}
-
-function communityEnv(allowed = true) {
-  const calls = { names: [], puts: 0 };
-  return {
-    calls,
-    SESSIONS: { get: async () => JSON.stringify({ id: '42', token: 'local-test-token', login: 'tester' }) },
-    WRITE_QUOTAS: {
-      idFromName(name) { calls.names.push(name); return name; },
-      get: () => ({ consume: async () => ({ allowed }) }),
-    },
-    MEDIA: { async put() { calls.puts++; } },
-  };
-}
-
 test('reader accepts exact bounds and counts many small chunks without chunk retention', async () => {
   const { readBody } = await shared;
   const input = streamed(Array.from({ length: 17000 }, () => new Uint8Array([65])));
@@ -103,96 +70,71 @@ test('read errors become client errors and release the stream lock', async () =>
   assert.equal(input.body.locked, false);
 });
 
-test('all Community JSON writes reject excess bytes with CORS before an upstream write', async () => {
-  const worker = await loadWorker('api');
-  for (const [method, route] of [['POST', '/community/discussions'], ['POST', '/community/discussions/1/comments'],
-    ['POST', '/community/reactions'], ['POST', '/community/preview'], ['PATCH', '/community/discussions/1'],
-    ['PATCH', '/community/comments/example'], ['DELETE', '/community/discussions/1'], ['POST', '/auth/logout']]) {
-    const env = communityEnv();
-    const response = await worker.fetch(requestFor(route, new Uint8Array(384 * 1024 + 1), method), env);
-    assert.equal(response.status, 413, method + ' ' + route);
-    assert.equal(response.headers.get('Access-Control-Allow-Origin'), 'https://www.snapmapplus.com');
-    assert.deepEqual(env.calls.names, []);
+
+const community=import('../api/community.js');
+const sid='a'.repeat(64);
+function req(route,body,method='POST',extra={}) {
+  return new Request('https://www.snapmapplus.com'+route,{method,body,duplex:'half',headers:{
+    Cookie:'sp_session='+sid,Origin:'https://www.snapmapplus.com',...extra
+  }});
+}
+function environment(allowed=true) {
+  const calls={keys:[],puts:0};
+  return {calls,DB:{prepare:()=>({bind:()=>({first:async()=>({id:'42',role:'user',handle:'tester'})})})},
+    WRITE_QUOTAS:{idFromName(name){calls.keys.push(name);return name;},get:()=>({consume:async()=>({allowed})})},
+    MEDIA:{put:async()=>{calls.puts++;}}};
+}
+async function run(request,env) {
+  try { return await (await community).handleCommunity(request,env); }
+  catch(error) { if(error instanceof Response)return error;if(error.status)return Response.json({error:error.message},{status:error.status});throw error; }
+}
+test('all Community JSON writes and deletes reject excess bytes before mutation',async()=>{
+  for(const [method,route] of [['POST','/community/discussions'],['POST','/community/discussions/1/comments'],
+    ['POST','/community/reactions'],['POST','/community/preview'],['PATCH','/community/discussions/1'],
+    ['PATCH','/community/comments/example'],['DELETE','/community/discussions/1']]) {
+    const env=environment();
+    assert.equal((await run(req(route,new Uint8Array(384*1024+1),method),env)).status,413);
+    assert.deepEqual(env.calls.keys,[]);
   }
 });
-
-test('Community rejects malformed JSON and preserves session refusal', async () => {
-  const worker = await loadWorker('api');
-  for (const body of ['null', '[]', '{', new Uint8Array([0xff])]) {
-    assert.equal((await worker.fetch(requestFor('/community/reactions', body), communityEnv())).status, 400);
-  }
-  const env = communityEnv();
-  env.SESSIONS.get = async () => null;
-  assert.equal((await worker.fetch(requestFor('/community/reactions', '{}'), env)).status, 401);
+test('malformed JSON, absent cookie and a cross-origin write are rejected',async()=>{
+  for(const body of ['null','[]','{',new Uint8Array([0xff])]) assert.equal((await run(req('/community/reactions',body),environment())).status,400);
+  assert.equal((await run(req('/community/reactions','{}','POST',{Cookie:''}),environment())).status,401);
+  assert.equal((await run(req('/community/reactions','{}','POST',{Origin:'https://example.org'}),environment())).status,403);
 });
-
-test('upload overflow cancels before R2 and valid media retains its API shape', async () => {
-  const worker = await loadWorker('api');
-  const input = streamed([new Uint8Array(8 * 1024 * 1024), new Uint8Array(1), new Uint8Array(10)], '1');
-  const env = communityEnv();
-  const response = await worker.fetch(requestFor('/media/upload', input.body, 'POST', { 'Content-Length': '1' }), env);
-  assert.equal(response.status, 413);
-  assert.equal(input.cancelled(), true);
-  assert.equal(env.calls.puts, 0);
-  const image = new Uint8Array(16);
-  image.set([0x89, 0x50, 0x4e, 0x47]);
-  const valid = await worker.fetch(requestFor('/media/upload', image), env);
-  assert.equal(valid.status, 200);
-  assert.match((await valid.json()).url, /^https:\/\/service.test\/media\/community\/tester\/[a-f0-9]{32}\.png$/);
-  assert.equal(env.calls.puts, 1);
-  assert.ok(env.calls.names.every(name => name === 'github:42'));
+test('upload overflow cancels before R2 and valid media retains its API shape',async()=>{
+  const env=environment(), stream=streamed([new Uint8Array(8*1024*1024),new Uint8Array(1),new Uint8Array(10)],'1');
+  assert.equal((await run(req('/media/upload',stream.body,'POST',{'Content-Length':'1'}),env)).status,413);
+  assert.equal(stream.cancelled(),true);assert.equal(env.calls.puts,0);
+  const response=await run(req('/media/upload',new Uint8Array([137,80,78,71,13,10,26,10])),env);
+  assert.equal(response.status,200);assert.match((await response.json()).url,/\/media\/community\/42\/[a-f0-9]{32}\.png$/);
+  assert.equal(env.calls.puts,1);assert.deepEqual(env.calls.keys,['account:42','account:42']);
 });
-
-test('quota exhaustion remains 429 and missing coordination fails closed with 503', async () => {
-  const worker = await loadWorker('api');
-  assert.equal((await worker.fetch(requestFor('/community/reactions', '{}'), communityEnv(false))).status, 429);
-  const env = communityEnv();
-  delete env.WRITE_QUOTAS;
-  assert.equal((await worker.fetch(requestFor('/community/reactions', '{}'), env)).status, 503);
+test('write rate exhaustion returns 429 and missing coordination returns 503',async()=>{
+  const env=environment(false);
+  const rate=await run(req('/community/reactions','{}'),env);
+  assert.equal(rate.status,429);assert.ok(Number(rate.headers.get('Retry-After'))>0);
+  delete env.WRITE_QUOTAS;assert.equal((await run(req('/community/reactions','{}'),env)).status,503);
 });
-
-test('legacy sessions resolve a stable account id before quota admission', async () => {
-  const worker = await loadWorker('api');
-  const env = communityEnv(false);
-  env.SESSIONS.get = async () => JSON.stringify({ token: 'local-test-token', login: 'tester' });
-  let saved;
-  env.SESSIONS.put = async (key, value) => { saved = { key, user: JSON.parse(value) }; };
-  const originalFetch = globalThis.fetch;
-  let lookups = 0;
-  globalThis.fetch = async (url, options) => {
-    assert.equal(url, 'https://api.github.com/user');
-    assert.equal(options.headers.Authorization, 'Bearer local-test-token');
-    lookups++;
-    return Response.json({ id: 42, login: 'tester' });
-  };
-  try {
-    const response = await worker.fetch(requestFor('/community/reactions', '{}'), env);
-    assert.equal(response.status, 429);
-    assert.equal(lookups, 1);
-    assert.equal(saved.user.id, '42');
-    assert.equal(saved.key, 'session:' + 'a'.repeat(64));
-    assert.deepEqual(env.calls.names, ['github:42']);
-    globalThis.fetch = async () => new Response(null, { status: 401 });
-    assert.equal((await worker.fetch(requestFor('/community/reactions', '{}'), env)).status, 503);
-    assert.equal(env.calls.names.length, 1);
-  } finally { globalThis.fetch = originalFetch; }
+test('Turnstile requires a valid token for the requesting site and form action',async()=>{
+  const {verifyChallenge}=await community;
+  const original=global.fetch,env={TURNSTILE_SECRET:'test',TURNSTILE_SITE_KEY:'test'},request=req('/community/discussions','{}');
+  try{
+    for(const [success,hostname,action,valid] of [[false,'www.snapmapplus.com','community_post',false],[true,'example.org','community_post',false],[true,'www.snapmapplus.com','community_comment',false],[true,'www.snapmapplus.com','community_post',true]]) {
+      global.fetch=async(url,options)=>{
+        assert.equal(url,'https://challenges.cloudflare.com/turnstile/v0/siteverify');assert.equal(options.body.get('response'),'one');
+        return Response.json({success,hostname,action});
+      };
+      const check=verifyChallenge(request,env,'one','community_post');
+      if(valid)await check;else await assert.rejects(check,error=>error.status===403);
+    }
+    await assert.rejects(verifyChallenge(request,env,'','community_post'),error=>error.status===403);
+    await assert.rejects(verifyChallenge(request,{},'one','community_post'),error=>error.status===503);
+  }finally{global.fetch=original;}
 });
-
-test('comment edits retain the user credential and GitHub ownership refusal', async () => {
-  const worker = await loadWorker('api');
-  const originalFetch = globalThis.fetch;
-  let authorized = true;
-  globalThis.fetch = async (url, options) => {
-    assert.equal(url, 'https://api.github.com/graphql');
-    assert.equal(options.headers.Authorization, 'Bearer local-test-token');
-    const payload = JSON.parse(options.body);
-    assert.deepEqual(payload.variables, { commentId: 'example', body: 'Edited comment' });
-    return Response.json({ data: authorized ? { updateDiscussionComment: { comment: { id: 'example' } } } : {} });
-  };
-  try {
-    const edit = () => worker.fetch(requestFor('/community/comments/example', '{"body":"Edited comment"}', 'PATCH'), communityEnv());
-    assert.equal((await edit()).status, 200);
-    authorized = false;
-    assert.equal((await edit()).status, 403);
-  } finally { globalThis.fetch = originalFetch; }
+test('a bearer value from the retired browser storage never authorizes a write',async()=>{
+  const env=environment();
+  const response=await run(req('/community/reactions','{}','POST',{Cookie:'',Authorization:'Bearer '+sid}),env);
+  assert.equal(response.status,401);
+  assert.deepEqual(env.calls.keys,[]);
 });

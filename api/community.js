@@ -1,0 +1,416 @@
+import { optionalSession, principal } from './accounts.js';
+import { readBody, readJsonObject, RequestError } from './request_body.js';
+import { renderMarkdown } from './markdown.js';
+import { renderCommunity } from './community_pages.js';
+
+const MAX_JSON = 384 * 1024;
+const PAGE = 20;
+const REACTIONS = new Set(['THUMBS_UP', 'THUMBS_DOWN', 'LAUGH', 'HOORAY', 'CONFUSED', 'HEART', 'ROCKET', 'EYES']);
+const POST_FIELDS = `SELECT p.*, c.name AS category_name,c.answerable,
+ a.id AS owner,a.handle,a.display,a.avatar FROM post p JOIN community_category c ON c.slug=p.category
+ LEFT JOIN account a ON a.id=p.author`;
+const COMMENT_FIELDS = `SELECT c.*,a.id AS owner,a.handle,a.display,a.avatar
+ FROM comment c LEFT JOIN account a ON a.id=c.author`;
+function fail(message, status) {
+  throw new RequestError(message, status);
+}
+
+function author(row) {
+  return {
+    id: row.owner,
+    login: row.handle || '',
+    name: row.display || 'Deleted user',
+    avatarUrl: row.avatar || ''
+  };
+}
+function postShape(row) {
+  return {
+    id: 'post-' + row.id,
+    number: row.id,
+    title: row.title,
+    body: row.body_md,
+    bodyHTML: row.body_html,
+    category: { slug: row.category, name: row.category_name },
+    tags: JSON.parse(row.labels),
+    answerable: Boolean(row.answerable),
+    answered: Boolean(row.answered),
+    author: author(row),
+    createdAt: row.created,
+    updatedAt: row.updated,
+    url: '/community/' + row.id,
+    commentCount: row.comments,
+    reactionCount: row.reactions
+  };
+}
+
+async function browse(db, params) {
+  const category = params.get('category'),
+    query = (params.get('q') || '').trim().slice(0, 200);
+  const after = params.get('after') || '0';
+  if (!/^\d{1,8}$/.test(after)) fail('Invalid page.', 400);
+  const conditions = ['c.hidden=0'],
+    bindings = [];
+  if (category) {
+    conditions.push('p.category=?');
+    bindings.push(category);
+  }
+  if (query) {
+    const words = query.match(/[\p{L}\p{N}_]+/gu) || [];
+    if (!words.length) return { discussions: [], pageInfo: { hasNextPage: false, endCursor: null } };
+    const match = words
+      .slice(0, 12)
+      .map((word) => '"' + word + '"*')
+      .join(' AND ');
+    conditions.push(`p.id IN (SELECT rowid FROM post_fts WHERE post_fts MATCH ?
+        UNION SELECT cmt.post FROM comment_fts f JOIN comment cmt ON cmt.rowid=f.rowid WHERE comment_fts MATCH ?)`);
+    bindings.push(match, match);
+  }
+  const order =
+    params.get('sort') === 'top' ? 'p.reactions' : params.get('sort') === 'active' ? 'p.updated' : 'p.created';
+  // Omit the two potentially large bodies from list queries.
+  const fields = POST_FIELDS.replace(
+    'p.*',
+    'p.id,p.category,p.title,p.labels,p.answered,p.created,p.updated,p.comments,p.reactions'
+  );
+  const { results } = await db
+    .prepare(
+      fields + ' WHERE ' + conditions.join(' AND ') + ' ORDER BY ' + order + ' DESC,p.id DESC LIMIT ? OFFSET ?'
+    )
+    .bind(...bindings, PAGE + 1, Number(after))
+    .all();
+  return {
+    discussions: results.slice(0, PAGE).map(postShape),
+    pageInfo: {
+      hasNextPage: results.length > PAGE,
+      endCursor: results.length > PAGE ? String(Number(after) + PAGE) : null
+    }
+  };
+}
+
+async function discussion(db, number, after, focus = null) {
+  if (focus) {
+    const target = await db
+      .prepare('SELECT id,created FROM comment WHERE id=? AND post=?')
+      .bind(focus, number)
+      .first();
+    if (!target) fail('Comment not found.', 404);
+    const before = await db
+      .prepare('SELECT count(*) AS n FROM comment WHERE post=? AND (created,id)<(?,?)')
+      .bind(number, target.created, target.id)
+      .first();
+    after = String(PAGE * Math.floor(before.n / PAGE));
+  }
+  if (!/^\d{1,8}$/.test(after || '0')) fail('Invalid page.', 400);
+  const [head, comments, groups] = await db.batch([
+    db.prepare(POST_FIELDS + ' WHERE p.id=?').bind(number),
+    db
+      .prepare(COMMENT_FIELDS + ' WHERE c.post=? ORDER BY c.created,c.id LIMIT ? OFFSET ?')
+      .bind(number, PAGE + 1, Number(after || 0)),
+    db
+      .prepare(
+        `SELECT comment,content,count(*) AS count FROM reaction WHERE post=? AND
+      (comment IS NULL OR comment IN (SELECT id FROM comment WHERE post=? ORDER BY created,id LIMIT ? OFFSET ?))
+      GROUP BY comment,content`
+      )
+      .bind(number, number, PAGE, Number(after || 0))
+  ]);
+  if (!head.results.length) fail('Post not found.', 404);
+  const post = postShape(head.results[0]);
+  const reactions = new Map();
+  for (const { comment, content, count } of groups.results) {
+    if (!reactions.has(comment)) reactions.set(comment, []);
+    reactions.get(comment).push({ content, count });
+  }
+  post.reactions = reactions.get(null) || [];
+  post.comments = comments.results.slice(0, PAGE).map((c) => ({
+    id: c.id,
+    parent: c.parent,
+    body: c.body_md,
+    bodyHTML: c.body_html,
+    createdAt: c.created,
+    isAnswer: Boolean(c.is_answer),
+    author: author(c),
+    reactions: reactions.get(c.id) || [],
+    url: post.url + '?comment=' + encodeURIComponent(c.id) + '#comment-' + encodeURIComponent(c.id)
+  }));
+  post.thread = post.comments;
+  const entries = new Map(post.thread.map((c) => [c.id, { ...c, replies: [] }]));
+  post.comments = [];
+  for (const c of entries.values()) {
+    if (c.parent && entries.has(c.parent)) entries.get(c.parent).replies.push(c);
+    else post.comments.push(c);
+  }
+  post.pageInfo = {
+    hasNextPage: comments.results.length > PAGE,
+    endCursor: comments.results.length > PAGE ? String(Number(after || 0) + PAGE) : null
+  };
+  return post;
+}
+
+async function categories(db) {
+  return (
+    await db
+      .prepare(
+        'SELECT slug,slug AS id,name,answerable FROM community_category WHERE hidden=0 ORDER BY position,name'
+      )
+      .all()
+  ).results;
+}
+
+async function checkRate(env, account, kind) {
+  let result;
+  try {
+    const limit = env.WRITE_QUOTAS.get(env.WRITE_QUOTAS.idFromName('account:' + account.id));
+    result = await limit.consume(kind);
+  } catch {
+    fail('Write quota unavailable.', 503);
+  }
+  if (typeof result?.allowed !== 'boolean') fail('Write quota unavailable.', 503);
+  if (!result.allowed)
+    throw Response.json(
+      { error: 'rate' },
+      { status: 429, headers: { 'Retry-After': String(3600 - (Math.floor(Date.now() / 1000) % 3600)) } }
+    );
+}
+
+export async function verifyChallenge(req, env, token, action) {
+  if (!env.TURNSTILE_SECRET || !env.TURNSTILE_SITE_KEY) fail('Verification is unavailable.', 503);
+  if (typeof token !== 'string' || !token || token.length > 2048) fail('Complete the verification.', 403);
+  const form = new URLSearchParams({ secret: env.TURNSTILE_SECRET, response: token });
+  const ip = req.headers.get('CF-Connecting-IP');
+  if (ip) form.set('remoteip', ip);
+  let result;
+  try {
+    const response = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      body: form,
+      signal: AbortSignal.timeout(6000)
+    });
+    if (!response.ok) fail('Verification is unavailable.', 503);
+    result = await response.json();
+  } catch {
+    fail('Verification is unavailable.', 503);
+  }
+  // principal has already checked Origin against the deployment allowlist.
+  const origin = req.headers.get('Origin');
+  if (
+    !origin ||
+    result.success !== true ||
+    result.action !== action ||
+    result.hostname !== new URL(origin).hostname
+  )
+    fail('Verification failed.', 403);
+}
+
+function bounded(value, min, max, label) {
+  if (typeof value !== 'string') fail('Invalid ' + label + '.', 400);
+  const text = value.trim();
+  if (text.length < min || text.length > max) fail('Invalid ' + label + '.', 400);
+  return text;
+}
+function mayEdit(actor, row) {
+  if (!row) fail('Not found.', 404);
+  if (row.author !== actor.id && !['admin', 'mod'].includes(actor.role))
+    fail('Only the author or a moderator can edit this.', 403);
+}
+
+async function mutate(req, env, path, actor) {
+  if (path === '/media/upload' && req.method === 'POST') {
+    await checkRate(env, actor, 'upload');
+    const buf = await readBody(req, 8 * 1024 * 1024);
+    let type;
+    if (buf.length >= 8 && [137, 80, 78, 71, 13, 10, 26, 10].every((b, i) => buf[i] === b))
+      type = ['png', 'image/png'];
+    else if (buf.length >= 3 && buf[0] === 255 && buf[1] === 216 && buf[2] === 255) type = ['jpg', 'image/jpeg'];
+    else if (/^GIF8[79]a/.test(String.fromCharCode(...buf.slice(0, 6)))) type = ['gif', 'image/gif'];
+    else if (
+      String.fromCharCode(...buf.slice(0, 4)) === 'RIFF' &&
+      String.fromCharCode(...buf.slice(8, 12)) === 'WEBP'
+    )
+      type = ['webp', 'image/webp'];
+    if (!type) fail('Choose a PNG, JPEG, GIF or WebP image.', 415);
+    const key =
+      'community/' + encodeURIComponent(actor.id) + '/' + crypto.randomUUID().replaceAll('-', '') + '.' + type[0];
+    await env.MEDIA.put(key, buf, {
+      httpMetadata: { contentType: type[1], cacheControl: 'public, max-age=31536000, immutable' }
+    });
+    return { url: new URL(req.url).origin + '/media/' + key };
+  }
+  const body = req.method === 'DELETE' ? (await readBody(req, MAX_JSON), {}) : await readJsonObject(req, MAX_JSON);
+  const post = path.match(/^\/community\/discussions\/(\d+)$/);
+  const thread = path.match(/^\/community\/discussions\/(\d+)\/comments$/);
+  const comment = path.match(/^\/community\/comments\/([\w=-]+)$/);
+  const db = env.DB,
+    now = new Date().toISOString();
+  if (req.method === 'POST') {
+    if (path === '/community/preview') {
+      await checkRate(env, actor, 'preview');
+      return { html: renderMarkdown(bounded(body.text, 0, 60000, 'text')) };
+    }
+    if (path === '/community/discussions' || thread) {
+      const kind = thread ? 'comment' : 'post';
+      await checkRate(env, actor, kind);
+      await verifyChallenge(req, env, body.turnstile, 'community_' + kind);
+      const md = bounded(body.body, thread ? 1 : 10, 60000, 'body'),
+        html = renderMarkdown(md);
+      if (!thread) {
+        const title = bounded(body.title, 3, 200, 'title'),
+          category = bounded(body.categoryId, 1, 128, 'category');
+        const saved = await db
+          .prepare(
+            `INSERT INTO post(author,category,title,body_md,body_html,created,updated)
+          SELECT ?,slug,?,?,?,?,? FROM community_category WHERE slug=? AND hidden=0 AND (slug!='announcements' OR ?=1) RETURNING id`
+          )
+          .bind(actor.id, title, md, html, now, now, category, Number(['mod', 'admin'].includes(actor.role)))
+          .first();
+        if (!saved) fail('Category unavailable.', 400);
+        return { number: saved.id, url: '/community/' + saved.id };
+      }
+      const parent = body.replyToId ?? null,
+        id = crypto.randomUUID();
+      if (parent !== null) bounded(parent, 1, 128, 'parent comment');
+      const saved = await db
+        .prepare(
+          `INSERT INTO comment(id,post,parent,author,body_md,body_html,created,updated)
+        SELECT ?,id,?,?,?,?,?,? FROM post WHERE id=? AND (? IS NULL OR EXISTS(SELECT 1 FROM comment WHERE post=? AND id=? AND parent IS NULL))
+        RETURNING id`
+        )
+        .bind(id, parent, actor.id, md, html, now, now, thread[1], parent, thread[1], parent)
+        .first();
+      if (!saved) fail('Post or parent comment not found.', 404);
+      return { id, url: '/community/' + thread[1] + '?comment=' + id + '#comment-' + id };
+    }
+    if (path === '/community/reactions') {
+      await checkRate(env, actor, 'reaction');
+      if (!REACTIONS.has(body.content)) fail('Invalid reaction.', 400);
+      const subject = bounded(body.subjectId, 1, 128, 'subject'),
+        target = subject.match(/^post-(\d+)$/);
+      const row = target
+        ? await db.prepare('SELECT id AS post,NULL AS comment FROM post WHERE id=?').bind(target[1]).first()
+        : await db.prepare('SELECT post,id AS comment FROM comment WHERE id=?').bind(subject).first();
+      if (!row) fail('Reaction target not found.', 404);
+      await db
+        .prepare(
+          'INSERT INTO reaction(post,comment,author,content,created) VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING'
+        )
+        .bind(row.post, row.comment, actor.id, body.content, now)
+        .run();
+      return { ok: true };
+    }
+  }
+  if ((post || comment) && ['PATCH', 'DELETE'].includes(req.method)) {
+    await checkRate(env, actor, 'edit');
+    const table = post ? 'post' : 'comment',
+      id = (post || comment)[1];
+    const row = await db
+      .prepare('SELECT author FROM ' + table + ' WHERE id=?')
+      .bind(id)
+      .first();
+    mayEdit(actor, row);
+    if (req.method === 'DELETE') {
+      if (comment) {
+        // Keep other people's replies when their parent is deleted.
+        await db.batch([
+          db.prepare('UPDATE comment SET parent=NULL WHERE parent=?').bind(id),
+          db.prepare('DELETE FROM comment WHERE id=?').bind(id)
+        ]);
+      } else await db.prepare('DELETE FROM post WHERE id=?').bind(id).run();
+    } else {
+      const md = bounded(body.body, post ? 10 : 1, 60000, 'body'),
+        html = renderMarkdown(md);
+      if (post) {
+        const title = bounded(body.title, 3, 200, 'title'),
+          category = body.categoryId ?? null;
+        if (category !== null) {
+          bounded(category, 1, 128, 'category');
+          if (
+            !(await db
+              .prepare(
+                "SELECT 1 FROM community_category WHERE slug=? AND hidden=0 AND (slug!='announcements' OR ?=1)"
+              )
+              .bind(category, Number(['mod', 'admin'].includes(actor.role)))
+              .first())
+          )
+            fail('Category unavailable.', 400);
+        }
+        await db
+          .prepare(
+            'UPDATE post SET legacy_revision=NULL,title=?,body_md=?,body_html=?,category=coalesce(?,category),updated=? WHERE id=?'
+          )
+          .bind(title, md, html, category, now, id)
+          .run();
+      } else
+        await db
+          .prepare('UPDATE comment SET legacy_revision=NULL,body_md=?,body_html=?,updated=? WHERE id=?')
+          .bind(md, html, now, id)
+          .run();
+    }
+    return { ok: true, number: post ? Number(id) : undefined };
+  }
+  fail('Route not found.', 404);
+}
+
+export async function handleCommunity(req, env) {
+  const url = new URL(req.url),
+    path = url.pathname.replace(/\/+$/, '');
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    if (path.startsWith('/media/')) {
+      const key = url.pathname.slice(7);
+      if (!key) fail('Image not found.', 404);
+      const obj = await (req.method === 'HEAD' ? env.MEDIA.head(key) : env.MEDIA.get(key));
+      if (!obj) fail('Image not found.', 404);
+      return new Response(req.method === 'HEAD' ? null : obj.body, {
+        headers: {
+          'Content-Type': obj.httpMetadata?.contentType || 'application/octet-stream',
+          'Cache-Control': 'public, max-age=31536000, immutable',
+          ETag: obj.httpEtag,
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': "default-src 'none'"
+        }
+      });
+    }
+    const oldNumber = url.searchParams.get('n') || url.searchParams.get('id');
+    if (['/community.html', '/community-post.html', '/community-compose.html'].includes(path)) {
+      const target =
+        path === '/community-compose.html'
+          ? '/community/new' + url.search
+          : path === '/community-post.html' && /^\d+$/.test(oldNumber || '')
+            ? '/community/' + oldNumber
+            : '/community' + (path === '/community.html' ? url.search : '');
+      return Response.redirect(url.origin + target, 301);
+    }
+    if (path === '/community/categories') return Response.json({ categories: await categories(env.DB) });
+    if (path === '/community/discussions' || path === '/community/search')
+      return Response.json(await browse(env.DB, url.searchParams));
+    const detail = path.match(/^\/community\/discussions\/(\d+)$/);
+    if (detail) return Response.json(await discussion(env.DB, detail[1], url.searchParams.get('after')));
+    const article = path.match(/^\/community\/(\d+)$/);
+    if (path === '/community' || path === '/community/new' || article) {
+      const actor = await optionalSession(req, env);
+      if (article) {
+        const edit = url.searchParams.get('editComment');
+        const post = await discussion(
+          env.DB,
+          article[1],
+          url.searchParams.get('after'),
+          edit || url.searchParams.get('reply') || url.searchParams.get('comment')
+        );
+        if (edit && actor) mayEdit(actor, { author: post.thread.find((c) => c.id === edit)?.author.id });
+        return renderCommunity({ url, env, actor, post });
+      }
+      const cats = await categories(env.DB);
+      if (path === '/community/new') {
+        let editing = null;
+        if (actor && url.searchParams.has('edit')) {
+          editing = await discussion(env.DB, url.searchParams.get('edit'));
+          mayEdit(actor, { author: editing.author.id });
+        }
+        return renderCommunity({ url, env, actor, cats, compose: true, editing });
+      }
+      return renderCommunity({ url, env, actor, cats, list: await browse(env.DB, url.searchParams) });
+    }
+    fail('Route not found.', 404);
+  }
+  const actor = await principal(req, env, { sessionOnly: true });
+  return Response.json(await mutate(req, env, path, actor));
+}

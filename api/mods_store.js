@@ -31,7 +31,7 @@ export const ONE_REQUEST_MAX = 95 * 1024 * 1024;
 export const PART_SIZE = 16 * 1024 * 1024;
 export const UNITS_MAX = 4096;                 // units one status request names (SPEC 10.2)
 export const MANIFEST_INLINE = 1024 * 1024;    // a manifest larger than this is an R2 object of its own
-const IMMUTABLE = 'public, max-age=31536000, immutable';
+const CLIENT_REVALIDATE = 'private, max-age=0, must-revalidate';
 const PURGE_BATCH = 500;
 const PURGE_ROUNDS = 20;
 const SWEEP_PAGES = 200;                  // 200,000 objects listed per daily run
@@ -51,8 +51,8 @@ const UNIT_JSON = 'unit.json';
 const UNIT_FORMATS = new Set([2]);
 /* The folders of a mod's own files (R-NM1's layout, SPEC 3.10) and native/ for DOOM files it changes. */
 const KIND_FOLDERS = new Set(['entities', 'materials', 'images', 'meshes', 'animations', 'effects', 'particles', 'sounds',
-  'audio', 'scripts', 'movies', 'programs', 'map-modules', 'virtual-textures', 'atlases', 'decls', 'environments', 'native']);
-const ROOT_KINDS = new Set(['entity', 'toybox', 'module', 'asset', 'map']);
+  'audio', 'scripts', 'movies', 'programs', 'map-modules', 'virtual-textures', 'atlases', 'decls', 'environments', 'native', 'rules']);
+const ROOT_KINDS = new Set(['entity', 'toybox', 'module', 'asset', 'map', 'support', 'rule', 'stock', 'release']);
 const SOURCE_RE = /^[a-z0-9_.-]{1,64}$/;
 
 /* ---------------- responses ---------------- */
@@ -186,14 +186,14 @@ async function admit(req, env, entries, failOpen, publisher = null, addressOnlyE
       const stub = env.WRITE_QUOTAS.get(env.WRITE_QUOTAS.idFromName('mods-key:' + await sha256Hex(publisher)));
       const result = await stub.consumeMods(entries);
       if (typeof result?.allowed !== 'boolean') throw new Error('invalid quota result');
-      if (!result.allowed) return { allowed: false, kind: result.kind || null };
+      if (!result.allowed) return result;
     }
     const key = await addressKey(req, env);
     const stub = env.WRITE_QUOTAS.get(env.WRITE_QUOTAS.idFromName('mods-address:' + key));
     const addressEntries = addressOnlyEntries.length ? [...entries, ...addressOnlyEntries] : entries;
     const result = await stub.consumeMods(addressEntries);
     if (typeof result?.allowed !== 'boolean') throw new Error('invalid quota result');
-    return result.allowed ? { allowed: true } : { allowed: false, kind: result.kind || null };
+    return result.allowed ? { allowed: true } : result;
   } catch {
     if (failOpen) { console.log('mods: read quota unavailable; admitting'); return { allowed: true }; }
     throw new RequestError(UNAVAILABLE, 503);
@@ -204,13 +204,9 @@ function retryAfterHour() {
   return String(Math.max(1, Math.ceil((3600000 - (Date.now() % 3600000)) / 1000)));
 }
 
-function retryAfterDay() {
-  return String(Math.max(1, Math.ceil((86400000 - (Date.now() % 86400000)) / 1000)));
-}
-
-function rateLimited(kind = null) {
-  if (kind === 'mod_daily_bytes') {
-    return refuse('This computer has reached its daily upload byte limit on the mod store; try again tomorrow.', 429, {}, { 'Retry-After': retryAfterDay() });
+function rateLimited(limit) {
+  if (limit.kind === 'mod_daily_bytes') {
+    return refuse('quota', 403, { claimedBytes: limit.used, projectedBytes: limit.used + limit.amount, limitBytes: limit.limit });
   }
   return refuse('Too many mod store requests came from this computer or publishing key this hour; try again later.', 429, {}, { 'Retry-After': retryAfterHour() });
 }
@@ -739,6 +735,7 @@ export function unitVerdict(bytes) {
     if (sizes.has(f.sha256) && sizes.get(f.sha256) !== f.size) return bad('names one SHA-256 at two sizes.');
     sizes.set(f.sha256, f.size);
     size += f.size;
+    if (!Number.isSafeInteger(size)) return bad('lists a total size beyond the supported integer range.');
   }
   last = null;
   for (const g of doc.game) {
@@ -785,14 +782,16 @@ export async function beginIn(env, hash, bytes, auth) {
   if (signed.refusal) return { status: 403, body: { error: signed.refusal } };
   const verdict = unitVerdict(bytes);
   if (verdict.error) return { status: verdict.status || 422, body: { error: verdict.error } };
-  let manifest = null, manifestObject = null;
+  let manifest = null, manifestObject = null, repairObject = null;
   if (bytes.byteLength <= MANIFEST_INLINE) manifest = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
   else {
+    const prior = await registry(env, 'unitRow', hash);
+    if (prior?.manifest_object && !(await env.MODS.head(prior.manifest_object))) repairObject = prior.manifest_object;
     manifestObject = newObjectKey('manifest', hash);
     await env.MODS.put(manifestObject, bytes, { httpMetadata: { contentType: 'application/json' } });
   }
   const result = await registry(env, 'beginUnit', {
-    hash, manifest, manifestObject, mlen: bytes.byteLength, size: verdict.size, files: verdict.distinct,
+    hash, manifest, manifestObject, repairObject, mlen: bytes.byteLength, size: verdict.size, files: verdict.distinct,
     spelled: verdict.spelled, rootKind: verdict.root.kind, rootName: verdict.root.name, key: signed.key,
   });
   await deleteQueued(env, result.discard);
@@ -880,6 +879,7 @@ export async function checkUnitArchiveIn(env, hash, object, size, auth) {
   const result = await registry(env, 'commitUnitArchive', hash, object, size, blobs);
   await deleteQueued(env, result.discard);
   await seen(env, signed);
+  if (result.blocked) return { status: 451, body: { error: REMOVED, removed: [hash] } };
   if (result.gone) return { status: 409, body: { error: 'The mod store has no upload of this unit begun; begin it again.' } };
   if (result.held) return { status: 201, body: { held: true } };
   return { status: 200, body: { held: false, missing: result.missing } };
@@ -888,7 +888,7 @@ export async function checkUnitArchiveIn(env, hash, object, size, auth) {
 /* The check of one blob uploaded in parts, stored as `object`: its SHA-256, size and CRC-32. */
 export async function checkBlobIn(env, sha, object, size) {
   const obj = await env.MODS.get(object);
-  if (!obj || obj.size !== size) { await deleteObjects(env, [object]); return { status: 400, body: { error: 'The parts of this file did not arrive whole; upload it again.' } }; }
+  if (!obj || obj.size !== size) return { status: 409, body: { error: 'The parts of this file did not arrive whole; retry completion.' } };
   const h = new StreamHash();
   let crc = 0;
   const reader = obj.body.getReader();
@@ -899,10 +899,12 @@ export async function checkBlobIn(env, sha, object, size) {
       crc = crc32(value, crc);
       await h.write(value);
     }
-  } catch { await deleteObjects(env, [object]); return { status: 503, body: { error: UNAVAILABLE } }; }
-  if ((await h.end()) !== sha) { await deleteObjects(env, [object]); return { status: 422, body: { error: 'The file\'s bytes do not have the SHA-256 its address names.' } }; }
+  } catch { return { status: 503, body: { error: UNAVAILABLE } }; }
+  if ((await h.end()) !== sha) { await deleteQueued(env, await registry(env, 'failUpload', sha, size, object)); return { status: 422, body: { error: 'The file\'s bytes do not have the SHA-256 its address names.' } }; }
   const result = await registry(env, 'commitBlob', sha, size, crc, object);
   await deleteQueued(env, result.discard);
+  if (result.blocked) return { status: 451, body: { error: REMOVED, removed: [sha] } };
+  if (result.gone) return { status: 409, body: { error: 'The upload expired; begin it again.' } };
   return { status: 201, body: { held: true } };
 }
 
@@ -922,7 +924,7 @@ export function wantedFiles(files, want) {
 
 /* The serving plan of a unit's archive: unit.json and every file, or (`want`) the files a mask names, so a player who
  * holds most of a unit's files already still gets the rest in one request. */
-export async function archivePlanIn(env, hash, want = null) {
+export async function archivePlanIn(env, hash, want = null, release = null) {
   const served = await registry(env, 'unitServed', hash, true);
   if (!served) return null;
   const mbytes = await manifestBytes(env, served);
@@ -930,7 +932,32 @@ export async function archivePlanIn(env, hash, want = null) {
   if (!verdict || verdict.error) return null;
   const files = wantedFiles(verdict.files, want);
   if (files === 'bad') return { bad: true };
+  if (release !== null) {
+    if (want !== null || verdict.root.kind !== 'release' || verdict.root.name !== release || !SALT_RE.test(release)) return null;
+    const mod = { ...JSON.parse(new TextDecoder().decode(mbytes)).mod, format: 2, salt: release };
+    return unitArchive(new TextEncoder().encode(JSON.stringify(mod)), files, served.blobs, 'mod.json');
+  }
   return unitArchive(mbytes, files, served.blobs);
+}
+
+// Workshop accesses storage only through these operations. Manifest reads require a held unit.
+export async function readWorkshopManifest(env, hash) {
+  const row = await registry(env, 'unitServed', hash, false);
+  if (!row) {
+    const state = await registry(env, 'unitStatus', [hash]);
+    if (state[hash] === 'removed') throw refuse(REMOVED, 451, { removed: [hash] });
+    return null;
+  }
+  const bytes = await manifestBytes(env, row);
+  return bytes ? JSON.parse(new TextDecoder().decode(bytes)) : null;
+}
+
+export function replaceWorkshopClaim(env, id, units, fence) {
+  return registry(env, 'workshopClaim', id, units, fence);
+}
+
+export function setWorkshopBlockedBlobs(env, id, hashes, reason, blocked, fence) {
+  return registry(env, 'workshopBlocks', id, hashes, reason || '', blocked, fence);
 }
 
 /* A checker's method: in the unit's MOD_CHECKER Durable Object when the binding is there (deployed),
@@ -978,7 +1005,7 @@ function objectHeaders(type, length, tag) {
   const h = new Headers();
   h.set('Content-Type', type);
   h.set('Content-Length', String(length));
-  h.set('Cache-Control', IMMUTABLE);
+  h.set('Cache-Control', CLIENT_REVALIDATE);
   h.set('ETag', '"' + tag + '"');
   h.set('Accept-Ranges', 'bytes');
   h.set('X-Content-Type-Options', 'nosniff');
@@ -1019,27 +1046,60 @@ function unsatisfiable(size) {
 /* POST /mods/units {"units": [hash...]}: held, missing or removed for each (at most UNITS_MAX). */
 async function postUnits(req, env) {
   const limit = await admit(req, env, [['mod_get', 1]], true);
-  if (!limit.allowed) { await discard(req); return rateLimited(limit.kind); }
+  if (!limit.allowed) { await discard(req); return rateLimited(limit); }
   const body = await readRequestJson(req);
   if (!Array.isArray(body.units) || !body.units.every(h => typeof h === 'string' && HEX64.test(h))) return refuse('The request does not list units by hash.', 400);
   if (body.units.length > UNITS_MAX) return refuse('The request names more than ' + UNITS_MAX + ' units; ask in several requests.', 400);
   return reply(await registry(env, 'unitStatus', body.units));
 }
 
+// Consult the registry before every cache lookup. Clients revalidate so takedowns apply immediately.
+function edgeKey(req, release, ctx) {
+  if (!ctx?.waitUntil || !globalThis.caches?.default || req.method !== 'GET' || req.headers.has('Range')) return null;
+  const url = new URL(req.url);
+  url.search = '';
+  if (release !== null) url.searchParams.set('release', release);
+  return url.href;
+}
+
+async function edgeHit(key) {
+  if (!key) return null;
+  const cached = await caches.default.match(key);
+  if (!cached) return null;
+  const response = new Response(cached.body, cached);
+  response.headers.set('Cache-Control', CLIENT_REVALIDATE);
+  return response;
+}
+
+function fillEdge(key, response, ctx) {
+  // The standard Cloudflare cache object limit is 512 MiB. Larger releases still stream.
+  if (key && response.status === 200 && Number(response.headers.get('Content-Length')) <= 512 * 1024 * 1024) {
+    const copy = response.clone();
+    copy.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+    ctx.waitUntil(caches.default.put(key, copy).catch(error => console.log('mods: cache fill failed', error.message)));
+  }
+  return response;
+}
+
 /* GET /mods/unit/<hash>/archive[?want=<mask>]: a ZIP of unit.json and every file at its path (or the files the mask
  * names, wantedFiles), written from the manifest and streamed from packs; one byte range resumes a broken-off
  * download. A player gets a unit in this one request (R-DS6: a file-by-file download passed every file through the
  * quota and the registry, and the account's daily rows written ran out). */
-async function getUnitArchive(req, env, hash) {
+async function getUnitArchive(req, env, hash, ctx) {
   const limit = await admit(req, env, [['mod_get', 1]], true);
-  if (!limit.allowed) return rateLimited(limit.kind);
-  const want = new URL(req.url).searchParams.get('want');
+  if (!limit.allowed) return rateLimited(limit);
+  const params = new URL(req.url).searchParams;
+  const want = params.get('want'), release = params.get('release');
   const status = await registry(env, 'unitStatus', [hash]);
   if (status[hash] === 'removed') return refuse(REMOVED, 451, { removed: [hash] });
-  const made = await checker(env, 'unit:' + hash, 'plan', hash, want);
+  if (status[hash] !== 'held') return refuse(NO_UNIT, 404);
+  const key = want === null ? edgeKey(req, release, ctx) : null;
+  const cached = await edgeHit(key);
+  if (cached) return cached;
+  const made = await checker(env, 'unit:' + hash, 'plan', hash, want, release);
   if (!made) return refuse(NO_UNIT, 404);
   if (made.bad) return refuse('The request names the unit\'s files with a mask that does not fit it.', 400);
-  const tag = hash + (want === null ? '' : '.' + want) + '.zip';
+  const tag = hash + (release === null ? '' : '.' + release) + (want === null ? '' : '.' + want) + '.zip';
   const range = req.method === 'GET' ? wantedRange(req, made.size, tag) : null;
   if (range === 'unsatisfiable') return unsatisfiable(made.size);
   const start = range ? range.start : 0, end = range ? range.end : made.size;
@@ -1048,15 +1108,19 @@ async function getUnitArchive(req, env, hash) {
   if (req.method === 'HEAD') return new Response(null, { status: range ? 206 : 200, headers });
   const raw = made.raw instanceof Uint8Array ? made.raw : new Uint8Array(made.raw);
   const body = planStream(env, made.plan, raw, start, end, object => registry(env, 'markBroken', object));
-  return new Response(body, { status: range ? 206 : 200, headers });
+  return fillEdge(key, new Response(body, { status: range ? 206 : 200, headers }), ctx);
 }
 
 /* GET /mods/blob/<sha>: one file's bytes, while a held unit names it; one byte range resumes. */
-async function getBlob(req, env, sha) {
+async function getBlob(req, env, sha, ctx) {
   const limit = await admit(req, env, [['mod_get', 1]], true);
-  if (!limit.allowed) return rateLimited(limit.kind);
+  if (!limit.allowed) return rateLimited(limit);
   const loc = await registry(env, 'blobLocation', sha);
+  if (loc?.blocked) return refuse(REMOVED, 451, { removed: [sha] });
   if (!loc) return refuse(NO_BLOB, 404);
+  const key = edgeKey(req, null, ctx);
+  const cached = await edgeHit(key);
+  if (cached) return cached;
   const range = req.method === 'GET' ? wantedRange(req, loc.size, sha) : null;
   if (range === 'unsatisfiable') return unsatisfiable(loc.size);
   const start = range ? range.start : 0, end = range ? range.end : loc.size;
@@ -1066,7 +1130,7 @@ async function getBlob(req, env, sha) {
   if (end === start) return new Response(new Uint8Array(0), { status: range ? 206 : 200, headers });
   const obj = await env.MODS.get(loc.object, { range: { offset: loc.at + start, length: end - start } });
   if (!obj) { await registry(env, 'markBroken', loc.object); return refuse(NO_BLOB, 404); }
-  return new Response(obj.body, { status: range ? 206 : 200, headers });
+  return fillEdge(key, new Response(obj.body, { status: range ? 206 : 200, headers }), ctx);
 }
 
 /* ---------------- uploads ---------------- */
@@ -1095,7 +1159,7 @@ async function postBegin(req, env, hash, path) {
   const signed = await verifyBody(auth, bytes);
   if (signed.refusal) return refuse(signed.refusal, 403);
   const limit = await admit(req, env, [['mod_build_put', 1]], false, signed.key);
-  if (!limit.allowed) return rateLimited(limit.kind);
+  if (!limit.allowed) return rateLimited(limit);
   return answer(await checker(env, 'unit:' + hash, 'begin', hash, bytes, auth));
 }
 
@@ -1113,7 +1177,7 @@ async function putUnitArchive(req, env, hash, path) {
   if (length > ONE_REQUEST_MAX) { await discard(req); return refuse('An archive over 95 MiB goes to the mod store as several archives, or a large file in parts.', 413); }
   if (length < 22) { await discard(req); return refuse(NOT_ZIP, 422); }
   const limit = await admit(req, env, [['mod_bytes', length]], false, key, [['mod_daily_bytes', length]]);
-  if (!limit.allowed) { await discard(req); return rateLimited(limit.kind); }
+  if (!limit.allowed) { await discard(req); return rateLimited(limit); }
   if (!req.body) return refuse('The upload ended before the whole archive arrived; try again.', 400);
   const object = newObjectKey('pack', hash);
   try {
@@ -1132,6 +1196,7 @@ async function postComplete(req, env, hash, path) {
   const signed = await verifyBody(auth, bytes);
   if (signed.refusal) return refuse(signed.refusal, 403);
   const result = await registry(env, 'completeUnit', hash);
+  if (result.blocked) return refuse(REMOVED, 451, { removed: [hash] });
   if (result.notFound) return refuse('The mod store has no upload of this unit begun; begin it again.', 404);
   if (result.missing) return refuse('The mod store does not hold every file of this unit yet; upload the rest.', 409, { missing: result.missing });
   return reply({ held: true }, 201);
@@ -1158,16 +1223,16 @@ async function signedSize(req, path) {
 }
 
 /* POST /mods/blob/<sha>/parts {"size"}: starts an upload in parts of one blob a begun unit names, or
- * resumes the one at this size, answering which parts the store holds. Only a new upload counts
- * against the limits, as its whole size; its parts and its completion count nothing. */
+ * resumes the one at this size, answering which parts the store holds. Each signed part spends its actual byte length. */
 async function startParts(req, env, sha, path) {
   const { size, signed, refusal } = await signedSize(req, path);
   if (refusal) return refusal;
   const session = await registry(env, 'uploadSession', sha, size);
   if (session) return sessionReply(sha, size, session, 200);
   if (!(await registry(env, 'blobWanted', sha, size))) return refuse('No unit the mod store is receiving needs this file at this size.', 409);
-  const limit = await admit(req, env, [['mod_bytes', size]], false, signed.key, [['mod_daily_bytes', size]]);
-  if (!limit.allowed) return rateLimited(limit.kind);
+  if (partsOf(size) > 10000) return refuse('The file exceeds the multipart size limit.', 413);
+  const limit = await admit(req, env, [['mod_build_put', 1]], false, signed.key);
+  if (!limit.allowed) return rateLimited(limit);
   const object = newObjectKey('blob', sha);
   const upload = await env.MODS.createMultipartUpload(object, { httpMetadata: { contentType: 'application/octet-stream' } });
   const opened = await registry(env, 'openUpload', { sha, size, object, upload: upload.uploadId, partSize: PART_SIZE, parts: partsOf(size) });
@@ -1178,10 +1243,8 @@ async function startParts(req, env, sha, path) {
   return sessionReply(sha, size, opened, 201);
 }
 
-/* PUT /mods/blob/<sha>/parts/<n> with X-Blob-Size: stores one part. A part is bound to its session;
- * whoever sends it, the blob's SHA-256 is checked whole at the completion, so a wrong part costs only
- * a retry. A part sent again replaces the earlier copy. */
-async function putPart(req, env, sha, part) {
+/* PUT /mods/blob/<sha>/parts/<n>: verify the bounded part body, charge the signing key and address, then write to R2. */
+async function putPart(req, env, sha, part, path) {
   const type = (req.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
   if (type !== 'application/octet-stream') { await discard(req); return refuse('A part must be sent as application/octet-stream.', 415); }
   const sizeText = req.headers.get('X-Blob-Size') || '';
@@ -1189,14 +1252,28 @@ async function putPart(req, env, sha, part) {
   const size = Number(sizeText);
   const { length, refusal } = declaredLength(req);
   if (refusal) { await discard(req); return refusal; }
-  const session = Number.isSafeInteger(size) ? await registry(env, 'uploadSession', sha, size) : null;
+  if (!Number.isSafeInteger(size) || size < 1 || !Number.isSafeInteger(part) || part < 1 || part > partsOf(size)) {
+    await discard(req);
+    return refuse('The upload has no part with that number.', 400);
+  }
+  if (!Number.isSafeInteger(length) || length < 1 || length > PART_SIZE || length !== partLength(size, part)) {
+    await discard(req);
+    return refuse('The part is not the length its place in the file needs.', 400);
+  }
+  const auth = authOf(req, path);
+  if (!claimedKey(auth) || !auth.signature) { await discard(req); return refuse('This request must be signed with a publishing key.', 403); }
+  const bytes = await modsBody(req, length);
+  if (bytes.byteLength !== length) return refuse('The part ended before all of it arrived; send it again.', 400);
+  const signed = await verifyBody(auth, bytes);
+  if (signed.refusal) return refuse(signed.refusal, 403);
+  const limit = await admit(req, env, [['mod_bytes', length]], false, signed.key, [['mod_daily_bytes', length]]);
+  if (!limit.allowed) return rateLimited(limit);
+  const session = await registry(env, 'touchUpload', sha, size);
   if (!session) { await discard(req); return refuse('The mod store has no upload of this file in progress; start it again.', 404); }
   if (part < 1 || part > session.parts) { await discard(req); return refuse('The upload has no part with that number.', 400); }
-  if (length !== partLength(size, part)) { await discard(req); return refuse('The part is not the length its place in the file needs.', 400); }
-  if (!req.body) return refuse('The part ended before all of it arrived; send it again.', 400);
   const upload = env.MODS.resumeMultipartUpload(session.object, session.upload);
   let stored;
-  try { stored = await upload.uploadPart(part, req.body.pipeThrough(new FixedLengthStream(length))); }
+  try { stored = await upload.uploadPart(part, bytes); }
   catch { return refuse('The part ended before all of it arrived; send it again.', 400); }
   const after = await registry(env, 'recordPart', sha, size, session.upload, part, stored.etag);
   if (!after) return refuse('The mod store has no upload of this file in progress; start it again.', 404);
@@ -1207,21 +1284,23 @@ async function putPart(req, env, sha, part) {
 async function completeParts(req, env, sha, path) {
   const { size, refusal } = await signedSize(req, path);
   if (refusal) return refusal;
-  const session = await registry(env, 'uploadSession', sha, size);
-  if (!session) return refuse('The mod store has no upload of this file in progress; start it again.', 404);
-  if (session.etags.filter(Boolean).length !== session.parts) return sessionReply(sha, size, session, 409);
-  const upload = env.MODS.resumeMultipartUpload(session.object, session.upload);
-  try {
-    await upload.complete(session.etags.map((etag, i) => ({ partNumber: i + 1, etag })));
-  } catch {
-    try { await upload.abort(); } catch { /* Already completed or aborted. */ }
-    await registry(env, 'closeUpload', sha, size, session.upload);
-    await deleteObjects(env, [session.object]);
-    return refuse('The parts of this upload did not join into one file; upload it again.', 409);
+  const session = await registry(env, 'touchUpload', sha, size);
+  if (!session) {
+    const loc = await registry(env, 'blobLocation', sha);
+    if (loc?.blocked) return refuse(REMOVED, 451, { removed: [sha] });
+    if (loc?.size === size) return reply({ held: true }, 200);
+    return refuse('The mod store has no upload of this file in progress; start it again.', 404);
   }
-  let result;
-  try { result = await checker(env, 'blob:' + sha, 'blob', sha, session.object, size); }
-  finally { await registry(env, 'closeUpload', sha, size, session.upload); }
+  if (session.etags.filter(Boolean).length !== session.parts) return sessionReply(sha, size, session, 409);
+  // A retry may arrive after R2 sealed the parts and before the registry committed the blob.
+  if (!(await env.MODS.head(session.object))) {
+    const upload = env.MODS.resumeMultipartUpload(session.object, session.upload);
+    try { await upload.complete(session.etags.map((etag, i) => ({ partNumber: i + 1, etag }))); }
+    catch {
+      if (!(await env.MODS.head(session.object))) return refuse('The parts of this upload did not join into one file; retry completion.', 409);
+    }
+  }
+  const result = await checker(env, 'blob:' + sha, 'blob', sha, session.object, size);
   return answer(result);
 }
 
@@ -1248,7 +1327,7 @@ async function signedJson(req, path) {
 }
 
 function validRef(ref) {
-  return typeof ref === 'string' && ref.length > 0 && ref.length <= REF_MAX && displayText(ref);
+  return typeof ref === 'string' && !ref.startsWith('ws:') && ref.length > 0 && ref.length <= REF_MAX && displayText(ref);
 }
 
 /* POST /mods/map/claim {ref, units, secret, rev}, signed (SPEC 10.2, D33). */
@@ -1259,7 +1338,7 @@ async function postClaim(req, env, path) {
   const { body, signed, refusal } = await signedJson(req, path);
   if (refusal) return refusal;
   const limit = await admit(req, env, [['mod_claim', 1]], false, signed.key);
-  if (!limit.allowed) return rateLimited(limit.kind);
+  if (!limit.allowed) return rateLimited(limit);
   if (!validRef(body.ref)) return refuse('The claim names no published item.', 400);
   if (!Array.isArray(body.units) || !body.units.every(h => typeof h === 'string' && HEX64.test(h))) return refuse('The claim does not list its units by hash.', 400);
   if (typeof body.secret !== 'string' || !HEX64.test(body.secret)) return refuse(BAD_SECRET, 400);
@@ -1270,12 +1349,24 @@ async function postClaim(req, env, path) {
   if (result.stale !== undefined) return refuse('This map\'s claim changed since this computer last saw it.', 409, { rev: result.stale });
   if (result.missing) return refuse('The mod store does not hold every unit the claim names; upload them first.', 409, { missing: result.missing });
   if (result.keyCapExceeded) {
-    return refuse('This publishing key has reached its claimed byte limit on the mod store; release unused maps first.', 429,
-      { claimedBytes: result.claimedBytes, limitBytes: result.limitBytes }, { 'Retry-After': retryAfterDay() });
+    return refuse('quota', 403, { claimedBytes: result.claimedBytes, projectedBytes: result.projectedBytes, limitBytes: result.limitBytes });
   }
   if (result.removed.length) return refuse(result.removed.length === 1 ? REMOVED : 'Some of these units were removed from the mod store.', 451,
     { removed: result.removed, claim: result.claim, rev: result.rev });
   return reply({ claim: result.claim, rev: result.rev }, result.created ? 201 : 200);
+}
+
+async function getClaim(req, env, path) {
+  const url = new URL(req.url);
+  const ref = url.searchParams.get('ref'), secret = req.headers.get('X-Claim-Secret');
+  if (!validRef(ref) || !secret || !HEX64.test(secret)) return refuse('The lookup needs an item reference and its claim secret.', 400);
+  const signed = await verifyBody(authOf(req, path + url.search), new Uint8Array());
+  if (signed.refusal) return refuse(signed.refusal, 403);
+  const limit = await admit(req, env, [['mod_get', 1]], false, signed.key);
+  if (!limit.allowed) return rateLimited(limit);
+  const claim = await registry(env, 'inspectClaim', ref, await sha256Hex(secret));
+  if (!claim) return refuse('The mod store has no claim of this item with this secret.', 404);
+  return reply({ state: claim.state, rev: claim.rev, digest: await sha256Hex(claim.units.join('\n')) }, 200, { 'Cache-Control': 'no-store' });
 }
 
 /* POST /mods/map/release {ref, secret, rev}, signed. */
@@ -1286,7 +1377,7 @@ async function postRelease(req, env, path) {
   const { body, signed, refusal } = await signedJson(req, path);
   if (refusal) return refusal;
   const limit = await admit(req, env, [['mod_claim', 1]], false, signed.key);
-  if (!limit.allowed) return rateLimited(limit.kind);
+  if (!limit.allowed) return rateLimited(limit);
   if (!validRef(body.ref)) return refuse('The release names no published item.', 400);
   if (typeof body.secret !== 'string' || !HEX64.test(body.secret)) return refuse(BAD_SECRET, 400);
   if (!Number.isSafeInteger(body.rev) || body.rev < 1) return refuse('The release names no revision.', 400);
@@ -1363,12 +1454,12 @@ function notAllowed(req, allow) {
 
 /* Handles every path under /mods; no session, no Turnstile. Every answer that is not a success
  * carries one plain sentence in "error". */
-export async function handleMods(req, env, path) {
-  return withMinimum(await routeModsSafely(req, env, path), env);
+export async function handleMods(req, env, path, ctx) {
+  return withMinimum(await routeModsSafely(req, env, path, ctx), env);
 }
 
-async function routeModsSafely(req, env, path) {
-  try { return await routeMods(req, env, path); }
+async function routeModsSafely(req, env, path, ctx) {
+  try { return await routeMods(req, env, path, ctx); }
   catch (error) {
     if (error instanceof RequestError) {
       return refuse(error.message, error.status, {}, error.status === 503 ? { 'Retry-After': String(error.retryAfter || RETRY_SOON) } : undefined);
@@ -1398,7 +1489,7 @@ function retired(req, path) {
   return req.method === 'PUT' && /^\/mods\/blob\/[^/]+$/.test(path);
 }
 
-async function routeMods(req, env, path) {
+async function routeMods(req, env, path, ctx) {
   if (!env.MODS || !env.UNIT_REGISTRY || !env.WRITE_QUOTAS) { await discard(req); return refuse(UNAVAILABLE, 503); }
   if (retired(req, path)) { await discard(req); return refuse(RETIRED, 410); }
   const unit = path.match(/^\/mods\/unit\/([0-9a-fA-F]{64})\/(archive|begin|complete)$/);
@@ -1406,7 +1497,7 @@ async function routeMods(req, env, path) {
     const [, raw, kind] = unit;
     if (raw !== raw.toLowerCase()) { await discard(req); return refuse('A unit hash must be written in lowercase hex.', 400); }
     if (kind === 'archive') {
-      if (req.method === 'GET' || req.method === 'HEAD') return getUnitArchive(req, env, raw);
+      if (req.method === 'GET' || req.method === 'HEAD') return getUnitArchive(req, env, raw, ctx);
       return req.method === 'PUT' ? putUnitArchive(req, env, raw, path) : notAllowed(req, 'GET, HEAD, PUT');
     }
     if (req.method !== 'POST') return notAllowed(req, 'POST');
@@ -1417,11 +1508,12 @@ async function routeMods(req, env, path) {
   if (blob) {
     const [, raw, kind, part] = blob;
     if (raw !== raw.toLowerCase()) { await discard(req); return refuse('A file hash must be written in lowercase hex.', 400); }
-    if (!kind) return req.method === 'GET' || req.method === 'HEAD' ? getBlob(req, env, raw) : notAllowed(req, 'GET, HEAD');
+    if (!kind) return req.method === 'GET' || req.method === 'HEAD' ? getBlob(req, env, raw, ctx) : notAllowed(req, 'GET, HEAD');
     if (kind === 'parts' && part === undefined) return req.method === 'POST' ? startParts(req, env, raw, path) : notAllowed(req, 'POST');
-    if (kind === 'parts') return req.method === 'PUT' ? putPart(req, env, raw, Number(part)) : notAllowed(req, 'PUT');
+    if (kind === 'parts') return req.method === 'PUT' ? putPart(req, env, raw, Number(part), path) : notAllowed(req, 'PUT');
     if (part === undefined) return req.method === 'POST' ? completeParts(req, env, raw, path) : notAllowed(req, 'POST');
   }
+  if (path === '/mods/map/claim' && req.method !== 'POST') return req.method === 'GET' ? getClaim(req, env, path) : notAllowed(req, 'GET, POST');
   const open = { '/mods/units': postUnits, '/mods/map/claim': postClaim, '/mods/map/release': postRelease }[path];
   if (open) return req.method === 'POST' ? open(req, env, path) : notAllowed(req, 'POST');
   const admin = { '/mods/admin/stats': adminStats, '/mods/admin/block': adminBlock,

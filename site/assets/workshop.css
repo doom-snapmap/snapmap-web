@@ -1,0 +1,123 @@
+.ws-main {
+  width: 100%;
+  padding-top: clamp(2rem, 6vw, 5rem);
+  padding-bottom: 5rem;
+}
+.ws-main h1 {
+  font-size: clamp(2.25rem, 6vw, 4.75rem);
+  line-height: 1.1;
+  margin: 0.3em 0;
+}
+.ws-main h2 {
+  margin: 1em 0 0.4em;
+}
+.ws-summary {
+  max-width: 52rem;
+  font-size: 1.2rem;
+}
+.ws-search,
+.ws-actions {
+  display: flex;
+  align-items: end;
+  gap: 1rem;
+  flex-wrap: wrap;
+  margin: 1.5rem 0;
+}
+.ws-search label:first-child {
+  flex: 1;
+  min-width: min(16rem, 100%);
+}
+.ws-main label {
+  display: grid;
+  gap: 0.3rem;
+}
+.ws-main input,
+.ws-main select,
+.ws-main textarea {
+  font: inherit;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0.55rem 0.8rem;
+}
+.ws-main textarea {
+  width: 100%;
+  min-height: 8rem;
+}
+.ws-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(16rem, 100%), 1fr));
+  gap: 1rem;
+}
+.ws-card,
+.ws-history li {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 1.4rem;
+  background: var(--panel);
+  overflow-wrap: anywhere;
+}
+.ws-card h2,
+.ws-history h3 {
+  margin: 0;
+}
+.ws-card small,
+.ws-history small {
+  color: var(--muted);
+}
+.ws-tag,
+.ws-breaking {
+  display: inline-block;
+  border: 1px solid var(--wire-soft);
+  border-radius: 3px;
+  padding: 0.08em 0.55em;
+  font-size: 0.85rem;
+}
+.ws-breaking {
+  color: var(--argent);
+  margin-left: 0.5rem;
+}
+.ws-history {
+  display: grid;
+  gap: 0.8rem;
+  padding: 0;
+  list-style: none;
+}
+.ws-link {
+  background: transparent;
+  color: var(--wire);
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+}
+.ws-main dialog {
+  width: min(32rem, 92vw);
+  margin: auto;
+  color: var(--ink);
+  background: var(--deck);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2rem;
+}
+.ws-main dialog::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+}
+.device-link {
+  max-width: 54rem;
+}
+.device-link code {
+  overflow-wrap: anywhere;
+}
+.device-link p {
+  margin-block: 1rem;
+}
+@media (max-width: 620px) {
+  .site-header .wrap {
+    flex-wrap: wrap;
+    padding-block: 0.5rem;
+  }
+  .site-header nav {
+    gap: 0.8rem;
+  }
+}

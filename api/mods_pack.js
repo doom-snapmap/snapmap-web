@@ -86,7 +86,7 @@ function hexBytes(hex) {
 /* The archive of a unit: `manifest` (its exact bytes), `files` ([{ path, sha256, size }] in the
  * manifest's order) and `blobs` (sha -> { object, at, size, crc }: where each blob's bytes are).
  * Returns { size, plan, raw } or null when a blob has no location. Several files may hold one blob. */
-export function unitArchive(manifest, files, blobs) {
+export function unitArchive(manifest, files, blobs, descriptor = 'unit.json') {
   const raw = new Bytes();
   const plan = [];
   const push = (object, at, length) => {
@@ -95,7 +95,7 @@ export function unitArchive(manifest, files, blobs) {
     if (last && last[0] === object && last[1] + last[2] === at) last[2] += length;
     else plan.push([object, at, length]);
   };
-  const entries = [{ name: 'unit.json', size: manifest.byteLength, crc: crc32(manifest), inline: manifest, flags: 0 }];
+  const entries = [{ name: descriptor, size: manifest.byteLength, crc: crc32(manifest), inline: manifest, flags: 0 }];
   const placed = [];
   for (const f of files) {
     const loc = blobs[f.sha256];

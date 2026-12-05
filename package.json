@@ -1,0 +1,19 @@
+{
+  "name": "snapmap-web",
+  "private": true,
+  "scripts": {
+    "build": "node scripts/build_site.mjs",
+    "local": "node scripts/local_stack.mjs --mock-idp",
+    "test": "node scripts/test.mjs",
+    "test:live": "node tests/e2e_live_stack_test.mjs"
+  },
+  "devDependencies": {
+    "liquidjs": "10.21.1",
+    "markdown-it": "14.1.0",
+    "markdown-it-anchor": "9.2.0",
+    "miniflare": "4.20260730.0",
+    "playwright-core": "1.56.1",
+    "wrangler": "4.169.1",
+    "yaml": "2.8.2"
+  }
+}

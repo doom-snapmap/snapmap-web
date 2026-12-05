@@ -16,7 +16,12 @@
     <priority>0.6</priority>
   </url>
   <url>
-    <loc>https://www.snapmapplus.com/community.html</loc>
+    <loc>https://www.snapmapplus.com/workshop</loc>
+    <changefreq>daily</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://www.snapmapplus.com/community</loc>
     <changefreq>daily</changefreq>
     <priority>0.7</priority>
   </url>

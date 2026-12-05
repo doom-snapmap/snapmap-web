@@ -1,48 +1,17 @@
-/* Render the Community list, post and composer pages through the service API.
- * Shared helpers handle sessions, Markdown editing, icons, modals and toasts.
- * Each feature starts only when its markup is present. */
-
+/* Enhance the server-rendered Community forms and discussion actions. */
 (function () {
   "use strict";
-
-  var WORKER = "https://api.snapmapplus.com";
-  var DISCUSSIONS_URL = "https://github.com/doom-snapmap/snapmap-web/discussions";
-  var SESSION_KEY = "smp_session";
-  var DRAFT_KEY = "smp_draft2";
-
-  /* ---------- utils ---------- */
-
-  function esc(s) {
-    return String(s == null ? "" : s)
-      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+  function esc(value) {
+    return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g,"&quot;");
   }
-
-  function fmtDate(iso) {
-    var d = new Date(iso);
-    var days = (Date.now() - d.getTime()) / 86400000;
-    if (days < 1) {
-      var hours = Math.floor(days * 24);
-      return hours <= 1 ? "just now" : hours + " hours ago";
-    }
-    if (days < 30) {
-      var n = Math.floor(days);
-      return n === 1 ? "yesterday" : n + " days ago";
-    }
-    return d.toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
+  function apiError(response, fallback) { return response.data?.error || fallback; }
+  async function api(path, method, payload) {
+    const res = await fetch(path, { method, credentials:"same-origin", headers:payload?{"Content-Type":"application/json"}:{},
+      body:payload?JSON.stringify(payload):undefined });
+    const data=await res.json();
+    if (!res.ok) throw new Error(data.error || "Request failed.");
+    return data;
   }
-
-  function debounce(fn, ms) {
-    var t;
-    return function () {
-      var args = arguments, self = this;
-      clearTimeout(t);
-      t = setTimeout(function () { fn.apply(self, args); }, ms);
-    };
-  }
-
-  /* ---------- icons (inline SVG, stroke = currentColor) ---------- */
-
   var ICONS = {
     search: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>',
     up: '<path d="M12 19V5"/><path d="m5 12 7-7 7 7"/>',
@@ -71,64 +40,6 @@
   function ic(name, cls) {
     return '<svg class="ic' + (cls ? " " + cls : "") + '" viewBox="0 0 24 24" aria-hidden="true">' + ICONS[name] + "</svg>";
   }
-
-  /* ---------- session + API ---------- */
-
-  function captureSession() {
-    if (location.hash.indexOf("#session=") === 0) {
-      var sid = location.hash.slice("#session=".length);
-      if (/^[0-9a-f]{64}$/i.test(sid)) {
-        try { localStorage.setItem(SESSION_KEY, sid); } catch (e) {}
-      }
-      history.replaceState(null, "", location.pathname + location.search);
-    } else if (location.hash === "#login_error") {
-      history.replaceState(null, "", location.pathname + location.search);
-      window.__smpLoginError = true;
-    }
-  }
-
-  function sessionId() {
-    try { return localStorage.getItem(SESSION_KEY); } catch (e) { return null; }
-  }
-
-  function clearSession() {
-    try { localStorage.removeItem(SESSION_KEY); } catch (e) {}
-  }
-
-  function authHeaders() {
-    var sid = sessionId();
-    return sid ? { "Authorization": "Bearer " + sid } : {};
-  }
-
-  function api(path, opts) {
-    opts = opts || {};
-    var headers = opts.headers || {};
-    var ah = authHeaders();
-    Object.keys(ah).forEach(function (k) { headers[k] = ah[k]; });
-    if (opts.json) {
-      headers["Content-Type"] = "application/json";
-      opts.body = JSON.stringify(opts.json);
-    }
-    return fetch(WORKER + path, {
-      method: opts.method || "GET",
-      headers: headers,
-      body: opts.body || undefined,
-    }).then(function (r) {
-      if (r.status === 401 && sessionId()) clearSession();   // stale session — drop it
-      return r.json().then(function (data) { return { ok: r.ok, status: r.status, data: data }; });
-    }).catch(function () { return { ok: false, status: 0, data: null }; });
-  }
-
-  var mePromise = null;
-  function me() {
-    if (!sessionId()) return Promise.resolve(null);
-    if (!mePromise) {
-      mePromise = api("/auth/me").then(function (r) { return r.ok ? r.data : null; });
-    }
-    return mePromise;
-  }
-
-  /* ---------- modal + toast (in-site; never browser confirm/alert) ---------- */
 
   var modalEl = null;
 
@@ -198,12 +109,6 @@
     toastHost.appendChild(el);
     setTimeout(function () { el.remove(); }, 4200);
   }
-
-  function apiError(r, fallback) {
-    return (r && r.data && r.data.error) ? r.data.error : fallback;
-  }
-
-  /* ---------- HTML → markdown (the editor's output; Discussions store markdown) ---------- */
 
   function escapeMd(t) {
     return t.replace(/([\\`*_~\[\]])/g, "\\$1");
@@ -316,14 +221,14 @@
 
   function uploadImageFile(file, onDone, onNote) {
     if (!file) return;
-    onNote("Uploading " + (file.name || "image") + "…");
-    fetch(WORKER + "/media/upload", { method: "POST", headers: authHeaders(), body: file })
+    onNote("Uploading " + (file.name || "image") + "...");
+    fetch("/media/upload", { method: "POST", credentials: "same-origin", body: file })
       .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
       .then(function (r) {
         if (r.ok && r.data.url) { onNote(""); onDone(r.data.url); }
         else onNote("Upload failed: " + apiError(r, "error"));
       })
-      .catch(function () { onNote("Upload failed — check your connection."); });
+      .catch(function () { onNote("Upload failed - check your connection."); });
   }
 
   /* opts: { compact, placeholder, initialHTML } */
@@ -365,7 +270,7 @@
     var area = document.createElement("div");
     area.className = "rte-area";
     area.contentEditable = "true";
-    area.setAttribute("data-placeholder", opts.placeholder || "Write here…");
+    area.setAttribute("data-placeholder", opts.placeholder || "Write here...");
     if (opts.initialHTML) area.innerHTML = opts.initialHTML;
 
     var note = document.createElement("div");
@@ -441,7 +346,7 @@
       link: function () {
         var sel = window.getSelection();
         var saved = sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
-        promptModal({ title: "Insert link", input: { placeholder: "https://…" }, confirmLabel: "Insert" })
+        promptModal({ title: "Insert link", input: { placeholder: "https://..." }, confirmLabel: "Insert" })
           .then(function (url) {
             if (!url) return;
             if (!/^https?:\/\//i.test(url)) url = "https://" + url;
@@ -466,8 +371,8 @@
     });
     area.addEventListener("dragover", function (e) { e.preventDefault(); });
     area.addEventListener("drop", function (e) {
+      e.preventDefault();
       if (e.dataTransfer.files.length) {
-        e.preventDefault();
         uploadImageFile(e.dataTransfer.files[0], insertImage, setNote);
       }
     });
@@ -478,7 +383,7 @@
         uploadImageFile(files[0], insertImage, setNote);
         return;
       }
-      e.preventDefault();   // paste as plain text — formatting comes from the toolbar
+      e.preventDefault();   // paste as plain text - formatting comes from the toolbar
       var text = e.clipboardData.getData("text/plain");
       if (text) document.execCommand("insertText", false, text);
     });
@@ -513,8 +418,6 @@
       cancelBtn: cancelBtn,
       setNote: setNote,
       isEmpty: function () { return !area.textContent.trim() && !area.querySelector("img"); },
-      getHTML: function () { return area.innerHTML; },
-      setHTML: function (h) { area.innerHTML = h; },
       getMarkdown: function () { return htmlToMarkdown(area); },
       focus: function () { area.focus(); },
     };
@@ -550,628 +453,74 @@
     });
   }
 
-  /* ---------- shared rendering ---------- */
 
-  function avatarImg(a, px) {
-    if (!a || !a.avatarUrl) return "";
-    var sized = a.avatarUrl + (a.avatarUrl.indexOf("?") >= 0 ? "&" : "?") + "s=" + (px * 2);
-    return '<img class="avatar" src="' + esc(sized) + '" width="' + px + '" height="' + px + '" alt="" loading="lazy">';
-  }
-
-  function authorLink(a) {
-    var login = esc(a && a.login || "ghost");
-    return a && a.url ? '<a href="' + esc(a.url) + '" rel="noopener">' + login + "</a>" : login;
-  }
-
-  function tagChips(d) {
-    var html = "";
-    if (d.category) html += '<span class="tag-chip">' + esc(d.category.name) + "</span>";
-    (d.tags || []).forEach(function (t) {
-      html += '<span class="tag-chip tag-chip-label">' + esc(t.name) + "</span>";
+  function bindForm(form) {
+    const textarea=form.elements.body, status=form.querySelector("[data-status]");
+    const draftKey="community:draft:"+form.dataset.target+":"+(form.dataset.parent||"");
+    let saved=null;
+    if (form.dataset.method==="POST") {
+      try { saved=JSON.parse(localStorage.getItem(draftKey)); } catch {}
+    }
+    const editor=createEditor({compact:!form.elements.title,initialHTML:form.querySelector("template").innerHTML});
+    if (saved?.body) editor.area.textContent=saved.body;
+    if (saved?.title && form.elements.title) form.elements.title.value=saved.title;
+    let edited=Boolean(saved?.body);
+    editor.area.addEventListener("input",()=>{edited=true;});
+    textarea.hidden=true;
+    textarea.required=false;
+    editor.area.setAttribute("role","textbox");
+    editor.area.setAttribute("aria-label",form.elements.title?"Post":"Comment");
+    editor.area.setAttribute("aria-multiline","true");
+    textarea.after(editor.root,editor.note);
+    if (form.dataset.method==="POST") form.addEventListener("input",()=>{
+      try { localStorage.setItem(draftKey,JSON.stringify({title:form.elements.title?.value,body:editor.getMarkdown()})); } catch {}
     });
-    /* Q&A-format posts carry their open/resolved state (an answer accepted on GitHub) */
-    if (d.answerable) {
-      html += d.answered
-        ? '<span class="qa-chip qa-resolved">' + ic("check", "ic-sm") + "Resolved</span>"
-        : '<span class="qa-chip">Open</span>';
-    }
-    return html;
-  }
-
-  function skeletonRows(n) {
-    var html = "";
-    for (var i = 0; i < n; i++) {
-      html += '<div class="sk-row"><div class="sk-line sk-w60"></div><div class="sk-line sk-w35"></div></div>';
-    }
-    return html;
-  }
-
-  function failNote(host, what) {
-    host.innerHTML =
-      '<div class="load-note">Could not load ' + what + " right now. " +
-      'The community also lives on <a href="' + DISCUSSIONS_URL + '">GitHub Discussions</a>.</div>';
-  }
-
-  function signInButtonHtml(label) {
-    return '<a class="btn btn-ghost btn-signin" href="' + WORKER + '/auth/login" rel="nofollow">' +
-      (label || "Sign in with GitHub") + "</a>";
-  }
-
-  /* ---------- auth widget ---------- */
-
-  function initAuthWidget() {
-    var host = document.getElementById("community-auth");
-    if (!host) return;
-    if (window.__smpLoginError) {
-      host.innerHTML = '<span class="auth-error">Sign-in didn’t complete — try again.</span> ' + signInButtonHtml();
-      return;
-    }
-    me().then(function (user) {
-      if (!user) { host.innerHTML = signInButtonHtml(); return; }
-      host.innerHTML =
-        '<span class="auth-chip">' + avatarImg({ avatarUrl: user.avatar }, 26) +
-        '<span class="auth-name">' + esc(user.login) + "</span>" +
-        '<button class="auth-signout" type="button" title="Sign out">' + ic("signout", "ic-sm") + "Sign out</button></span>";
-      host.querySelector(".auth-signout").addEventListener("click", function () {
-        api("/auth/logout", { method: "POST" }).then(function () {
-          clearSession();
-          location.reload();
-        });
-      });
-    });
-  }
-
-  /* ---------- 1. index ---------- */
-
-  function initIndex() {
-    var list = document.getElementById("community-list");
-    if (!list) return;
-    var tabs = document.getElementById("community-tabs");
-    var more = document.getElementById("community-more");
-    var searchBox = document.getElementById("community-searchbox");
-    var searchInput = document.getElementById("community-search");
-    var searchClear = document.getElementById("community-search-clear");
-    var sortSel = document.getElementById("community-sort");
-    var params = new URLSearchParams(location.search);
-    var activeCat = params.get("category") || "";
-    var query = "";
-    var gen = 0;   // request generation — stale responses are dropped
-
-    api("/community/categories").then(function (r) {
-      if (!r.ok || !tabs) return;
-      var html = '<a class="' + (activeCat ? "" : "active") + '" href="community.html">All posts</a>';
-      r.data.categories.forEach(function (c) {
-        html += '<a class="' + (c.slug === activeCat ? "active" : "") +
-          '" href="community.html?category=' + esc(encodeURIComponent(c.slug)) + '">' + esc(c.name) + "</a>";
-      });
-      tabs.innerHTML = html;
-    });
-
-    function rowHtml(d, showUpdated) {
-      var when = showUpdated && d.updatedAt
-        ? "active " + fmtDate(d.updatedAt)
-        : fmtDate(d.createdAt);
-      /* The row is one link. Nested author links would produce invalid HTML;
-       * profile links belong on the post page. */
-      return (
-        '<a class="forum-row" href="community-post.html?n=' + d.number + '">' +
-          '<div class="forum-main">' +
-            '<h2 class="forum-title"><span>' + esc(d.title) + "</span>" + tagChips(d) + "</h2>" +
-            '<div class="forum-meta">' + avatarImg(d.author, 16) +
-              "<span>" + esc(d.author && d.author.login || "ghost") + "</span>" +
-              '<span class="sep">&middot;</span><time datetime="' + esc(d.createdAt) + '">' + when + "</time>" +
-            "</div>" +
-          "</div>" +
-          '<div class="forum-stats">' +
-            '<span class="stat" title="Upvotes and reactions">' + ic("up", "ic-sm") + d.reactionCount + "</span>" +
-            '<span class="stat" title="Comments">' + ic("comment", "ic-sm") + d.commentCount + "</span>" +
-          "</div>" +
-        "</a>"
-      );
-    }
-
-    function emptyHtml() {
-      if (query) {
-        return '<div class="empty-state"><h3>No matches</h3>' +
-          "<p>Nothing found for “" + esc(query) + "”. Try a different term.</p></div>";
+    form.addEventListener("submit",async event=>{
+      event.preventDefault();
+      const submit=form.querySelector('[type="submit"]');
+      if (submit.disabled) return;
+      const payload={body:edited || !textarea.value ? editor.getMarkdown() : textarea.value};
+      if (!payload.body) { status.textContent="Write something first."; editor.focus(); return; }
+      const widget=form.querySelector(".cf-turnstile");
+      if (widget) {
+        payload.turnstile=form.querySelector('[name="cf-turnstile-response"]')?.value;
+        if (!payload.turnstile) { status.textContent="Complete the verification before posting."; return; }
       }
-      return '<div class="empty-state"><h3>No posts yet</h3>' +
-        "<p>This is where the community's guides and tips will live.</p>" +
-        '<a class="btn btn-primary" href="community-compose.html">Write the first post</a></div>';
-    }
-
-    function load(after, append) {
-      var g = ++gen;
-      if (!append) {
-        list.innerHTML = skeletonRows(3);
-        if (more) more.innerHTML = "";
+      if (form.elements.title) { payload.title=form.elements.title.value; payload.categoryId=form.elements.categoryId.value; }
+      if (form.dataset.parent) payload.replyToId=form.dataset.parent;
+      submit.disabled=true;
+      status.textContent="Saving...";
+      try {
+        const data=await api(form.dataset.target,form.dataset.method,payload);
+        try { localStorage.removeItem(draftKey); } catch {}
+        location.assign(data.url || (data.number?"/community/"+data.number:location.pathname));
+      } catch (error) {
+        status.textContent=error.message;
+        submit.disabled=false;
+        if (widget && window.turnstile) window.turnstile.reset(widget);
       }
-      var path;
-      if (query) {
-        path = "/community/search?q=" + encodeURIComponent(query);
+    });
+  }
+  document.querySelector("[data-logout]")?.addEventListener("click", async function () {
+    this.disabled=true;
+    try { await api("/auth/logout","POST"); location.reload(); }
+    catch (error) { this.disabled=false; toast(error.message,true); }
+  });
+  document.querySelectorAll("[data-compose]").forEach(bindForm);
+  document.querySelectorAll(".post-body,.comment-body").forEach(enhanceVideos);
+  document.addEventListener("click",async event=>{
+    const button=event.target.closest("[data-delete],[data-react]");
+    if (!button || button.disabled) return;
+    if (button.dataset.delete && !await confirmModal({title:"Delete this entry?",message:"Anyone viewing this discussion will see the change.",confirmLabel:"Delete",danger:true})) return;
+    button.disabled=true;
+    try {
+      if (button.dataset.react) {
+        await api("/community/reactions","POST",{subjectId:button.dataset.react,content:"THUMBS_UP"});
+        location.reload();
       } else {
-        var qs = [];
-        if (activeCat) qs.push("category=" + encodeURIComponent(activeCat));
-        if (sortSel && sortSel.value !== "created") qs.push("sort=" + encodeURIComponent(sortSel.value));
-        if (after) qs.push("after=" + encodeURIComponent(after));
-        path = "/community/discussions" + (qs.length ? "?" + qs.join("&") : "");
+        await api(button.dataset.delete,"DELETE");
+        location.assign(button.dataset.delete.startsWith("/community/discussions/")?"/community":location.pathname);
       }
-      api(path).then(function (r) {
-        if (g !== gen) return;   // superseded by a newer search/sort
-        if (!r.ok) { if (!append) failNote(list, "community posts"); return; }
-        var data = r.data;
-        if (!data.discussions.length && !append) {
-          list.innerHTML = emptyHtml();
-          return;
-        }
-        var showUpdated = !query && sortSel && sortSel.value === "active";
-        var html = data.discussions.map(function (d) { return rowHtml(d, showUpdated); }).join("");
-        if (append) list.insertAdjacentHTML("beforeend", html);
-        else list.innerHTML = html;
-        if (more) {
-          if (!query && data.pageInfo && data.pageInfo.hasNextPage) {
-            more.innerHTML = '<button class="btn btn-ghost" type="button">Show more posts</button>';
-            more.querySelector("button").addEventListener("click", function () {
-              this.disabled = true;
-              load(data.pageInfo.endCursor, true);
-            });
-          } else {
-            more.innerHTML = "";
-          }
-        }
-      });
-    }
-
-    if (searchInput) {
-      var run = debounce(function () {
-        var q = searchInput.value.trim();
-        if (q === query) return;
-        query = q.length >= 2 ? q : "";
-        if (searchBox) searchBox.classList.toggle("has-query", !!searchInput.value);
-        if (sortSel) sortSel.disabled = !!query;
-        load(null, false);
-      }, 300);
-      searchInput.addEventListener("input", run);
-      if (searchClear) {
-        searchClear.addEventListener("click", function () {
-          searchInput.value = "";
-          run();
-          searchInput.focus();
-        });
-      }
-    }
-    if (sortSel) sortSel.addEventListener("change", function () { load(null, false); });
-
-    load(null, false);
-  }
-
-  /* ---------- 2. post view ---------- */
-
-  function initPost() {
-    var host = document.getElementById("community-post");
-    if (!host) return;
-    var thread = document.getElementById("community-comments");
-    var params = new URLSearchParams(location.search);
-    var n = parseInt(params.get("n") || "", 10);
-    if (!n) { location.replace("community.html"); return; }
-
-    var visibleTop = 10;                 // top-level comments shown
-    var expandedReplies = {};            // comment id -> true (all replies shown)
-
-    function upvoteBtn(subjectId, count, quiet) {
-      return '<button class="' + (quiet ? "c-act" : "action-btn") + '" type="button" data-react="' +
-        esc(subjectId) + '" title="Upvote">' + ic("up", "ic-sm") +
-        (quiet ? '<span class="count">' + count + "</span>" : "<span>Upvote</span>" + (count ? '<span class="count">' + count + "</span>" : "")) +
-        "</button>";
-    }
-
-    function upCount(reactions) {
-      var up = (reactions || []).find(function (r) { return r.content === "THUMBS_UP"; });
-      return up ? up.count : 0;
-    }
-
-    function render() {
-      Promise.all([api("/community/discussions/" + n), me()]).then(function (results) {
-        var r = results[0], user = results[1];
-        if (!r.ok) { failNote(host, "this post"); return; }
-        var d = r.data;
-        document.title = d.title + " — Snapmap+ Community";
-        var mine = function (a) { return !!(user && a && a.login === user.login); };
-
-        /* --- the post --- */
-        host.innerHTML =
-          '<div class="post-head"><div class="section-head"><h1 class="section-title">' + esc(d.title) + "</h1></div></div>" +
-          '<div class="post-meta post-meta-page">' + avatarImg(d.author, 20) +
-            '<span class="author-name">' + authorLink(d.author) + "</span>" +
-            '<span class="sep">&middot;</span><time datetime="' + esc(d.createdAt) + '">' + fmtDate(d.createdAt) + "</time>" +
-            '<span class="sep">&middot;</span>' + tagChips(d) +
-          "</div>" +
-          '<div class="post-body">' + d.bodyHTML + "</div>" +
-          '<div class="post-actions">' +
-            upvoteBtn(d.id, upCount(d.reactions), false) +
-            '<a class="action-btn action-quiet" href="#discussion">' + ic("comment", "ic-sm") +
-              "<span>Comments</span>" + '<span class="count">' + d.commentCount + "</span></a>" +
-            (mine(d.author)
-              ? '<a class="action-btn action-quiet" href="community-compose.html?edit=' + n + '">' + ic("edit", "ic-sm") + "<span>Edit</span></a>" +
-                '<button class="action-btn action-quiet action-danger" type="button" data-del-post>' + ic("trash", "ic-sm") + "<span>Delete</span></button>"
-              : "") +
-            '<a class="gh-link" href="' + esc(d.url) + '" rel="noopener">View on GitHub ' + ic("external", "ic-sm") + "</a>" +
-          "</div>";
-        enhanceVideos(host.querySelector(".post-body"));
-
-        var delPost = host.querySelector("[data-del-post]");
-        if (delPost) {
-          delPost.addEventListener("click", function () {
-            confirmModal({
-              title: "Delete this post?",
-              message: "The post and its comments are removed for everyone. This can't be undone.",
-              confirmLabel: "Delete post",
-              danger: true,
-            }).then(function (yes) {
-              if (!yes) return;
-              delPost.disabled = true;
-              api("/community/discussions/" + n, { method: "DELETE" }).then(function (r2) {
-                if (r2.ok) { toast("Post deleted."); location.href = "community.html"; }
-                else { delPost.disabled = false; toast("Delete failed: " + apiError(r2, "try again"), true); }
-              });
-            });
-          });
-        }
-
-        if (!thread) return;
-
-        /* --- the thread: composer docked on top, then comments --- */
-        function commentBlock(c, isReply) {
-          return (
-            '<article class="comment' + (c.isAnswer ? " comment-answer" : "") + '" data-cid="' + esc(c.id) + '">' +
-              '<div class="comment-head">' + avatarImg(c.author, 22) +
-                '<span class="c-author">' + authorLink(c.author) + "</span>" +
-                '<time datetime="' + esc(c.createdAt) + '">' + fmtDate(c.createdAt) + "</time>" +
-                (c.isAnswer ? '<span class="answer-badge">' + ic("check", "ic-sm") + "Accepted answer</span>" : "") +
-              "</div>" +
-              '<div class="comment-body">' + c.bodyHTML + "</div>" +
-              '<div class="comment-actions">' +
-                upvoteBtn(c.id, upCount(c.reactions), true) +
-                (!isReply && user ? '<button class="c-act" type="button" data-reply>' + ic("reply", "ic-sm") + "Reply</button>" : "") +
-                (mine(c.author)
-                  ? '<button class="c-act" type="button" data-edit>' + ic("edit", "ic-sm") + "Edit</button>" +
-                    '<button class="c-act danger" type="button" data-del>' + ic("trash", "ic-sm") + "Delete</button>"
-                  : "") +
-              "</div>" +
-            "</article>"
-          );
-        }
-
-        var html =
-          '<div class="thread-head" id="discussion"><h2>Discussion</h2>' +
-          '<span class="thread-count">' + d.commentCount + (d.commentCount === 1 ? " comment" : " comments") + "</span></div>" +
-          '<div id="thread-composer" class="composer-box"></div>' +
-          '<div class="comment-list">';
-
-        var shown = d.comments.slice(0, visibleTop);
-        shown.forEach(function (c) {
-          html += commentBlock(c, false);
-          var replies = c.replies || [];
-          var showAll = !!expandedReplies[c.id];
-          var visible = showAll ? replies : replies.slice(0, 2);
-          if (replies.length) {
-            html += '<div class="replies" data-replies="' + esc(c.id) + '">';
-            visible.forEach(function (rp) { html += commentBlock(rp, true); });
-            if (!showAll && replies.length > 2) {
-              html += '<button class="thread-more" type="button" data-more-replies="' + esc(c.id) + '">' +
-                ic("chevron", "ic-sm") + "Show " + (replies.length - 2) + " more " +
-                (replies.length - 2 === 1 ? "reply" : "replies") + "</button>";
-            }
-            html += '<div class="reply-slot" data-slot="' + esc(c.id) + '"></div></div>';
-          } else {
-            html += '<div class="replies" style="display:none" data-replies="' + esc(c.id) + '">' +
-              '<div class="reply-slot" data-slot="' + esc(c.id) + '"></div></div>';
-          }
-        });
-        html += "</div>";
-        if (d.comments.length > visibleTop) {
-          html += '<button class="thread-more" type="button" data-more-comments>' + ic("chevron", "ic-sm") +
-            "Show " + (d.comments.length - visibleTop) + " more comments</button>";
-        }
-        thread.innerHTML = html;
-        Array.prototype.slice.call(thread.querySelectorAll(".comment-body")).forEach(enhanceVideos);
-
-        /* composer on top */
-        var composerHost = document.getElementById("thread-composer");
-        if (!user) {
-          composerHost.innerHTML =
-            '<div class="thread-signin">' + signInButtonHtml() +
-            '<span class="signin-note">Sign in to join the discussion — your GitHub account is your identity.</span></div>';
-        } else {
-          renderCollapsedComposer(composerHost, user);
-        }
-
-        function renderCollapsedComposer(hostEl, u) {
-          hostEl.innerHTML =
-            '<div class="composer-collapsed" role="button" tabindex="0">' +
-            avatarImg({ avatarUrl: u.avatar }, 22) + "<span>Write a comment…</span></div>";
-          var open = function () { renderOpenComposer(hostEl, u); };
-          var c = hostEl.querySelector(".composer-collapsed");
-          c.addEventListener("click", open);
-          c.addEventListener("keydown", function (e) {
-            if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); }
-          });
-        }
-
-        function renderOpenComposer(hostEl, u) {
-          hostEl.innerHTML = "";
-          var ed = createEditor({
-            compact: true,
-            placeholder: "Write a comment — share what worked, ask a follow-up…",
-            cancel: { label: "Cancel", onClick: function () { renderCollapsedComposer(hostEl, u); } },
-            submit: { label: "Comment", onClick: function () {
-              if (ed.isEmpty()) { toast("Write something first.", true); return; }
-              ed.submitBtn.disabled = true; ed.submitBtn.textContent = "Posting…";
-              api("/community/discussions/" + n + "/comments", { method: "POST", json: { body: ed.getMarkdown() } })
-                .then(function (r2) {
-                  if (r2.ok) { toast("Comment posted."); render(); }
-                  else {
-                    ed.submitBtn.disabled = false; ed.submitBtn.textContent = "Comment";
-                    toast("Could not post: " + apiError(r2, "try again"), true);
-                  }
-                });
-            } },
-          });
-          hostEl.appendChild(ed.root);
-          ed.focus();
-        }
-
-      });
-    }
-
-    /* Delegate interactions once; render() replaces markup without adding handlers. */
-    if (thread) {
-      thread.addEventListener("click", function (e) {
-          var t;
-
-          if ((t = e.target.closest("[data-more-comments]"))) {
-            visibleTop += 10;
-            render();
-            return;
-          }
-          if ((t = e.target.closest("[data-more-replies]"))) {
-            expandedReplies[t.getAttribute("data-more-replies")] = true;
-            render();
-            return;
-          }
-
-          var article = e.target.closest(".comment");
-
-          if ((t = e.target.closest("[data-reply]")) && article) {
-            var cid = article.getAttribute("data-cid");
-            var slot = thread.querySelector('[data-slot="' + cid + '"]');
-            if (!slot || slot.firstChild) return;
-            slot.closest(".replies").style.display = "";
-            var red = createEditor({
-              compact: true,
-              placeholder: "Write a reply…",
-              cancel: { label: "Cancel", onClick: function () { slot.innerHTML = ""; } },
-              submit: { label: "Reply", onClick: function () {
-                if (red.isEmpty()) { toast("Write something first.", true); return; }
-                red.submitBtn.disabled = true; red.submitBtn.textContent = "Posting…";
-                api("/community/discussions/" + n + "/comments", { method: "POST", json: { body: red.getMarkdown(), replyToId: cid } })
-                  .then(function (r2) {
-                    if (r2.ok) { expandedReplies[cid] = true; toast("Reply posted."); render(); }
-                    else {
-                      red.submitBtn.disabled = false; red.submitBtn.textContent = "Reply";
-                      toast("Could not post: " + apiError(r2, "try again"), true);
-                    }
-                  });
-              } },
-            });
-            slot.appendChild(red.root);
-            red.focus();
-            return;
-          }
-
-          if ((t = e.target.closest("[data-edit]")) && article) {
-            if (article.classList.contains("comment-editing")) return;
-            article.classList.add("comment-editing");
-            var body = article.querySelector(".comment-body");
-            var cid2 = article.getAttribute("data-cid");
-            var eed = createEditor({
-              compact: true,
-              initialHTML: body.innerHTML,
-              cancel: { label: "Cancel", onClick: function () {
-                eed.root.remove();
-                article.classList.remove("comment-editing");
-              } },
-              submit: { label: "Save", onClick: function () {
-                if (eed.isEmpty()) { toast("Write something first.", true); return; }
-                eed.submitBtn.disabled = true; eed.submitBtn.textContent = "Saving…";
-                api("/community/comments/" + encodeURIComponent(cid2), { method: "PATCH", json: { body: eed.getMarkdown() } })
-                  .then(function (r2) {
-                    if (r2.ok) { toast("Comment updated."); render(); }
-                    else {
-                      eed.submitBtn.disabled = false; eed.submitBtn.textContent = "Save";
-                      toast("Edit failed: " + apiError(r2, "try again"), true);
-                    }
-                  });
-              } },
-            });
-            body.parentNode.insertBefore(eed.root, body.nextSibling);
-            eed.focus();
-            return;
-          }
-
-          if ((t = e.target.closest("[data-del]")) && article) {
-            var cid3 = article.getAttribute("data-cid");
-            confirmModal({
-              title: "Delete this comment?",
-              message: "It is removed for everyone. This can't be undone.",
-              confirmLabel: "Delete comment",
-              danger: true,
-            }).then(function (yes) {
-              if (!yes) return;
-              api("/community/comments/" + encodeURIComponent(cid3), { method: "DELETE" }).then(function (r2) {
-                if (r2.ok) { toast("Comment deleted."); render(); }
-                else toast("Delete failed: " + apiError(r2, "try again"), true);
-              });
-            });
-            return;
-          }
-
-          if ((t = e.target.closest("[data-react]"))) {
-            if (!sessionId()) { location.href = WORKER + "/auth/login"; return; }
-            t.disabled = true;
-            api("/community/reactions", { method: "POST", json: { subjectId: t.getAttribute("data-react"), content: "THUMBS_UP" } })
-              .then(function (r2) {
-                if (r2.ok) render();
-                else { t.disabled = false; toast("Could not react: " + apiError(r2, "try again"), true); }
-              });
-          }
-        });
-
-        host.addEventListener("click", function (e) {
-          var t = e.target.closest("[data-react]");
-          if (!t) return;
-          if (!sessionId()) { location.href = WORKER + "/auth/login"; return; }
-          t.disabled = true;
-          api("/community/reactions", { method: "POST", json: { subjectId: t.getAttribute("data-react"), content: "THUMBS_UP" } })
-            .then(function (r2) {
-              if (r2.ok) render();
-              else { t.disabled = false; toast("Could not react: " + apiError(r2, "try again"), true); }
-            });
-        });
-    }
-
-    render();
-  }
-
-  /* ---------- 3. composer page ---------- */
-
-  function initCompose() {
-    var host = document.getElementById("community-compose");
-    if (!host) return;
-    var params = new URLSearchParams(location.search);
-    var editN = parseInt(params.get("edit") || "", 10) || null;
-
-    me().then(function (user) {
-      if (!user) {
-        host.innerHTML =
-          '<div class="thread-signin">' + signInButtonHtml() +
-          ' <span class="signin-note">to write a post. Your GitHub account is the author — no separate registration.</span></div>';
-        return;
-      }
-
-      var loads = [api("/community/categories")];
-      if (editN) loads.push(api("/community/discussions/" + editN));
-      Promise.all(loads).then(function (results) {
-        var r = results[0];
-        if (!r.ok) { failNote(host, "the composer"); return; }
-        var editing = null;
-        if (editN) {
-          var pr = results[1];
-          if (!pr.ok) { failNote(host, "the post to edit"); return; }
-          if (pr.data.author.login !== user.login) {
-            host.innerHTML = '<div class="load-note">Only the author can edit this post.</div>';
-            return;
-          }
-          editing = pr.data;
-          var titleEl = document.querySelector(".section-title");
-          if (titleEl) titleEl.textContent = "Edit post";
-          document.title = "Edit post — Snapmap+ Community";
-        }
-
-        var cats = r.data.categories;
-        var options = cats.map(function (c) {
-          var sel = editing && editing.category && editing.category.slug === c.slug ? " selected" : "";
-          return '<option value="' + esc(c.id) + '"' + sel + ">" + esc(c.name) + "</option>";
-        }).join("");
-
-        host.innerHTML =
-          '<form class="compose-form">' +
-            '<div class="field"><label for="c-title">Title</label>' +
-            '<input id="c-title" type="text" maxlength="200" placeholder="e.g. How to wire a door to a switch" required></div>' +
-            '<div class="field"><label for="c-cat">Category</label>' +
-            '<div class="select-wrap"><select id="c-cat">' + options + "</select>" + ic("chevron", "ic-sm") + "</div></div>" +
-            '<div class="field"><label>Post</label><div id="c-editor"></div></div>' +
-            '<div class="compose-footer">' +
-              '<span class="compose-status" id="c-status" aria-live="polite"></span>' +
-              '<span class="spacer"></span>' +
-              '<a class="btn btn-ghost" href="' + (editing ? "community-post.html?n=" + editN : "community.html") + '">Cancel</a>' +
-              '<button class="btn btn-primary" type="submit">' + (editing ? "Save changes" : "Publish") + "</button>" +
-            "</div>" +
-          "</form>";
-
-        var form = host.querySelector("form");
-        var titleInput = host.querySelector("#c-title");
-        var status = host.querySelector("#c-status");
-        var ed = createEditor({
-          placeholder: "Write your guide or tip. Format with the toolbar, drop screenshots straight in, and paste a YouTube link on its own line to embed the video.",
-          initialHTML: editing ? editing.bodyHTML : "",
-        });
-        host.querySelector("#c-editor").appendChild(ed.root);
-        host.querySelector("#c-editor").appendChild(ed.note);
-
-        if (editing) {
-          titleInput.value = editing.title;
-        } else {
-          try {
-            var draft = JSON.parse(localStorage.getItem(DRAFT_KEY) || "null");
-            if (draft) {
-              titleInput.value = draft.title || "";
-              if (draft.html) ed.setHTML(draft.html);
-            }
-          } catch (e) {}
-          var save = debounce(function () {
-            try {
-              localStorage.setItem(DRAFT_KEY, JSON.stringify({ title: titleInput.value, html: ed.getHTML() }));
-              status.textContent = "Draft saved";
-            } catch (e) {}
-          }, 800);
-          titleInput.addEventListener("input", save);
-          ed.area.addEventListener("input", save);
-        }
-
-        form.addEventListener("submit", function (e) {
-          e.preventDefault();
-          var title = titleInput.value.trim();
-          if (title.length < 3) { toast("Give the post a title.", true); titleInput.focus(); return; }
-          if (ed.isEmpty()) { toast("Write the post before publishing.", true); ed.focus(); return; }
-          var md = ed.getMarkdown();
-          if (md.length < 10) { toast("The post is a little too short.", true); ed.focus(); return; }
-          var btn = form.querySelector('button[type="submit"]');
-          var idle = editing ? "Save changes" : "Publish";
-          btn.disabled = true;
-          btn.textContent = editing ? "Saving…" : "Publishing…";
-          var payload = { title: title, categoryId: host.querySelector("#c-cat").value, body: md };
-          var call = editing
-            ? api("/community/discussions/" + editN, { method: "PATCH", json: payload })
-            : api("/community/discussions", { method: "POST", json: payload });
-          call.then(function (r2) {
-            if (r2.ok && (editing || r2.data.number)) {
-              if (!editing) { try { localStorage.removeItem(DRAFT_KEY); } catch (err) {} }
-              location.href = "community-post.html?n=" + (editing ? editN : r2.data.number);
-            } else {
-              btn.disabled = false;
-              btn.textContent = idle;
-              toast((editing ? "Save" : "Publish") + " failed: " + apiError(r2, "try again"), true);
-            }
-          });
-        });
-      });
-    });
-  }
-
-  /* ---------- boot ---------- */
-
-  function boot() {
-    captureSession();
-    initAuthWidget();
-    initIndex();
-    initPost();
-    initCompose();
-  }
-
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", boot);
-  } else {
-    boot();
-  }
+    } catch (error) { toast(error.message,true); button.disabled=false; }
+  });
 })();
