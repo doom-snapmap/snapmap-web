@@ -1,39 +1,9 @@
-/* Shared website styles. Slate surfaces use cyan for navigation and orange for
- * primary actions; guide and Community pages use the same tokens. */
+/* Shared website styles built on the Snapmap+ Studio dark tokens: neutral slate
+ * surfaces with Studio blue for navigation/logic and DOOM orange for primary actions. */
 
 :root {
-  /* surfaces */
-  --void: #090d12;        /* page background - blue-black */
-  --deck: #0d131b;        /* alternating section background */
-  --panel: #121a24;       /* raised chip / frame */
-  --panel-2: #0b1016;     /* inset surface (code, console) */
-  --line: #243140;        /* steel border */
-  --line-soft: #1a2431;
-
-  /* the two accents: cyan = logic (SnapMap), orange = energy (DOOM) */
-  --wire: #4ac9f0;
-  --wire-soft: rgba(74, 201, 240, 0.35);
-  --wire-faint: rgba(74, 201, 240, 0.10);
-  --argent: #ff8a1e;
-  --argent-hi: #ffa64d;
-  --argent-faint: rgba(255, 138, 30, 0.10);
-  --blood: #e5482b;
-
-  /* ink */
-  --ink: #e9eef4;
-  --muted: #9fb2c4;
-
-  /* type */
-  --display: "Chakra Petch", "Segoe UI", system-ui, sans-serif;
-  --body: "Barlow", "Segoe UI", system-ui, sans-serif;
-  --mono: "JetBrains Mono", Consolas, "Cascadia Mono", monospace;
-
-  /* z-index scale */
-  --z-sticky: 10;
-  --z-lightbox: 100;
-
   /* Snapmap+ Studio dark tokens (snapmap-plus src/ui/webview/studio.css, :root.dark).
-   * The global header and every Worker-rendered page (body.studio) use these. */
+   * Every page on the site -- static and Worker-rendered -- shares this palette. */
   --ui: "Segoe UI", "Inter", system-ui, -apple-system, sans-serif;
   --s-bg: #191a1d;
   --s-chrome: #232428;
@@ -61,6 +31,36 @@
   --asset-green: #b1cf8b;
   --asset-rust: #f2ae94;
   --asset-module: #4cc2ae;
+
+  /* site semantic aliases mapped directly onto the Studio palette */
+  --void: var(--s-bg);
+  --deck: var(--s-field);
+  --panel: var(--s-panel);
+  --panel-2: #141518;
+  --line: var(--s-border2);
+  --line-soft: var(--s-border);
+
+  /* accents: Studio blue (logic / links) and DOOM orange (primary actions) */
+  --wire: var(--s-link);
+  --wire-soft: rgba(74, 158, 255, 0.38);
+  --wire-faint: rgba(74, 158, 255, 0.12);
+  --argent: #ff8a1e;
+  --argent-hi: #ffa64d;
+  --argent-faint: rgba(255, 138, 30, 0.10);
+  --blood: var(--s-danger);
+
+  /* ink */
+  --ink: var(--s-text);
+  --muted: var(--s-muted);
+
+  /* type */
+  --display: "Chakra Petch", "Segoe UI", system-ui, sans-serif;
+  --body: "Barlow", "Segoe UI", system-ui, sans-serif;
+  --mono: "JetBrains Mono", Consolas, "Cascadia Mono", monospace;
+
+  /* z-index scale */
+  --z-sticky: 10;
+  --z-lightbox: 100;
 }
 
 * { box-sizing: border-box; }
@@ -77,14 +77,14 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* faint ambient energy - cyan from the editor side, orange from the hell side */
+/* subtle ambient glow in Studio blue + DOOM orange over the neutral Studio base */
 body::before {
   content: "";
   position: fixed;
   inset: 0;
   background:
-    radial-gradient(1000px 520px at 82% -8%, rgba(74, 201, 240, 0.06), transparent 62%),
-    radial-gradient(900px 520px at 8% 108%, rgba(255, 138, 30, 0.05), transparent 60%);
+    radial-gradient(1000px 520px at 82% -8%, rgba(74, 158, 255, 0.05), transparent 62%),
+    radial-gradient(900px 520px at 8% 108%, rgba(255, 138, 30, 0.04), transparent 60%);
   pointer-events: none;
   z-index: 0;
 }
@@ -113,7 +113,7 @@ code, pre { font-family: var(--mono); }
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: var(--panel-2); }
 ::-webkit-scrollbar-thumb { background: var(--line); }
-::-webkit-scrollbar-thumb:hover { background: rgba(74, 201, 240, 0.45); }
+::-webkit-scrollbar-thumb:hover { background: rgba(74, 158, 255, 0.45); }
 ::-webkit-scrollbar-corner { background: var(--panel-2); }
 
 /* Firefox (no ::-webkit-scrollbar; the standard properties would disable the
@@ -560,7 +560,7 @@ body a.provider-btn:focus-visible { outline: 2px solid var(--s-accent); outline-
 }
 
 .btn-ghost { background: var(--wire-faint); color: var(--wire); }
-.btn-ghost:hover { background: rgba(74, 201, 240, 0.18); color: var(--wire); }
+.btn-ghost:hover { background: rgba(74, 158, 255, 0.20); color: var(--s-sel-text); }
 
 /* ---------- hero ---------- */
 
@@ -723,9 +723,9 @@ section.deck { background: var(--deck); border-top: 1px solid var(--line-soft); 
   flex: none;
   width: 12px;
   height: 12px;
-  border: 2px solid var(--wire);
+  border: 2px solid var(--s-accent);
   background: var(--wire-faint);
-  box-shadow: 0 0 10px rgba(74, 201, 240, 0.4);
+  box-shadow: 0 0 10px rgba(74, 158, 255, 0.35);
 }
 .node-wire {
   flex: none;
@@ -922,7 +922,7 @@ section.connect { padding: 72px 0 84px; border-bottom: none; }
   --accent: var(--wire);
   --accent-faint: var(--wire-faint);
   --accent-soft: var(--wire-soft);
-  --accent-glow: rgba(74, 201, 240, 0.4);
+  --accent-glow: rgba(74, 158, 255, 0.35);
 
   position: relative;
   display: grid;
@@ -948,7 +948,7 @@ section.connect { padding: 72px 0 84px; border-bottom: none; }
   --accent: var(--wire);
   --accent-faint: var(--wire-faint);
   --accent-soft: var(--wire-soft);
-  --accent-glow: rgba(74, 201, 240, 0.4);
+  --accent-glow: rgba(74, 158, 255, 0.35);
 }
 .link-chip-argent {
   --accent: var(--argent);
@@ -1057,7 +1057,7 @@ section.connect { padding: 72px 0 84px; border-bottom: none; }
   background: transparent;
   overflow: visible;
 }
-.lightbox::backdrop { background: rgba(4, 6, 9, 0.9); backdrop-filter: blur(3px); }
+.lightbox::backdrop { background: rgba(10, 11, 13, 0.88); backdrop-filter: blur(3px); }
 .lightbox figure {
   margin: 0;
   border: 1px solid var(--line);
@@ -1114,9 +1114,9 @@ section.connect { padding: 72px 0 84px; border-bottom: none; }
   flex: none;
   width: 10px;
   height: 10px;
-  border: 2px solid var(--wire);
+  border: 2px solid var(--s-accent);
   background: var(--wire-faint);
-  box-shadow: 0 0 8px rgba(74, 201, 240, 0.35);
+  box-shadow: 0 0 8px rgba(74, 158, 255, 0.32);
 }
 .release-head time { color: var(--muted); font-size: 14px; }
 .tag-pill {
@@ -1129,7 +1129,7 @@ section.connect { padding: 72px 0 84px; border-bottom: none; }
   clip-path: polygon(5px 0, 100% 0, 100% calc(100% - 5px), calc(100% - 5px) 100%, 0 100%, 0 5px);
 }
 .tag-beta { color: #fff; background: var(--blood); }
-.tag-latest { color: #10150c; background: var(--wire); }
+.tag-latest { color: var(--s-accent-text); background: var(--s-accent); }
 
 .release-notes { color: var(--muted); font-size: 15.5px; }
 .release-notes ul { margin: 8px 0; padding-left: 22px; }
@@ -1150,7 +1150,7 @@ section.connect { padding: 72px 0 84px; border-bottom: none; }
   cursor: pointer;
 }
 .release-copy:hover { color: var(--argent-hi); }
-.release-copy.is-copied { color: #70df96; }
+.release-copy.is-copied { color: var(--s-ok); }
 .release-copy[hidden], .release-copy .check-icon, .release-copy.is-copied .copy-icon { display: none; }
 .release-copy.is-copied .check-icon { display: block; }
 .release-copy-status { color: var(--muted); }
@@ -1244,9 +1244,9 @@ body > main { flex: 1 0 auto; }
   flex: none;
   width: 10px;
   height: 10px;
-  border: 2px solid var(--wire);
+  border: 2px solid var(--s-accent);
   background: var(--wire-faint);
-  box-shadow: 0 0 8px rgba(74, 201, 240, 0.35);
+  box-shadow: 0 0 8px rgba(74, 158, 255, 0.32);
 }
 .guide-doc h3 { font-size: 19px; margin: 32px 0 10px; color: var(--ink); }
 .guide-doc h4 { font-size: 16.5px; margin: 26px 0 8px; }
@@ -1362,8 +1362,8 @@ body > main { flex: 1 0 auto; }
 .guide-doc blockquote {
   margin: 20px 0;
   padding: 12px 18px;
-  border: 1px solid rgba(229, 72, 43, 0.4);
-  background: rgba(229, 72, 43, 0.06);
+  border: 1px solid rgba(201, 72, 61, 0.45);
+  background: rgba(201, 72, 61, 0.08);
   color: var(--ink);
 }
 .guide-doc blockquote p { margin: 0; }
