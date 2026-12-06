@@ -19,8 +19,7 @@ TURNSTILE_SITE_KEY = ""
 [[d1_databases]]
 binding = "DB"
 database_name = "snapmap-platform"
-# Replace with the owner's D1 create result before remote migration.
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "91e7e5e0-3a93-4edb-8967-afd7a0dae17c"
 migrations_dir = "migrations"
 
 [observability]
