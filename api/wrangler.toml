@@ -12,9 +12,9 @@ html_handling = "none"
 not_found_handling = "404-page"
 
 [vars]
-GITHUB_CLIENT_ID = ""
-DISCORD_CLIENT_ID = ""
-TURNSTILE_SITE_KEY = ""
+GITHUB_CLIENT_ID = "Ov23liVjt70iz7zVTa34"
+DISCORD_CLIENT_ID = "1579145734622810212"
+TURNSTILE_SITE_KEY = "0x4AAAAAAGizNHr5RDxsgfVG"
 
 [[d1_databases]]
 binding = "DB"
