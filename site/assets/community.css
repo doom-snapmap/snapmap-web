@@ -69,7 +69,7 @@ button.react-pill:disabled { opacity: 0.55; cursor: default; }
 .react-pill-sm .ic { width: 14px; height: 14px; }
 .react-count { font-variant-numeric: tabular-nums; }
 .react-pill[aria-pressed="true"], .react-pill[aria-pressed="true"]:hover:not(:disabled) {
-  background: var(--s-sel); border-color: #3d5d7c; color: var(--s-sel-text);
+  background: var(--s-sel); border-color: var(--s-sel-border); color: var(--s-sel-text);
 }
 .react-pill[aria-pressed="true"] .ic { fill: currentColor; fill-opacity: 0.25; }
 
@@ -130,7 +130,7 @@ button.react-pill:disabled { opacity: 0.55; cursor: default; }
 .cm-md-list { list-style: none; padding-left: 0; }
 .cm-md-list code, .cm-tips code {
   padding: 1px 6px; border-radius: 4px; background: var(--s-field); border: 1px solid var(--s-border);
-  color: #d7dde6; font-size: 12.5px;
+  color: var(--s-code); font-size: 12.5px;
 }
 .cm-tip-note { margin: 0; }
 .cm-compose-signed-out { max-width: 620px; }
@@ -148,7 +148,7 @@ button.react-pill:disabled { opacity: 0.55; cursor: default; }
 
 /* ---------- rich-text editor (created by community.js) ---------- */
 .rte { border: 1px solid var(--s-border2); border-radius: 6px; background: var(--s-field); overflow: hidden; transition: border-color 0.12s ease, box-shadow 0.12s ease; }
-.rte:hover { border-color: #55575f; }
+.rte:hover { border-color: var(--s-border-hover); }
 .rte:focus-within { border-color: var(--s-accent); box-shadow: 0 0 0 3px rgba(74, 158, 255, 0.22); }
 .rte-toolbar {
   display: flex; align-items: center; flex-wrap: wrap; gap: 2px; padding: 4px 6px;
@@ -168,7 +168,7 @@ button.react-pill:disabled { opacity: 0.55; cursor: default; }
 }
 .rte-compact .rte-area { min-height: 120px; }
 .rte-area:focus-visible { outline: none; }
-.rte-area:empty::before { content: attr(data-placeholder); color: #7d838c; pointer-events: none; }
+.rte-area:empty::before { content: attr(data-placeholder); color: var(--s-placeholder); pointer-events: none; }
 .rte-area img { display: block; max-width: min(100%, 520px); margin: 10px 0; }
 .rte-footer {
   display: flex; align-items: center; justify-content: flex-end; gap: 10px; padding: 8px 10px;

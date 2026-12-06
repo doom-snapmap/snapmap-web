@@ -78,7 +78,9 @@ const ICONS = {
     '<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/>',
   help: '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
   sparkles:
-    '<path d="M9.94 15.5A2 2 0 0 0 8.5 14.06l-6.14-1.58a.5.5 0 0 1 0-.96L8.5 9.94A2 2 0 0 0 9.94 8.5l1.58-6.14a.5.5 0 0 1 .96 0L14.06 8.5A2 2 0 0 0 15.5 9.94l6.14 1.58a.5.5 0 0 1 0 .96L15.5 14.06a2 2 0 0 0-1.44 1.44l-1.58 6.14a.5.5 0 0 1-.96 0z"/>'
+    '<path d="M9.94 15.5A2 2 0 0 0 8.5 14.06l-6.14-1.58a.5.5 0 0 1 0-.96L8.5 9.94A2 2 0 0 0 9.94 8.5l1.58-6.14a.5.5 0 0 1 .96 0L14.06 8.5A2 2 0 0 0 15.5 9.94l6.14 1.58a.5.5 0 0 1 0 .96L15.5 14.06a2 2 0 0 0-1.44 1.44l-1.58 6.14a.5.5 0 0 1-.96 0z"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
+  moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>'
 };
 
 // Monochrome brand marks (Simple Icons, CC0), filled with currentColor on a 24px grid.
@@ -245,7 +247,10 @@ export function siteHeader({ current = '', account = null, returnTo = '/', provi
     links +
     '</div><a class="btn-nav" data-dl href="https://github.com/doom-snapmap/snapmap-plus/releases">' +
     icon('download') +
-    '<span>Download</span></a></div></nav><div class="account-slot" data-account-slot' +
+    '<span>Download</span></a></div></nav><button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch color theme" title="Switch color theme">' +
+    icon('sun', 'ic-sun') +
+    icon('moon', 'ic-moon') +
+    '</button><div class="account-slot" data-account-slot' +
     (hydrate ? ' data-hydrate' : '') +
     '>' +
     slot +
@@ -312,7 +317,7 @@ export function renderPage({
     meta +
     '<link rel="icon" type="image/png" href="' +
     LOGO +
-    '"><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="' +
+    '"><script src="/assets/theme.js"></script><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="' +
     FONTS +
     '"><link rel="stylesheet" href="/assets/site.css"><link rel="stylesheet" href="/assets/studio.css">' +
     styles.map((s) => '<link rel="stylesheet" href="' + e(s) + '">').join('') +

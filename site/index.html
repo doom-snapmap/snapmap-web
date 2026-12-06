@@ -11,6 +11,7 @@
 <meta name="author" content="Snapmap+ contributors">
 <link rel="canonical" href="https://www.snapmapplus.com/">
 <link rel="icon" type="image/png" href="https://github.com/doom-snapmap.png?size=64">
+<script src="/assets/theme.js"></script>
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Snapmap+">
 <meta property="og:title" content="Snapmap+ &mdash; the DOOM (2016) SnapMap editor, unchained">
@@ -70,36 +71,36 @@
 
             <!-- node: PLAYER (output chip) -->
             <g>
-              <path class="chip" d="M 26 48 H 212 V 102 L 202 112 H 16 V 58 Z"/>
-              <text class="node-title" x="34" y="76">PLAYER</text>
-              <text class="node-sub" x="34" y="95">OUTPUT &#183; ON SPAWNED</text>
-              <rect class="port" x="204" y="72" width="8" height="8"/>
+              <rect class="chip" x="16" y="48" width="196" height="64" rx="8"/>
+              <text class="node-title" x="34" y="76">Player</text>
+              <text class="node-sub" x="34" y="95">Output &#183; On Spawned</text>
+              <circle class="port" cx="212" cy="76" r="4.5"/>
             </g>
 
             <!-- node: SNAPMAP+ (the hot chip) -->
             <g class="g-hot">
-              <path class="chip chip-hot" d="M 262 180 H 408 V 238 L 398 248 H 252 V 190 Z"/>
-              <text class="node-title node-title-hot" x="272" y="210">SNAPMAP+</text>
-              <text class="node-sub" x="272" y="229">ACTION &#183; UNLOCK</text>
-              <rect class="port port-hot" x="244" y="210" width="8" height="8"/>
-              <rect class="port port-hot" x="408" y="210" width="8" height="8"/>
+              <rect class="chip chip-hot" x="252" y="180" width="156" height="68" rx="8"/>
+              <text class="node-title node-title-hot" x="272" y="210">Snapmap+</text>
+              <text class="node-sub" x="272" y="229">Action &#183; Unlock</text>
+              <circle class="port port-hot" cx="252" cy="214" r="4.5"/>
+              <circle class="port port-hot" cx="408" cy="214" r="4.5"/>
             </g>
 
             <!-- nodes: what opens up -->
             <g>
-              <path class="chip" d="M 460 52 H 604 V 96 L 596 104 H 452 V 60 Z"/>
-              <text class="node-title" x="468" y="84">EVERY PROPERTY</text>
-              <rect class="port" x="444" y="74" width="8" height="8"/>
+              <rect class="chip" x="452" y="52" width="152" height="52" rx="8"/>
+              <text class="node-title" x="470" y="83">Every property</text>
+              <circle class="port" cx="452" cy="78" r="4.5"/>
             </g>
             <g>
-              <path class="chip" d="M 460 188 H 604 V 232 L 596 240 H 452 V 196 Z"/>
-              <text class="node-title" x="468" y="220">PLACE ANYTHING</text>
-              <rect class="port" x="444" y="210" width="8" height="8"/>
+              <rect class="chip" x="452" y="188" width="152" height="52" rx="8"/>
+              <text class="node-title" x="470" y="219">Place anything</text>
+              <circle class="port" cx="452" cy="214" r="4.5"/>
             </g>
             <g>
-              <path class="chip" d="M 460 324 H 604 V 368 L 596 376 H 452 V 332 Z"/>
-              <text class="node-title" x="468" y="356">NO LIMITS</text>
-              <rect class="port" x="444" y="346" width="8" height="8"/>
+              <rect class="chip" x="452" y="324" width="152" height="52" rx="8"/>
+              <text class="node-title" x="470" y="355">No limits</text>
+              <circle class="port" cx="452" cy="350" r="4.5"/>
             </g>
 
             <!-- Use the same 1.6-second period for all pulses. Right pulses begin when

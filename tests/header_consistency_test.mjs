@@ -209,6 +209,41 @@ test('the global header is identical on every page, signed out and signed in', a
         await ctx.close();
       });
     }
+
+    await t.test('theme toggle follows OS preference by default and persists explicit choice across pages', async () => {
+      // OS prefers light: loads Studio light theme automatically without stored override.
+      const lightCtx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light' });
+      const lightPage = await lightCtx.newPage();
+      await lightPage.goto(url + '/');
+      await settle(lightPage);
+      assert.equal(await lightPage.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(238, 240, 243)');
+      assert.equal(await lightPage.evaluate(() => document.documentElement.dataset.theme || ''), '');
+
+      // Explicit toggle to dark persists across Workshop and Community and page reloads.
+      await lightPage.locator('[data-theme-toggle]').click();
+      assert.equal(await lightPage.evaluate(() => document.documentElement.dataset.theme), 'dark');
+      assert.equal(await lightPage.evaluate(() => localStorage.getItem('sp_theme')), 'dark');
+      assert.equal(await lightPage.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(25, 26, 29)');
+      await lightPage.goto(url + '/workshop');
+      await settle(lightPage);
+      assert.equal(await lightPage.evaluate(() => document.documentElement.dataset.theme), 'dark');
+      assert.equal(await lightPage.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(25, 26, 29)');
+      await lightCtx.close();
+
+      // OS prefers dark: loads Studio dark by default, and explicit toggle to light persists.
+      const darkCtx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark' });
+      const darkPage = await darkCtx.newPage();
+      await darkPage.goto(url + '/community');
+      await settle(darkPage);
+      assert.equal(await darkPage.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(25, 26, 29)');
+      await darkPage.locator('[data-theme-toggle]').click();
+      assert.equal(await darkPage.evaluate(() => document.documentElement.dataset.theme), 'light');
+      await darkPage.goto(url + '/');
+      await settle(darkPage);
+      assert.equal(await darkPage.evaluate(() => document.documentElement.dataset.theme), 'light');
+      assert.equal(await darkPage.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(238, 240, 243)');
+      await darkCtx.close();
+    });
   } finally {
     await browser?.close();
     await stack?.close();
