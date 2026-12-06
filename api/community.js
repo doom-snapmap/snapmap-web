@@ -281,7 +281,10 @@ async function mutate(req, env, path, actor) {
     });
     return { url: new URL(req.url).origin + '/media/' + key };
   }
-  const body = req.method === 'DELETE' ? (await readBody(req, MAX_JSON), {}) : await readJsonObject(req, MAX_JSON);
+  const body =
+    req.method === 'DELETE' && path !== '/community/reactions'
+      ? (await readBody(req, MAX_JSON), {})
+      : await readJsonObject(req, MAX_JSON);
   const post = path.match(/^\/community\/discussions\/(\d+)$/);
   const thread = path.match(/^\/community\/discussions\/(\d+)\/comments$/);
   const comment = path.match(/^\/community\/comments\/([\w=-]+)$/);
@@ -325,23 +328,34 @@ async function mutate(req, env, path, actor) {
       if (!saved) fail('Post or parent comment not found.', 404);
       return { id, url: '/community/' + thread[1] + '?comment=' + id + '#comment-' + id };
     }
-    if (path === '/community/reactions') {
-      await checkRate(env, actor, 'reaction');
-      if (!REACTIONS.has(body.content)) fail('Invalid reaction.', 400);
-      const subject = bounded(body.subjectId, 1, 128, 'subject'),
-        target = subject.match(/^post-(\d+)$/);
-      const row = target
-        ? await db.prepare('SELECT id AS post,NULL AS comment FROM post WHERE id=?').bind(target[1]).first()
-        : await db.prepare('SELECT post,id AS comment FROM comment WHERE id=?').bind(subject).first();
-      if (!row) fail('Reaction target not found.', 404);
+  }
+  if (path === '/community/reactions' && (req.method === 'POST' || req.method === 'DELETE')) {
+    await checkRate(env, actor, 'reaction');
+    if (!REACTIONS.has(body.content)) fail('Invalid reaction.', 400);
+    const subject = bounded(body.subjectId, 1, 128, 'subject'),
+      target = subject.match(/^post-(\d+)$/);
+    const row = target
+      ? await db.prepare('SELECT id AS post,NULL AS comment FROM post WHERE id=?').bind(target[1]).first()
+      : await db.prepare('SELECT post,id AS comment FROM comment WHERE id=?').bind(subject).first();
+    if (!row) fail('Reaction target not found.', 404);
+    if (req.method === 'DELETE') {
+      await db
+        .prepare("DELETE FROM reaction WHERE post=? AND ifnull(comment,'')=? AND author=? AND content=?")
+        .bind(row.post, row.comment ?? '', actor.id, body.content)
+        .run();
+    } else {
       await db
         .prepare(
           'INSERT INTO reaction(post,comment,author,content,created) VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING'
         )
         .bind(row.post, row.comment, actor.id, body.content, now)
         .run();
-      return { ok: true };
     }
+    const fresh = await db
+      .prepare("SELECT count(*) AS n FROM reaction WHERE post=? AND ifnull(comment,'')=?")
+      .bind(row.post, row.comment ?? '')
+      .first();
+    return { ok: true, reacted: req.method === 'POST', count: Number(fresh?.n || 0) };
   }
   if ((post || comment) && ['PATCH', 'DELETE'].includes(req.method)) {
     await checkRate(env, actor, 'edit');

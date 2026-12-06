@@ -90,14 +90,35 @@ test('Community migration, SSR, sign-in, authorship, Turnstile forms, comments a
     await page.getByRole('button', { name: 'Post comment' }).click();
     await page.waitForURL(/#comment-/);
     assert.equal(await page.locator('.comment-body').innerText(), 'Set the timer to five.');
-    const vote = page.waitForResponse((r) => r.url().endsWith('/community/reactions'));
-    await page.getByRole('button', { name: 'Upvote', exact: true }).first().click();
+    const postVote = page.getByRole('button', { name: 'Upvote', exact: true }).first();
+    const vote = page.waitForResponse((r) => r.url().endsWith('/community/reactions') && r.request().method() === 'POST');
+    await postVote.click();
     assert.equal((await vote).status(), 200);
+    assert.equal(await postVote.getAttribute('aria-pressed'), 'true');
     const row = await stack.db
       .prepare('SELECT p.author,p.comments,p.reactions FROM post p WHERE p.title=?')
       .bind('Timing a second lift')
       .first();
     assert.deepEqual(row, { author: 'github:4242', comments: 1, reactions: 1 });
+    const unvote = page.waitForResponse((r) => r.url().endsWith('/community/reactions') && r.request().method() === 'DELETE');
+    await postVote.click();
+    assert.equal((await unvote).status(), 200);
+    assert.equal(await postVote.getAttribute('aria-pressed'), 'false');
+    const rowAfterUnvote = await stack.db
+      .prepare('SELECT p.reactions FROM post p WHERE p.title=?')
+      .bind('Timing a second lift')
+      .first();
+    assert.equal(rowAfterUnvote.reactions, 0);
+    const commentVote = page.locator('.cm-comment-actions [data-react]').first();
+    const cVote = page.waitForResponse((r) => r.url().endsWith('/community/reactions') && r.request().method() === 'POST');
+    await commentVote.click();
+    assert.equal((await cVote).status(), 200);
+    assert.equal(await commentVote.getAttribute('aria-pressed'), 'true');
+    const cUnvote = page.waitForResponse((r) => r.url().endsWith('/community/reactions') && r.request().method() === 'DELETE');
+    await commentVote.click();
+    assert.equal((await cUnvote).status(), 200);
+    assert.equal(await commentVote.getAttribute('aria-pressed'), 'false');
+    assert.equal((await stack.db.prepare('SELECT count(*) AS n FROM reaction WHERE comment IS NOT NULL AND author=?').bind('github:4242').first()).n, 0);
     const other = await browser.newContext();
     const unauthorized = await other.request.patch(stack.url + '/community/discussions/42', {
       data: { title: 'Hidden', body: 'Cannot edit this post.' }

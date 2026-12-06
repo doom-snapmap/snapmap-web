@@ -509,13 +509,30 @@
   document.addEventListener("click",async event=>{
     const button=event.target.closest("[data-delete],[data-react]");
     if (!button || button.disabled) return;
-    if (button.dataset.react && button.getAttribute("aria-pressed") === "true") { toast("You already upvoted this."); return; }
     if (button.dataset.delete && !await confirmModal({title:"Delete this entry?",message:"Anyone viewing this discussion will see the change.",confirmLabel:"Delete",danger:true})) return;
     button.disabled=true;
     try {
       if (button.dataset.react) {
-        await api("/community/reactions","POST",{subjectId:button.dataset.react,content:"THUMBS_UP"});
-        location.reload();
+        const removing=button.getAttribute("aria-pressed")==="true";
+        const data=await api("/community/reactions",removing?"DELETE":"POST",{subjectId:button.dataset.react,content:"THUMBS_UP"});
+        const reacted=typeof data.reacted==="boolean"?data.reacted:!removing;
+        button.setAttribute("aria-pressed",reacted?"true":"false");
+        if (typeof data.count==="number") {
+          button.title=data.count+(data.count===1?" reaction":" reactions");
+          let countEl=button.querySelector(".react-count");
+          if (data.count>0) {
+            if (!countEl) {
+              countEl=document.createElement("span");
+              countEl.className="react-count";
+              countEl.setAttribute("aria-hidden","true");
+              button.appendChild(countEl);
+            }
+            countEl.textContent=String(data.count);
+          } else if (countEl) {
+            countEl.remove();
+          }
+        }
+        button.disabled=false;
       } else {
         await api(button.dataset.delete,"DELETE");
         location.assign(button.dataset.delete.startsWith("/community/discussions/")?"/community":location.pathname);

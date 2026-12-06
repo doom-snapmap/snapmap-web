@@ -1048,45 +1048,65 @@ section.connect { padding: 72px 0 84px; border-bottom: none; }
 
 .lightbox {
   position: fixed;
+  inset: 0;
   z-index: var(--z-lightbox);
-  border: 0;
-  padding: 0;
-  margin: auto;
+  width: fit-content;
+  height: fit-content;
   max-width: min(94vw, 1500px);
   max-height: 92vh;
+  margin: auto;
+  padding: 0;
+  border: 0;
   background: transparent;
   overflow: visible;
 }
 .lightbox::backdrop { background: rgba(10, 11, 13, 0.88); backdrop-filter: blur(3px); }
 .lightbox figure {
+  display: flex;
+  flex-direction: column;
+  width: fit-content;
+  max-width: 100%;
   margin: 0;
-  border: 1px solid var(--line);
-  background: var(--panel);
+  border: 1px solid var(--s-border2);
+  border-radius: 10px;
+  background: var(--s-panel);
   padding: 8px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
 }
 .lightbox img {
   display: block;
-  max-width: calc(94vw - 18px);
-  max-height: calc(92vh - 70px);
+  max-width: calc(min(94vw, 1500px) - 18px);
+  max-height: calc(92vh - 76px);
   width: auto;
   height: auto;
+  border-radius: 6px;
 }
-.lightbox figcaption { padding: 10px 6px 2px; font-size: 14px; color: var(--muted); }
+.lightbox figcaption {
+  width: 0;
+  min-width: 100%;
+  padding: 10px 6px 2px;
+  font-size: 14px;
+  color: var(--muted);
+}
 .lightbox-close {
   position: absolute;
   top: -14px;
   right: -14px;
-  width: 36px;
-  height: 36px;
-  border: 1px solid var(--line);
-  background: var(--panel);
-  color: var(--ink);
-  font-size: 18px;
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--s-border2);
+  border-radius: 8px;
+  background: var(--s-panel2);
+  color: var(--s-text);
+  font-size: 16px;
   line-height: 1;
   cursor: pointer;
-  clip-path: polygon(7px 0, 100% 0, 100% calc(100% - 7px), calc(100% - 7px) 100%, 0 100%, 0 7px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
 }
-.lightbox-close:hover { background: var(--blood); color: #fff; }
+.lightbox-close:hover { background: var(--blood); border-color: var(--blood); color: #fff; }
 
 /* ---------- changelog page ---------- */
 
