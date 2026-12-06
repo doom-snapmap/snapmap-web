@@ -6,11 +6,17 @@ See the [product connector](../docs/PRODUCT-CONNECTOR-CONTRACT.md) for the local
 
 | Module | Routes |
 |---|---|
-| accounts.js | /auth, /account, /link |
+| accounts.js | /auth, /account, /link and the account pages |
 | workshop.js | /workshop, catalog, releases, heads, reports and moderation |
 | community.js | /community, owned posts, comments, reactions, /media |
 | mods_store.js | /mods, map claims, uploads and immutable downloads |
 | worker.js | HTTP entry, CSP, CORS, static assets, /releases/latest and cron |
+
+## Accounts
+
+Sign-in uses one flow per provider: a state and a browser-bound `sp_login` cookie, then PKCE (S256) for the OAuth providers Google, Discord and GitHub, or a verified OpenID assertion for Steam. A provider is on only when it is configured, and `enabledProviders` in `site_shell.js` is the single list behind the buttons, the Sign in page and `GET /auth/providers`. Google needs `GOOGLE_CLIENT_ID` under `[vars]` in `wrangler.toml` and `npx wrangler secret put GOOGLE_CLIENT_SECRET --config api/wrangler.toml`. Create the client in the Google Cloud Console as a Web application with the authorized redirect URI `https://www.snapmapplus.com/auth/callback/google` and the scopes `openid profile`. Google tokens are used once to read the userinfo `sub`, name and picture and are never stored.
+
+`GET /auth/providers` returns `{"providers":[...]}` with a five-minute public cache; the static pages use it to show only the enabled buttons. `GET /auth/signin?return=<path>` is the no-script Sign in page, and signed-in visitors are redirected to the return path. `GET /account` is the signed-in page of subscriptions and linked PCs, and sends signed-out visitors to the Sign in page. `POST /auth/logout` replies with JSON to `fetch` callers; the header's plain form posts URL-encoded fields with a `return` path and receives a 303 redirect. `GET /link` and `POST /link` render the device-link confirmation.
 
 ## Mod store
 

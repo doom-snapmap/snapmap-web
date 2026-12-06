@@ -1,0 +1,95 @@
+/* Account surfaces on the Studio kit: Sign in, Link this PC and Your account.
+ * Layout and the few controls the kit does not cover; colour comes from the --s-* tokens. */
+
+/* ---------- centered dialog-style cards ---------- */
+.acct-center { display: grid; justify-items: center; padding-top: 20px; }
+.acct-card { width: 100%; max-width: 480px; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.35); }
+.acct-card-signin { max-width: 420px; }
+.acct-card-head { display: flex; align-items: center; gap: 12px; padding: 20px 22px 0; }
+.acct-icon {
+  display: grid; place-items: center; flex: none; width: 40px; height: 40px;
+  border-radius: 10px; background: var(--s-sel); color: var(--s-sel-text); border: 1px solid #3d5d7c;
+}
+.acct-heading { margin: 0; font-size: 20px; line-height: 1.3; font-weight: 650; }
+.acct-heading-center { text-align: center; }
+.acct-card-body { display: grid; gap: 14px; padding: 16px 22px 22px; }
+.acct-lede { margin: 0; color: var(--s-muted); font-size: 14.5px; text-wrap: pretty; }
+.acct-sub { margin: 4px 0 -2px; font-size: 15px; font-weight: 620; }
+.acct-fine { margin: 0; color: var(--s-muted); font-size: 12.5px; text-align: center; text-wrap: balance; }
+.acct-signin { justify-items: stretch; padding-top: 26px; }
+.acct-signin .acct-lede { text-align: center; }
+.acct-logo { justify-self: center; width: 48px; height: 48px; border-radius: 12px; border: 1px solid var(--s-border2); }
+.acct-form { display: grid; gap: 14px; margin: 0; }
+.acct-form .st-field { margin: 0; }
+.acct-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+
+/* the device code, recessed like a native field */
+.acct-code {
+  display: grid; place-items: center; padding: 18px 12px; border-radius: 8px;
+  color: var(--s-text); font: 600 32px/1 var(--mono); letter-spacing: 0.14em; text-indent: 0.14em;
+}
+.acct-code-input {
+  min-height: 52px; text-align: center; text-transform: uppercase;
+  font: 600 24px/1.2 var(--mono); letter-spacing: 0.14em;
+}
+.acct-code-input::placeholder { letter-spacing: 0.14em; text-transform: none; }
+.link-device-name { color: var(--s-text); font-weight: 650; }
+
+/* public key preview */
+.acct-key { padding: 10px 12px; border-radius: 6px; background: var(--s-field); border: 1px solid var(--s-border); font-size: 13px; }
+.acct-key summary { display: flex; align-items: center; gap: 8px; cursor: pointer; color: var(--s-muted); list-style-position: inside; }
+.acct-key summary code { color: var(--s-text); font-size: 13px; }
+.acct-key-full { display: block; margin-top: 8px; color: var(--s-muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.acct-as { display: flex; align-items: center; gap: 10px; margin: 0; color: var(--s-muted); font-size: 14px; }
+
+/* provider buttons inside these cards use the shared site.css treatment */
+.acct-card .provider-list { display: grid; gap: 8px; }
+
+/* ---------- avatars at 56px; sm and md come from the site stylesheet ---------- */
+.studio .avatar-lg {
+  position: relative; display: inline-grid; place-items: center; flex: none; overflow: hidden;
+  width: 56px; height: 56px; border-radius: 50%;
+  font: 700 22px/1 var(--ui); color: var(--tone, var(--s-muted));
+  background: color-mix(in srgb, var(--tone, var(--s-muted)) 16%, var(--s-panel2));
+  border: 1px solid color-mix(in srgb, var(--tone, var(--s-muted)) 32%, transparent);
+}
+.studio .avatar-lg img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
+.acct-as .avatar { position: relative; display: inline-grid; place-items: center; flex: none; overflow: hidden; width: 24px; height: 24px; border-radius: 50%; font: 700 11px/1 var(--ui); color: var(--tone, var(--s-muted)); background: color-mix(in srgb, var(--tone, var(--s-muted)) 16%, var(--s-panel2)); }
+.acct-as .avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
+
+/* ---------- Your account ---------- */
+/* the site stylesheet pads every bare section; the account sections sit in the Studio rhythm */
+.acct section { padding: 0; }
+.acct-hero { display: flex; align-items: center; gap: 18px; }
+.acct-hero .avatar-lg { width: 72px; height: 72px; font-size: 28px; }
+.acct-hero-id { min-width: 0; display: grid; gap: 4px; }
+.acct-name { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; font-size: 24px; overflow-wrap: anywhere; }
+.acct-handle { margin: 0; color: var(--s-muted); font-size: 13px; overflow-wrap: anywhere; }
+.acct-idents { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 6px; font-size: 13px; }
+.acct-pills { list-style: none; margin: 0; padding: 0; }
+.acct-pills .st-pill .ic { width: 13px; height: 13px; }
+.acct-list { list-style: none; margin: 0; padding: 0; overflow: hidden; }
+.acct-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 16px; }
+.acct-row + .acct-row { border-top: 1px solid var(--s-border); }
+.acct-row-main { min-width: 0; display: grid; gap: 3px; }
+.acct-row-title { color: var(--s-text); font-weight: 600; overflow-wrap: anywhere; }
+.studio a.acct-row-title { color: var(--s-link); }
+.studio a.acct-row-title:hover { color: var(--s-sel-text); }
+.acct-row-sub {
+  margin: 0; color: var(--s-muted); font-size: 13.5px;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.acct-fp { font-size: 12.5px; color: var(--s-muted); }
+.acct-page .st-status { margin-top: 10px; }
+
+@media (max-width: 760px) {
+  .acct-center { padding-top: 6px; }
+  .acct-card-head { padding: 18px 18px 0; }
+  .acct-card-body { padding: 14px 18px 20px; }
+  .acct-code { font-size: 26px; letter-spacing: 0.1em; text-indent: 0.1em; }
+  .acct-hero { align-items: flex-start; gap: 14px; }
+  .acct-hero .avatar-lg { width: 56px; height: 56px; font-size: 22px; }
+  .acct-name { font-size: 21px; }
+  .acct-row { align-items: flex-start; flex-wrap: wrap; }
+}
+.st-btn-danger[data-armed]:not(:disabled), .st-btn-danger[data-armed]:hover:not(:disabled) { background: var(--s-danger); border-color: var(--s-danger); color: #fff; }

@@ -5,7 +5,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Snapmap+ — the DOOM (2016) SnapMap editor, unchained</title>
+<title>Snapmap+ &mdash; the DOOM (2016) SnapMap editor, unchained</title>
 <meta name="description" content="Snapmap+ is a free, open-source mod for DOOM (2016) SnapMap: edit every entity property, bypass editor limits, place anything in the engine, and bring campaign bosses, weapons and arenas into your maps with mods that travel with the map.">
 <meta name="keywords" content="Snapmap+, snapmap plus, DOOM 2016, DOOM SnapMap, SnapMap editor, DOOM mod, DOOM modding, snapmap mod, snapmap mods, cyberdemon snapmap, spider mastermind snapmap, snapmap-plus, level editor">
 <meta name="author" content="Snapmap+ contributors">
@@ -13,22 +13,22 @@
 <link rel="icon" type="image/png" href="https://github.com/doom-snapmap.png?size=64">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Snapmap+">
-<meta property="og:title" content="Snapmap+ — the DOOM (2016) SnapMap editor, unchained">
+<meta property="og:title" content="Snapmap+ &mdash; the DOOM (2016) SnapMap editor, unchained">
 <meta property="og:description" content="A free, open-source mod that opens up DOOM (2016) SnapMap: full decl editing, no editor limits, anything the engine knows is placeable, and mods that put campaign bosses in your maps and travel with them.">
 <meta property="og:url" content="https://www.snapmapplus.com/">
 <meta property="og:image" content="https://www.snapmapplus.com/images/snapmap-window-and-doom.png">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Snapmap+ — the DOOM (2016) SnapMap editor, unchained">
-<meta name="twitter:description" content="A free, open-source mod that opens up DOOM (2016) SnapMap — full decl editing, no editor limits, and mods that bring campaign bosses into your maps.">
+<meta name="twitter:title" content="Snapmap+ &mdash; the DOOM (2016) SnapMap editor, unchained">
+<meta name="twitter:description" content="A free, open-source mod that opens up DOOM (2016) SnapMap &mdash; full decl editing, no editor limits, and mods that bring campaign bosses into your maps.">
 <meta name="twitter:image" content="https://www.snapmapplus.com/images/snapmap-window-and-doom.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Barlow:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="assets/site.css">
+<link rel="stylesheet" href="/assets/site.css">
 </head>
 <body>
 
-{% include header.html current="home" base="./" download="true" %}
+{% include header.html current="home" %}
 
 <main>
   <section class="hero">
@@ -374,36 +374,20 @@
         Want to help build it? Start with the
         <a href="https://github.com/doom-snapmap/snapmap-plus/blob/main/docs/contributing.md">contributing guide</a>.
       </p>
+
+      <p class="provenance-note" id="release-provenance">
+        <strong>Release provenance.</strong> Snapmap+'s Windows binaries &mdash; the <code>snapmap-plus.exe</code> installer
+        and the two overlay DLLs &mdash; are currently unsigned. Every release is built from source in GitHub Actions,
+        with provenance verifiable via
+        <code>gh attestation verify --repo doom-snapmap/snapmap-plus</code>.
+      </p>
     </div>
   </section>
 </main>
 
-<footer class="site-footer">
-  <div class="wrap">
-    <div class="footer-links">
-      <a href="snapmap-plus-guide.html">Guide</a>
-      <a href="changelog.html">Changelog</a>
-      <a href="https://github.com/doom-snapmap/snapmap-plus">Source on GitHub</a>
-      <a href="https://discord.gg/QEcFfxSF24" rel="noopener">Discord</a>
-      <a href="https://github.com/doom-snapmap/snapmap-plus/blob/main/LICENSE">MIT License</a>
-      <a href="privacy.html">Privacy policy</a>
-      <a href="#release-provenance">Release provenance</a>
-    </div>
-    <div id="release-provenance">
-      <strong>Release provenance.</strong> Snapmap+'s Windows binaries &mdash; the <code>snapmap-plus.exe</code> installer
-      and the two overlay DLLs &mdash; are currently unsigned. Every release is built from source in GitHub Actions,
-      with provenance verifiable via
-      <code>gh attestation verify --repo doom-snapmap/snapmap-plus</code>.
-    </div>
-    <div>
-      Snapmap+ is an open-source recreation, built from our own research, of the original
-      <strong>SnapHak</strong> tool. Not affiliated with id Software or Bethesda.
-      DOOM is a trademark of id Software LLC.
-    </div>
-  </div>
-</footer>
+{% include footer.html %}
 
-<script src="assets/site.js" defer></script>
-<script src="assets/ghost.js" defer></script>
+<script src="/assets/site.js" defer></script>
+<script src="/assets/ghost.js" defer></script>
 </body>
 </html>

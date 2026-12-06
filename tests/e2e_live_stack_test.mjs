@@ -155,8 +155,9 @@ test('website and product connector on live loopback HTTP', async (t) => {
       assert.match(html, /og:title" content="Building a lift"/);
       assert.match(html, /twitter:card/);
     });
-    await t.test('all three identity exchanges, one-use browser state, session cookie and origin check', async () => {
+    await t.test('all four identity exchanges, one-use browser state, session cookie and origin check', async () => {
       for (const [provider, subject] of [
+        ['google', '109876543210987654321'],
         ['steam', '76561198000000042'],
         ['discord', '314159'],
         ['github', '4242']
@@ -274,6 +275,10 @@ test('website and product connector on live loopback HTTP', async (t) => {
         'Download ZIP'
       ])
         assert.ok(html.includes(token), token);
+      const catalogHtml = await (await get('/workshop?q=elevator&tag=mechanism')).text();
+      for (const token of ['Mod Workshop', 'href="/workshop/foundry-lift"', 'name="sort"', 'Clear filters', 'role="search"'])
+        assert.ok(catalogHtml.includes(token), token);
+      assert.ok(html.includes('class="st-crumbs"') && html.includes('data-signin-open'));
       const red = await get(base + '/download', { redirect: 'manual' });
       assert.equal(red.status, 302);
       const archive = await fetch(new URL(red.headers.get('location'), url));

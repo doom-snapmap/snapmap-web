@@ -6,7 +6,7 @@ Run this from the snapmap-web worktree in PowerShell. Node, npm and Python 3 are
 .\scripts\start_local_stack.ps1
 ~~~
 
-Use http://127.0.0.1:8787 as the base for **both** the browser and product. GET /health returns {"ok":true}. The launcher applies SQL migrations and uses local workerd, D1, SQLite Durable Objects, KV, R2 and a loopback identity simulator. It defaults to GitHub test identity 4242. No GitHub/Discord credentials or Steam API key are needed. Keep the console running. Ctrl+C stops it; restarting uses the same build/standby data. Use -Port 8790 for a second port with the standby server stopped. To preload the historical discussion before startup:
+Use http://127.0.0.1:8787 as the base for **both** the browser and product. GET /health returns {"ok":true}. The launcher applies SQL migrations and uses local workerd, D1, SQLite Durable Objects, KV, R2 and a loopback identity simulator. It defaults to GitHub test identity 4242, and a Google test identity (subject 109876543210987654321) is offered on the same consent page. No Google/GitHub/Discord credentials or Steam API key are needed. Keep the console running. Ctrl+C stops it; restarting uses the same build/standby data. Use -Port 8790 for a second port with the standby server stopped. To preload the historical discussion before startup:
 
 ~~~powershell
 node scripts/migrate_discussions.mjs --fixture tests/community_fixture.json
@@ -53,10 +53,10 @@ Sign these bytes with the same key implementation used for store v1. When using 
 ## Link and subscribe
 
 1. Signed POST /account/device/start with {"name":"Desktop PC"}. Expect 200 {"user_code":"ABCD-EFGH","device_code":"<64 hex>","expires":<Unix seconds>,"verification_uri":"http://127.0.0.1:8787/link?code=ABCD-EFGH","interval":5}. A new start for the same key supersedes its prior code. Hold the device code in memory.
-2. Open verification_uri. Sign in through /auth/login/steam, /auth/login/discord or /auth/login/github. The browser confirms the code, name and public key using POST /link with URL-encoded code. Cookies use HttpOnly, Secure and SameSite=Lax. The production session has Domain=.snapmapplus.com. On loopback the cookie is host-only. Browser writes include an allowed Origin. Native requests use the key.
+2. Open verification_uri. Sign in through /auth/login/google, /auth/login/steam, /auth/login/discord or /auth/login/github; GET /auth/providers lists the ones enabled, and GET /auth/signin?return=<path> renders them as a page. The browser confirms the code, name and public key using POST /link with URL-encoded code. Cookies use HttpOnly, Secure and SameSite=Lax. The production session has Domain=.snapmapplus.com. On loopback the cookie is host-only. Browser writes include an allowed Origin. Native requests use the key.
 3. Signed POST /account/device/poll with {"device_code":"<64 hex>"} returns 200 {"state":"pending"} or {"state":"linked"}. Poll every five seconds for at most ten minutes. Expired or wrong-key codes return 410. GET /account/devices and POST /account/device/unlink {"key":"<point>"} use a browser session. Unlink immediately revokes that key.
 4. GET /account/subscriptions, signed or with a cookie, returns {"subscriptions":[{"mod":"liftpack","state":"subscribed","changed_at":1760000000000}]}. POST the same shape with at most 256 changes per call. Unix **milliseconds** order changes per account and mod. "unsubscribed" persists as a tombstone and wins equal timestamps. The response contains the merged list. Signed-out subscriptions stay local.
-5. Browser GET /auth/me returns the account's id, handle, display, avatar, role, state and creation time. POST /auth/logout invalidates the session and expires the cookie.
+5. Browser GET /auth/me returns the account's id, handle, display, avatar, role, state and creation time. POST /auth/logout invalidates the session and expires the cookie; it replies with JSON, or with a 303 to the form's return path for a URL-encoded form post. GET /account shows the signed-in account's subscriptions and linked PCs.
 
 ## Upload and Claim First
 

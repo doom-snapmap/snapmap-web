@@ -660,6 +660,36 @@ export async function reconcileWorkshop(env) {
     }
   }
 }
+// Display-only data for the HTML pages (author, media, popular tags). Loaded after a
+// cache miss with separate queries so the JSON API shapes stay unchanged.
+async function pageExtras(db, slug, data) {
+  if (slug) {
+    if (data.state === 'removed') return {};
+    const [author, media] = await Promise.all([
+      first(db, 'SELECT id,display,handle,avatar,role FROM account WHERE id=?', data.owner),
+      rows(db, 'SELECT key,kind,position FROM mod_media WHERE mod=? ORDER BY position,key', data.id)
+    ]);
+    return { author: author || null, media };
+  }
+  const ids = data.mods.map((m) => m.id);
+  const [covers, totals, topTags] = await Promise.all([
+    ids.length
+      ? rows(
+          db,
+          "SELECT mod,key FROM mod_media WHERE kind='image' AND mod IN (SELECT value FROM json_each(?)) ORDER BY position,key",
+          JSON.stringify(ids)
+        )
+      : [],
+    first(db, "SELECT COUNT(*) AS n,COALESCE(SUM(subscribers),0) AS subscriptions FROM mod WHERE state='listed'"),
+    rows(
+      db,
+      "SELECT value AS tag,COUNT(*) AS n FROM mod,json_each(mod.tags) WHERE mod.state='listed' GROUP BY value ORDER BY n DESC,value LIMIT 12"
+    )
+  ]);
+  const cover = {};
+  for (const c of covers) if (!Object.hasOwn(cover, c.mod)) cover[c.mod] = c.key;
+  return { cover, total: totals?.n || 0, subscriptions: totals?.subscriptions || 0, topTags };
+}
 async function publicHtml(req, env, ctx, slug) {
   const source = new URL(req.url);
   const url = new URL(source.pathname, source.origin);
@@ -679,7 +709,7 @@ async function publicHtml(req, env, ctx, slug) {
     if (hit) return hit;
   }
   const data = slug ? await detail(env.DB, slug) : await browse(env.DB, url);
-  const response = workshopPage(url, slug, data, account);
+  const response = workshopPage(url, slug, data, account, env, await pageExtras(env.DB, slug, data));
   if (cache && response.status === 200) ctx.waitUntil(cache.put(key.toString(), response.clone()));
   return response;
 }

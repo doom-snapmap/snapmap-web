@@ -1,5 +1,6 @@
-/* Shared download links, screenshot lightbox, guide navigation, mobile menu and
- * the changelog. Start each feature only when its markup exists.
+/* Shared download links, screenshot lightbox, guide navigation, mobile menu, the
+ * account menu and sign-in dialog (every page) and the changelog. Start each
+ * feature only when its markup exists.
  * Release notes come from the product's published GitHub Releases: each body is
  * the reviewed CHANGELOG.md entry for that tag, in the changelog grammar
  * (headline, summary, New/Improved/Fixed groups, collapsed line). */
@@ -193,10 +194,228 @@
     });
 
     // widening back to the desktop layout resets state
-    var mq = window.matchMedia("(min-width: 761px)");
+    var mq = window.matchMedia("(min-width: 961px)");
     var onChange = function (e) { if (e.matches) setOpen(false); };
     if (mq.addEventListener) mq.addEventListener("change", onChange);
     else if (mq.addListener) mq.addListener(onChange);
+  }
+
+
+  /* ---------- 4b. account slot, sign-in dialog, account menu, avatars ---------- */
+
+  /* Static icon markup, the same strings icon() in api/site_shell.js renders. */
+  var ICON_OPEN = '<svg class="ic ICLASS" viewBox="0 0 24 24" width="16" height="16" fill="none" ' +
+    'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">';
+  var ICON_PATHS = {
+    "chevron-down": '<path d="m6 9 6 6 6-6"/>',
+    "log-out": '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
+    layers: '<path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/>' +
+      '<path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
+    monitor: '<rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/>'
+  };
+  var TONES = ["gold", "violet", "blue", "teal", "green", "rust", "module"];
+
+  function svgIcon(name, cls) {
+    var holder = document.createElement("template");
+    holder.innerHTML = ICON_OPEN.replace("ic ICLASS", cls ? "ic " + cls : "ic") + ICON_PATHS[name] + "</svg>";
+    return holder.content.firstChild;
+  }
+
+  function el(tag, attrs, children) {
+    var node = document.createElement(tag);
+    Object.keys(attrs || {}).forEach(function (k) { node.setAttribute(k, attrs[k]); });
+    (children || []).forEach(function (c) {
+      node.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
+    });
+    return node;
+  }
+
+  /* Same tint as tone() in api/site_shell.js. */
+  function toneOf(seed) {
+    var h = 0;
+    Array.from(String(seed == null ? "" : seed)).forEach(function (c) {
+      h = (h * 31 + c.codePointAt(0)) >>> 0;
+    });
+    return TONES[h % TONES.length];
+  }
+
+  /* Same markup as avatar() in api/site_shell.js; names and URLs only via textContent/setAttribute. */
+  function avatarNode(person, size) {
+    var name = String(person.display || person.name || person.handle || "?");
+    var initial = (Array.from(name.trim())[0] || "?").toUpperCase();
+    var node = el("span", {
+      "class": "avatar avatar-" + size + " tone-" + toneOf(person.id || name),
+      "aria-hidden": "true"
+    }, [initial]);
+    var src = String(person.avatar || person.avatarUrl || "");
+    if (/^https:\/\//.test(src)) {
+      node.appendChild(el("img", { src: src, alt: "", loading: "lazy", referrerpolicy: "no-referrer" }));
+    }
+    return node;
+  }
+
+  /* Same markup as accountMenu() in api/site_shell.js. */
+  function accountMenuNode(account) {
+    var name = String(account.display || account.handle || "");
+    var back = location.pathname + location.search;
+    var summary = el("summary", { "class": "account-trigger" }, [
+      avatarNode(account, "sm"),
+      el("span", { "class": "account-name" }, [name])
+    ]);
+    if (account.role === "mod" || account.role === "admin") {
+      summary.appendChild(el("span", { "class": "role-badge" }, ["MOD"]));
+    }
+    summary.appendChild(svgIcon("chevron-down", "ic-chevron"));
+
+    var head = el("div", { "class": "account-pop-head" }, [
+      avatarNode(account, "md"),
+      el("div", { "class": "account-pop-id" }, [
+        el("span", { "class": "account-pop-name" }, [name]),
+        el("span", { "class": "account-pop-handle" }, [String(account.handle || "")])
+      ])
+    ]);
+    var links = el("nav", { "class": "account-pop-links", "aria-label": "Account" }, [
+      el("a", { href: "/account#subscriptions" }, [svgIcon("layers"), "Subscriptions"]),
+      el("a", { href: "/account#devices" }, [svgIcon("monitor"), "Linked PCs"])
+    ]);
+    var form = el("form", {
+      "class": "account-signout-form", method: "post", action: "/auth/logout", "data-logout-form": ""
+    }, [
+      el("input", { type: "hidden", name: "return", value: back }),
+      el("button", { "class": "account-signout", type: "submit" }, [svgIcon("log-out"), "Sign out"])
+    ]);
+    return el("details", { "class": "account-menu" }, [
+      summary,
+      el("div", { "class": "account-pop" }, [head, links, form])
+    ]);
+  }
+
+  /* Static pages ship the signed-out slot; GET /auth/me swaps in the account menu. */
+  function hydrateAccount() {
+    var slot = document.querySelector("[data-account-slot][data-hydrate]");
+    if (!slot) return;
+    function done() { slot.removeAttribute("data-hydrate"); }
+    fetch("/auth/me", { credentials: "same-origin", headers: { Accept: "application/json" } })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (account) {
+        if (!account || !account.id) return;
+        slot.textContent = "";
+        slot.appendChild(accountMenuNode(account));
+        var dialog = document.getElementById("signin-dialog");
+        if (dialog && dialog.parentNode) dialog.parentNode.removeChild(dialog);
+      })
+      .catch(function () { /* keep the sign-in link */ })
+      .then(done);
+  }
+
+  function refreshProviders() {
+    var dialog = document.getElementById("signin-dialog");
+    if (!dialog) return;
+    fetch("/auth/providers", { credentials: "same-origin" })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (!data || !Array.isArray(data.providers)) return;
+        dialog.querySelectorAll(".provider-btn[data-provider]").forEach(function (a) {
+          a.hidden = data.providers.indexOf(a.getAttribute("data-provider")) < 0;
+        });
+      })
+      .catch(function () { /* keep the server-rendered set */ });
+  }
+
+  function safeReturn(value) {
+    if (
+      typeof value !== "string" ||
+      value.charAt(0) !== "/" ||
+      value.charAt(1) === "/" ||
+      /[\\\s\x00-\x1f\x7f]/.test(value)
+    )
+      return null;
+    try {
+      var u = new URL(value, location.origin);
+      if (u.origin === location.origin && u.pathname.charAt(0) === "/" && u.pathname.charAt(1) !== "/")
+        return u.pathname + u.search + u.hash;
+    } catch (err) {
+      /* ignore */
+    }
+    return null;
+  }
+
+  function initSignin() {
+    var dialog = document.getElementById("signin-dialog");
+    if (!dialog || typeof dialog.showModal !== "function") return;
+
+    document.addEventListener("click", function (e) {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      var trigger = e.target.closest && e.target.closest("[data-signin-open]");
+      if (!trigger || !document.body.contains(dialog)) return;
+      e.preventDefault();
+      var back = null;
+      try { back = safeReturn(new URL(trigger.href, location.href).searchParams.get("return")); } catch (err) { back = null; }
+      back = back || location.pathname + location.search;
+      dialog.querySelectorAll(".provider-btn[data-provider]").forEach(function (a) {
+        var base = (a.getAttribute("href") || "").split("?")[0];
+        a.setAttribute("href", base + "?return=" + encodeURIComponent(back));
+      });
+      var header = document.querySelector(".site-header");
+      if (header && header.classList.contains("nav-open")) {
+        header.classList.remove("nav-open");
+        var toggle = header.querySelector(".nav-toggle");
+        if (toggle) toggle.setAttribute("aria-expanded", "false");
+      }
+      if (!dialog.open) dialog.showModal();
+    });
+
+    dialog.addEventListener("click", function (e) {
+      if (e.target === dialog) dialog.close(); // backdrop click
+    });
+    refreshProviders();
+  }
+
+  function initAccountMenu() {
+    function openMenu() { return document.querySelector(".account-menu[open]"); }
+    document.addEventListener("click", function (e) {
+      var menu = openMenu();
+      if (menu && !menu.contains(e.target)) menu.removeAttribute("open");
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key !== "Escape") return;
+      var menu = openMenu();
+      if (!menu) return;
+      menu.removeAttribute("open");
+      var summary = menu.querySelector("summary");
+      if (summary) summary.focus();
+    });
+    document.addEventListener("submit", function (e) {
+      var form = e.target;
+      if (!form || !form.matches || !form.matches("[data-logout-form]")) return;
+      e.preventDefault();
+      fetch("/auth/logout", { method: "POST", credentials: "same-origin", headers: { Accept: "application/json" } })
+        .then(function (r) {
+          if (!r.ok) throw new Error("logout " + r.status);
+          location.reload();
+        })
+        .catch(function () { form.submit(); });
+    });
+  }
+
+  /* An avatar image that fails to load leaves the initial. */
+  function initAvatars() {
+    function watch(img) {
+      function drop() { if (img.parentNode) img.parentNode.removeChild(img); }
+      if (img.complete && img.currentSrc && img.naturalWidth === 0) { drop(); return; }
+      img.addEventListener("error", drop, { once: true });
+    }
+    function scan(root) {
+      if (root.nodeType !== 1) return;
+      if (root.matches && root.matches(".avatar img")) watch(root);
+      root.querySelectorAll(".avatar img").forEach(watch);
+    }
+    scan(document.body);
+    if (typeof MutationObserver === "function") {
+      new MutationObserver(function (records) {
+        records.forEach(function (r) { r.addedNodes.forEach(scan); });
+      }).observe(document.body, { childList: true, subtree: true });
+    }
   }
 
   /* ---------- 5. changelog ---------- */
@@ -377,6 +596,10 @@
     initLightbox();
     initToc();
     initNav();
+    initAvatars();
+    initSignin();
+    initAccountMenu();
+    hydrateAccount();
     initChangelog();
   }
 

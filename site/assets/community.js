@@ -38,7 +38,8 @@
   };
 
   function ic(name, cls) {
-    return '<svg class="ic' + (cls ? " " + cls : "") + '" viewBox="0 0 24 24" aria-hidden="true">' + ICONS[name] + "</svg>";
+    return '<svg class="ic' + (cls ? " " + cls : "") + '" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" ' +
+      'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICONS[name] + "</svg>";
   }
 
   var modalEl = null;
@@ -46,7 +47,7 @@
   function buildModal() {
     if (modalEl) return modalEl;
     modalEl = document.createElement("dialog");
-    modalEl.className = "smp-modal";
+    modalEl.className = "st-dialog smp-modal";
     document.body.appendChild(modalEl);
     return modalEl;
   }
@@ -56,16 +57,18 @@
     var dlg = buildModal();
     return new Promise(function (resolve) {
       dlg.innerHTML =
-        '<div class="modal-body">' +
-          '<h3 class="modal-title' + (opts.danger ? " is-danger" : "") + '">' +
-            ic(opts.danger ? "alert" : "check") + esc(opts.title) + "</h3>" +
+        '<div class="st-dialog-head">' +
+          '<h2 class="modal-title' + (opts.danger ? " is-danger" : "") + '">' +
+            ic(opts.danger ? "alert" : "check") + esc(opts.title) + "</h2>" +
+        "</div>" +
+        '<div class="st-dialog-body">' +
           (opts.message ? '<p class="modal-msg">' + esc(opts.message) + "</p>" : "") +
-          (opts.input ? '<input type="text" placeholder="' + esc(opts.input.placeholder || "") +
+          (opts.input ? '<input class="st-input" type="text" placeholder="' + esc(opts.input.placeholder || "") +
             '" value="' + esc(opts.input.value || "") + '" aria-label="' + esc(opts.title) + '">' : "") +
         "</div>" +
-        '<div class="modal-actions">' +
-          '<button class="btn btn-ghost" type="button" data-m-cancel>' + esc(opts.cancelLabel || "Cancel") + "</button>" +
-          '<button class="btn ' + (opts.danger ? "btn-danger" : "btn-primary") + '" type="button" data-m-ok>' +
+        '<div class="st-dialog-foot">' +
+          '<button class="st-btn st-btn-secondary" type="button" data-m-cancel>' + esc(opts.cancelLabel || "Cancel") + "</button>" +
+          '<button class="st-btn ' + (opts.danger ? "st-btn-solid-danger" : "st-btn-primary") + '" type="button" data-m-ok>' +
             esc(opts.confirmLabel || "OK") + "</button>" +
         "</div>";
 
@@ -268,7 +271,7 @@
     });
 
     var area = document.createElement("div");
-    area.className = "rte-area";
+    area.className = "rte-area st-md";
     area.contentEditable = "true";
     area.setAttribute("data-placeholder", opts.placeholder || "Write here...");
     if (opts.initialHTML) area.innerHTML = opts.initialHTML;
@@ -296,14 +299,14 @@
       if (opts.cancel) {
         cancelBtn = document.createElement("button");
         cancelBtn.type = "button";
-        cancelBtn.className = "btn btn-ghost";
+        cancelBtn.className = "st-btn st-btn-ghost";
         cancelBtn.textContent = opts.cancel.label || "Cancel";
         cancelBtn.addEventListener("click", function () { opts.cancel.onClick(); });
         footer.appendChild(cancelBtn);
       }
       submitBtn = document.createElement("button");
       submitBtn.type = "button";
-      submitBtn.className = "btn btn-primary";
+      submitBtn.className = "st-btn st-btn-primary";
       submitBtn.textContent = opts.submit.label;
       submitBtn.addEventListener("click", function () { opts.submit.onClick(); });
       footer.appendChild(submitBtn);
@@ -501,16 +504,12 @@
       }
     });
   }
-  document.querySelector("[data-logout]")?.addEventListener("click", async function () {
-    this.disabled=true;
-    try { await api("/auth/logout","POST"); location.reload(); }
-    catch (error) { this.disabled=false; toast(error.message,true); }
-  });
   document.querySelectorAll("[data-compose]").forEach(bindForm);
   document.querySelectorAll(".post-body,.comment-body").forEach(enhanceVideos);
   document.addEventListener("click",async event=>{
     const button=event.target.closest("[data-delete],[data-react]");
     if (!button || button.disabled) return;
+    if (button.dataset.react && button.getAttribute("aria-pressed") === "true") { toast("You already upvoted this."); return; }
     if (button.dataset.delete && !await confirmModal({title:"Delete this entry?",message:"Anyone viewing this discussion will see the change.",confirmLabel:"Delete",danger:true})) return;
     button.disabled=true;
     try {

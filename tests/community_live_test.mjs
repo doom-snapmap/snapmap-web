@@ -58,7 +58,7 @@ test('Community migration, SSR, sign-in, authorship, Turnstile forms, comments a
     page.on('pageerror', (error) => errors.push(error.message));
     await page.route('https://api.snapmapplus.com/media/**', (route) => route.abort());
     await page.goto(stack.url + '/community/42');
-    await page.getByRole('link', { name: 'Sign in with GitHub' }).click();
+    await page.getByRole('link', { name: 'Continue with GitHub' }).click();
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await page.waitForURL(stack.url + '/community/42');
     assert.ok(

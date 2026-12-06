@@ -1,6 +1,17 @@
 import { readBody, readJsonObject } from './request_body.js';
 import { authOf, verifyBody } from './mods_publisher.js';
-import { escapeHtml } from './markdown.js';
+import { escapeHtml as e } from './markdown.js';
+import {
+  renderPage,
+  htmlResponse,
+  providerButtons,
+  enabledProviders,
+  icon,
+  brandIcon,
+  avatar,
+  PROVIDERS,
+  LOGO
+} from './site_shell.js';
 
 const SITE = 'https://www.snapmapplus.com';
 const STEAM = 'https://steamcommunity.com/openid/login';
@@ -52,10 +63,18 @@ function setCookie(req, env, name, value, age) {
   );
 }
 function returnPath(path) {
-  if (!path || !path.startsWith('/') || path.length > 1800 || /[\\\s\x00-\x1f]/.test(path)) return '/workshop';
+  if (
+    !path ||
+    !path.startsWith('/') ||
+    path.startsWith('//') ||
+    path.length > 1800 ||
+    /[\\\s\x00-\x1f\x7f]/.test(path)
+  )
+    return '/workshop';
   try {
     const u = new URL(path, SITE);
-    if (u.origin === SITE && !path.startsWith('//')) return u.pathname + u.search + u.hash;
+    const resolved = u.pathname + u.search + u.hash;
+    if (u.origin === SITE && resolved.startsWith('/') && !resolved.startsWith('//')) return resolved;
   } catch {
     /* Use Workshop if the supplied URL cannot be parsed. */
   }
@@ -109,6 +128,15 @@ function config(provider, env) {
       profile: 'https://api.github.com/user',
       scope: 'read:user'
     };
+  if (provider === 'google')
+    return {
+      id: env.GOOGLE_CLIENT_ID,
+      secret: env.GOOGLE_CLIENT_SECRET,
+      authorize: 'https://accounts.google.com/o/oauth2/v2/auth',
+      token: 'https://oauth2.googleapis.com/token',
+      profile: 'https://openidconnect.googleapis.com/v1/userinfo',
+      scope: 'openid profile'
+    };
   if (provider === 'discord')
     return {
       id: env.DISCORD_CLIENT_ID,
@@ -123,7 +151,8 @@ function config(provider, env) {
 }
 async function login(req, env, provider, url) {
   const cfg = config(provider, env);
-  if (cfg && (!cfg.id || !cfg.secret)) fail(503, 'provider_unconfigured');
+  // enabledProviders is the one truth for which sign-in buttons exist and which logins run.
+  if (!enabledProviders(env).includes(provider)) fail(503, 'provider_unconfigured');
   const site = origin(req, env);
   if (new URL(req.url).origin !== site) return go(site + url.pathname + url.search);
   const state = random(),
@@ -182,6 +211,22 @@ async function steamProfile(params, expected) {
   if (!verified.ok || !/^is_valid:true\r?$/m.test(await verified.text())) fail(401, 'invalid_steam_assertion');
   return { id: claimed[1], display: 'Steam ' + claimed[1], avatar: '' };
 }
+// OIDC userinfo. The subject is an opaque string, so it has its own check; the picture is kept
+// only as an https URL. The access token never leaves oauthProfile and is neither stored nor logged.
+function googleProfile(user) {
+  const id = typeof user?.sub === 'string' ? user.sub : '';
+  if (!/^[0-9A-Za-z_-]{1,255}$/.test(id)) fail(401, 'provider_identity');
+  const text = (v) => (typeof v === 'string' ? v.trim() : '');
+  let pictureUrl = '';
+  try {
+    const picture = new URL(text(user.picture));
+    if (picture.protocol === 'https:' && !picture.username && !picture.password && picture.href.length <= 2048)
+      pictureUrl = picture.href;
+  } catch {
+    /* A missing or malformed picture leaves the initial-letter avatar. */
+  }
+  return { id, display: (text(user.name) || text(user.given_name) || 'Google user').slice(0, 128), avatar: pictureUrl };
+}
 async function oauthProfile(cfg, provider, code, redirect, attempt) {
   if (!code || code.length > 2048) fail(401, 'authorization_code');
   const response = await fetch(cfg.token, {
@@ -198,14 +243,17 @@ async function oauthProfile(cfg, provider, code, redirect, attempt) {
     })
   });
   if (!response.ok) fail(401, 'authorization_code');
-  const token = (await response.json()).access_token;
+  const tokenBody = await response.json().catch(() => null);
+  const token = tokenBody?.access_token;
   if (typeof token !== 'string' || !token) fail(401, 'authorization_code');
   const profile = await fetch(cfg.profile, {
     redirect: 'manual',
     headers: { Authorization: 'Bearer ' + token, 'User-Agent': 'Snapmap-Website', Accept: 'application/json' }
   });
   if (!profile.ok) fail(401, 'provider_identity');
-  const user = await profile.json();
+  const user = await profile.json().catch(() => null);
+  if (!user || typeof user !== 'object') fail(401, 'provider_identity');
+  if (provider === 'google') return googleProfile(user);
   const id = String(user.id);
   if (!/^[0-9]{1,22}$/.test(id)) fail(401, 'provider_identity');
   return {
@@ -221,6 +269,7 @@ async function oauthProfile(cfg, provider, code, redirect, attempt) {
 }
 async function callback(req, env, provider, url) {
   const cfg = config(provider, env);
+  if (!enabledProviders(env).includes(provider)) fail(503, 'provider_unconfigured');
   const state = url.searchParams.get('state'),
     browser = cookie(req, 'sp_login');
   if (
@@ -301,20 +350,56 @@ async function poll(req, env) {
   if (!link) fail(410, 'device_code_expired');
   return json({ state: link.account && link.owner === link.account && link.revoked === null ? 'linked' : 'pending' });
 }
-function page(title, body) {
-  return new Response(
-    '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' +
-      title +
-      ' | Snapmap+</title><link rel="stylesheet" href="/assets/site.css"><link rel="stylesheet" href="/assets/workshop.css"></head>' +
-      '<body><header class="site-header"><div class="wrap"><a class="wordmark" href="/">Snapmap<span class="plus">+</span></a>' +
-      '<nav aria-label="Site"><a href="/workshop">Workshop</a><a href="/community">Community</a></nav></div></header>' +
-      '<main class="wrap ws-main device-link"><h1>' +
-      title +
-      '</h1>' +
-      body +
-      '</main></body></html>',
-    { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } }
+// ---------- Studio pages: Sign in, Link this PC and Your account ----------
+const FINGERPRINT = 16;
+function view(req, env, url, account, { status = 200, ...page }) {
+  return htmlResponse(
+    renderPage({
+      styles: ['/assets/account.css'],
+      robots: 'noindex',
+      bodyClass: 'acct',
+      current: '',
+      account,
+      url,
+      env,
+      ...page
+    }),
+    { status }
   );
+}
+function dialogCard({ id, iconName, heading, body }) {
+  return (
+    '<div class="st-wrap acct-center"><div class="st-panel acct-card acct-card-link" role="group" aria-labelledby="' +
+    id +
+    '"><header class="acct-card-head"><span class="acct-icon">' +
+    icon(iconName, 'ic-lg') +
+    '</span><h1 class="acct-heading" id="' +
+    id +
+    '">' +
+    heading +
+    '</h1></header><div class="acct-card-body">' +
+    body +
+    '</div></div></div>'
+  );
+}
+function signinPage(req, env, url, back) {
+  const to = new URL(back, SITE);
+  const body =
+    '<div class="st-wrap acct-center"><div class="st-panel acct-card acct-card-signin" role="group" aria-labelledby="signin-heading">' +
+    '<div class="acct-card-body acct-signin"><img class="acct-logo" src="' +
+    LOGO +
+    '" alt="" width="48" height="48"><h1 class="acct-heading acct-heading-center" id="signin-heading">Sign in to Snapmap+</h1>' +
+    '<p class="acct-lede">Subscribe to Workshop mods, post in Community and link your PCs. One account works on the website and in the app.</p>' +
+    providerButtons(enabledProviders(env), back) +
+    '<p class="acct-fine">We keep only your provider ID, public name and avatar. <a href="/privacy.html">Privacy policy</a></p></div></div></div>';
+  return view(req, env, to, null, {
+    title: 'Sign in',
+    description: 'Sign in to Snapmap+ with Google, Steam, Discord or GitHub.',
+    main: body
+  });
+}
+function deviceCode(code) {
+  return '<div class="acct-code st-inset" role="group" aria-label="Device code"><span class="mono">' + e(code) + '</span></div>';
 }
 async function linkPage(req, env, url) {
   let code = url.searchParams.get('code') || '';
@@ -331,40 +416,193 @@ async function linkPage(req, env, url) {
       ).bind(now(), now(), code, user.id, now())
     ]);
     if (!result[0].meta.changes || !result[1].meta.changes) fail(409, 'code_unavailable');
-    return page('PC linked', '<p>Return to Snapmap+ on this PC.</p>');
+    return view(req, env, url, user, {
+      title: 'PC linked',
+      main: dialogCard({
+        id: 'link-title',
+        iconName: 'check-circle',
+        heading: 'PC linked',
+        body:
+          '<p class="acct-lede">Return to Snapmap+ on this PC. It finishes linking on its own within a few seconds.</p>' +
+          '<div class="acct-actions"><a class="st-btn st-btn-primary st-btn-lg" href="/workshop">' +
+          icon('layers') +
+          'Browse the Workshop</a></div>'
+      })
+    });
   }
+  const account = await optionalSession(req, env);
   if (!code)
-    return page(
-      'Link this PC',
-      '<form class="ws-search"><label>Device code <input name="code" maxlength="9" required></label><button class="btn btn-primary">Continue</button></form>'
-    );
+    return view(req, env, url, account, {
+      title: 'Link this PC',
+      main: dialogCard({
+        id: 'link-title',
+        iconName: 'monitor',
+        heading: 'Link this PC to Snapmap+',
+        body:
+          '<p class="acct-lede">Enter the code that Snapmap+ shows on your PC. Linking lets the app sync your Workshop subscriptions and publish mods under your account.</p>' +
+          '<form class="acct-form" method="get" action="/link"><div class="st-field"><label class="st-label" for="link-code">Device code</label>' +
+          '<input class="st-input acct-code-input" id="link-code" name="code" type="text" maxlength="9" required placeholder="XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false">' +
+          '<span class="st-hint">Eight letters and numbers, for example K7QM-4XHD.</span></div>' +
+          '<button class="st-btn st-btn-primary st-btn-lg st-btn-block" type="submit">Continue</button></form>'
+      })
+    });
   code = code.toUpperCase().trim();
   if (!/^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(code)) fail(400, 'device_code');
   const row = await env.DB.prepare('SELECT name,key FROM device_link WHERE user_code=? AND expires>?')
     .bind(code, now())
     .first();
   if (!row) fail(410, 'device_code_expired');
-  const next = encodeURIComponent('/link?code=' + code);
-  if (!(await optionalSession(req, env)))
-    return page(
-      'Link this PC',
-      '<p>Sign in to confirm your device.</p>' +
-        ['Steam', 'Discord', 'GitHub']
-          .map(
-            (s) => '<p><a class="btn btn-ghost" href="/auth/login/' + s.toLowerCase() + '?return=' + next + '">Sign in with ' + s + '</a></p>'
-          )
-          .join('')
-    );
-  return page(
-    'Link this PC',
-    '<p>Confirm that you requested this link for <strong>' +
-      escapeHtml(row.name) +
-      '</strong>.</p><p>Key <code>' +
-      escapeHtml(row.key) +
-      '</code></p><form method="post"><input name="code" type="hidden" value="' +
-      code +
-      '"><button class="btn btn-primary">Confirm PC</button></form>'
-  );
+  if (!account)
+    return view(req, env, url, null, {
+      title: 'Link this PC',
+      main: dialogCard({
+        id: 'link-title',
+        iconName: 'monitor',
+        heading: 'Link this PC to Snapmap+',
+        body:
+          '<p class="acct-lede">A PC is asking to link to your account. Check that this is the code Snapmap+ shows on your screen.</p>' +
+          deviceCode(code) +
+          '<h2 class="acct-sub">Sign in to confirm this PC</h2>' +
+          providerButtons(enabledProviders(env), '/link?code=' + code)
+      })
+    });
+  const key = String(row.key);
+  return view(req, env, url, account, {
+    title: 'Link this PC',
+    main: dialogCard({
+      id: 'link-title',
+      iconName: 'monitor',
+      heading: 'Link this PC to Snapmap+',
+      body:
+        '<p class="acct-lede">Confirm that you requested this link for <strong class="link-device-name">' +
+        e(row.name) +
+        '</strong>.</p>' +
+        deviceCode(code) +
+        '<details class="acct-key"><summary><span class="st-muted">Public key</span> <code title="' +
+        e(key) +
+        '">' +
+        e(key.slice(0, FINGERPRINT)) +
+        '&hellip;</code></summary><code class="acct-key-full">' +
+        e(key) +
+        '</code></details>' +
+        '<p class="acct-as">' +
+        avatar(account, 'sm') +
+        '<span>Signed in as <span class="st-strong">' +
+        e(account.display || account.handle) +
+        '</span></span></p>' +
+        '<form class="acct-form" method="post" action="/link"><input name="code" type="hidden" value="' +
+        e(code) +
+        '"><div class="acct-actions"><button class="st-btn st-btn-primary st-btn-lg" type="submit">Confirm PC</button>' +
+        '<a class="st-btn st-btn-secondary st-btn-lg" href="/">Cancel</a></div></form>'
+    })
+  });
+}
+const day = (seconds) => new Date(seconds * 1000).toISOString().slice(0, 10);
+async function accountPage(req, env, url) {
+  const account = await optionalSession(req, env);
+  if (!account) return go('/auth/signin?return=/account');
+  const [identities, subs, devices] = await Promise.all([
+    env.DB.prepare('SELECT provider,created FROM identity WHERE account=? ORDER BY created,provider').bind(account.id).all(),
+    env.DB.prepare(
+      "SELECT m.slug,m.name,m.summary,m.state FROM subscription s JOIN mod m ON m.id=s.mod WHERE s.account=? AND s.state='subscribed' ORDER BY m.name COLLATE NOCASE LIMIT 200"
+    )
+      .bind(account.id)
+      .all(),
+    env.DB.prepare('SELECT key,name,linked,revoked FROM device WHERE account=? ORDER BY linked DESC LIMIT 100')
+      .bind(account.id)
+      .all()
+  ]);
+  const known = new Map(PROVIDERS.map(([id, label]) => [id, label]));
+  const linkedIdentities = identities.results
+    .map(
+      (r) =>
+        '<li class="st-pill">' +
+        (known.has(r.provider) ? brandIcon(r.provider) : '') +
+        e(known.get(r.provider) || r.provider) +
+        '</li>'
+    )
+    .join('');
+  const mod = ['mod', 'admin'].includes(account.role) ? '<span class="st-badge st-badge-accent">MOD</span>' : '';
+  const subRows = subs.results
+    .map((m) => {
+      const live = ['listed', 'unlisted'].includes(m.state);
+      return (
+        '<li class="acct-row"><div class="acct-row-main">' +
+        (live
+          ? '<a class="acct-row-title" href="/workshop/' + e(m.slug) + '">' + e(m.name) + '</a>'
+          : '<span class="acct-row-title">' + e(m.name) + '</span>') +
+        (m.summary ? '<p class="acct-row-sub">' + e(m.summary) + '</p>' : '') +
+        '</div>' +
+        (live ? '' : '<span class="st-badge st-badge-warn">Unavailable</span>') +
+        '</li>'
+      );
+    })
+    .join('');
+  const deviceRows = devices.results
+    .map((d) => {
+      const revoked = d.revoked !== null;
+      return (
+        '<li class="acct-row"><div class="acct-row-main"><span class="acct-row-title">' +
+        e(d.name) +
+        '</span><div class="st-meta"><span>Linked <time datetime="' +
+        day(d.linked) +
+        '">' +
+        day(d.linked) +
+        '</time></span><span class="st-sep"></span><code class="acct-fp" title="Key fingerprint">' +
+        e(String(d.key).slice(0, 12)) +
+        '</code></div></div>' +
+        (revoked
+          ? '<span class="st-badge st-badge-danger">Revoked</span>'
+          : '<button class="st-btn st-btn-danger st-btn-sm" type="button" data-unlink="' +
+            e(d.key) +
+            '" data-name="' +
+            e(d.name) +
+            '">' +
+            icon('trash') +
+            'Unlink</button>') +
+        '</li>'
+      );
+    })
+    .join('');
+  const count = (n) => '<span class="st-count">' + n + '</span>';
+  const main =
+    '<div class="st-wrap st-narrow acct-page"><header class="st-panel st-panel-pad acct-hero">' +
+    avatar(account, 'lg') +
+    '<div class="acct-hero-id"><h1 class="st-title acct-name">' +
+    e(account.display || account.handle) +
+    mod +
+    '</h1><p class="acct-handle mono">' +
+    e(account.handle) +
+    '</p>' +
+    (linkedIdentities
+      ? '<div class="acct-idents"><span class="st-muted">Sign-in</span><ul class="st-pills acct-pills">' + linkedIdentities + '</ul></div>'
+      : '') +
+    '</div></header>' +
+    '<section class="st-section" id="subscriptions" aria-labelledby="subs-title"><div class="st-section-head"><h2 class="st-h2" id="subs-title">Subscriptions</h2>' +
+    count(subs.results.length) +
+    '</div>' +
+    (subRows
+      ? '<ul class="st-panel acct-list">' + subRows + '</ul>'
+      : '<div class="st-empty"><span class="st-empty-icon">' +
+        icon('layers') +
+        '</span><h3>No subscriptions yet</h3><p>Subscribe to a mod in the Workshop and it appears here, ready for Snapmap+ to install on every linked PC.</p><div class="st-actions"><a class="st-btn st-btn-primary" href="/workshop">' +
+        icon('search') +
+        'Browse the Workshop</a></div></div>') +
+    '</section><section class="st-section" id="devices" aria-labelledby="devices-title"><div class="st-section-head"><h2 class="st-h2" id="devices-title">Linked PCs</h2>' +
+    count(devices.results.filter((d) => d.revoked === null).length) +
+    '</div>' +
+    (deviceRows
+      ? '<ul class="st-panel acct-list">' + deviceRows + '</ul>'
+      : '<div class="st-empty"><span class="st-empty-icon">' +
+        icon('monitor') +
+        '</span><h3>No PCs linked</h3><p>Link a PC to sync subscriptions and publish from Snapmap+.</p><ol class="st-steps"><li>Start linking from the Mods tab in Snapmap+ on your PC.</li><li>Snapmap+ shows a code like ABCD-EFGH and opens this site.</li><li>Confirm the code here while signed in.</li></ol></div>') +
+    '<p class="st-status" id="device-status" role="status" aria-live="polite"></p></section></div>';
+  return view(req, env, url, account, {
+    title: 'Your account',
+    description: 'Your Snapmap+ subscriptions and linked PCs.',
+    scripts: ['/assets/account.js'],
+    main
+  });
 }
 async function subscriptions(req, env) {
   const user = await principal(req, env);
@@ -403,20 +641,30 @@ export async function cleanAccounts(env) {
 export async function handleAccounts(req, env) {
   const url = new URL(req.url),
     path = url.pathname;
-  const route = /^\/auth\/(login|callback)\/(github|discord|steam)$/.exec(path);
+  const route = /^\/auth\/(login|callback)\/(google|github|discord|steam)$/.exec(path);
   if (req.method === 'GET' && route)
     return route[1] === 'login' ? login(req, env, route[2], url) : callback(req, env, route[2], url);
   if (req.method === 'GET' && path === '/auth/login') return go('/auth/login/github' + url.search);
   if (req.method === 'GET' && path === '/auth/me') return json(await principal(req, env, { sessionOnly: true }));
+  if (req.method === 'GET' && path === '/auth/providers')
+    return Response.json({ providers: enabledProviders(env) }, { headers: { 'Cache-Control': 'public, max-age=300' } });
+  if (req.method === 'GET' && path === '/auth/signin') {
+    const back = url.searchParams.get('return') ? returnPath(url.searchParams.get('return')) : '/';
+    return (await optionalSession(req, env)) ? go(back) : signinPage(req, env, url, back);
+  }
   if (req.method === 'POST' && path === '/auth/logout') {
     checkOrigin(req, env);
+    // The header's no-JS sign-out form posts urlencoded fields; fetch callers keep the JSON reply.
+    const formPost = (req.headers.get('Content-Type') || '').toLowerCase().startsWith('application/x-www-form-urlencoded');
+    const form = formPost ? new URLSearchParams(new TextDecoder().decode(await readBody(req, 4096))) : null;
     await env.DB.prepare('DELETE FROM session WHERE id_hash=?')
       .bind(await hashToken(cookie(req, 'sp_session')))
       .run();
-    const res = json({ ok: true });
+    const res = form ? go(form.get('return') ? returnPath(form.get('return')) : '/') : json({ ok: true });
     res.headers.append('Set-Cookie', setCookie(req, env, 'sp_session', '', 0));
     return res;
   }
+  if (req.method === 'GET' && path === '/account') return accountPage(req, env, url);
   if (path === '/link' && ['GET', 'POST'].includes(req.method)) return linkPage(req, env, url);
   if (path === '/account/device/start' && req.method === 'POST') return start(req, env);
   if (path === '/account/device/poll' && req.method === 'POST') return poll(req, env);

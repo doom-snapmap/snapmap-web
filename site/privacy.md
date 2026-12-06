@@ -8,7 +8,7 @@ description: What the website stores when you sign in, publish a mod or post to 
 
 ## Website accounts
 
-Anyone can browse the Workshop, read Community posts and download public content. When you sign in, Steam, Discord or GitHub verifies your identity. The website stores the provider's user ID, your public display name and available avatar. It uses a secure session cookie for up to 30 days. Signing out revokes that session.
+Anyone can browse the Workshop, read Community posts and download public content. When you sign in, Google, Steam, Discord or GitHub verifies your identity. The website stores the provider's user ID, your public display name and available avatar URL. For Google that is your account's opaque ID, the name on your profile and your profile picture URL; the website asks for no email address, and it discards Google's access tokens as soon as it has read your profile. It uses a secure session cookie for up to 30 days. Signing out revokes that session.
 
 Linking a PC associates its publishing public key and the device name you confirm with your website account. Its private key stays on your PC. The website stores your subscriptions when you choose account sync.
 

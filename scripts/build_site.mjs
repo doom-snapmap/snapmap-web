@@ -31,7 +31,8 @@ export async function buildSite() {
     const match = /^---\r?\n([\s\S]*?)^---\r?\n/m.exec(raw);
     const page = match ? parse(match[1]) || {} : {};
     const outfile = name.replace(/\.md$/, '.html');
-    page.url = '/' + outfile;
+    // Jekyll's page.url: the site root for index.html, the output path otherwise.
+    page.url = outfile === 'index.html' ? '/' : '/' + outfile;
     let content = match ? raw.slice(match.index + match[0].length) : raw;
     content = await liquid.parseAndRender(content, { page });
     if (name.endsWith('.md')) content = md.render(content);

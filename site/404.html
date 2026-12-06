@@ -5,7 +5,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Page not found — Snapmap+</title>
+<title>Page not found &mdash; Snapmap+</title>
 <meta name="robots" content="noindex">
 <link rel="icon" type="image/png" href="https://github.com/doom-snapmap.png?size=64">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -15,7 +15,7 @@
 </head>
 <body>
 
-{% include header.html base="/" %}
+{% include header.html %}
 
 <main class="notfound">
   <canvas class="ghost-canvas" data-ghost data-ghost-opacity="1.5" data-ghost-scale="0.95" data-ghost-below="0.05" data-ghost-parallax="0" aria-hidden="true"></canvas>
@@ -23,13 +23,16 @@
     <div class="code" aria-hidden="true">404</div>
     <h1>Unresolved entity reference</h1>
     <p>This page isn't wired to anything. Head back to the map start, or check the guide.</p>
-    <div class="cta-row" style="justify-content: center;">
+    <div class="cta-row">
       <a class="btn btn-primary" href="/">Back to home</a>
       <a class="btn btn-ghost" href="/snapmap-plus-guide.html">Open the guide</a>
     </div>
   </div>
 </main>
 
+{% include footer.html %}
+
+<script src="/assets/site.js" defer></script>
 <script src="/assets/ghost.js" defer></script>
 </body>
 </html>

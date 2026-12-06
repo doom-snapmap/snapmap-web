@@ -1,22 +1,57 @@
 import { escapeHtml as e } from './markdown.js';
+import {
+  avatar,
+  enabledProviders,
+  htmlResponse,
+  icon,
+  providerButtons,
+  renderPage,
+  returnOf,
+  tone
+} from './site_shell.js';
 
-function signIn(url) {
-  const back = encodeURIComponent(url.pathname + url.search);
-  return ['steam', 'discord', 'github']
-    .map((provider) => {
-      const name = { steam: 'Steam', discord: 'Discord', github: 'GitHub' }[provider];
-      return (
-        '<a class="btn btn-ghost" href="/auth/login/' +
-        provider +
-        '?return=' +
-        back +
-        '">Sign in with ' +
-        name +
-        '</a>'
-      );
-    })
-    .join(' ');
+const SITE_ORIGIN = 'https://www.snapmapplus.com';
+const TURNSTILE = '<script async defer src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script>';
+// Category presentation: tone (the Studio asset tints) and icon.
+const CATEGORY_STYLE = {
+  announcements: { tone: 'gold', icon: 'megaphone' },
+  'how-to-guides': { tone: 'blue', icon: 'book' },
+  'tips-tricks': { tone: 'teal', icon: 'lightbulb' },
+  'help-questions': { tone: 'violet', icon: 'help' },
+  general: { tone: 'green', icon: 'message' }
+};
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function styleOf(category) {
+  const slug = category?.slug || '';
+  return CATEGORY_STYLE[slug] || { tone: tone(slug), icon: 'message' };
 }
+function isMod(person) {
+  return ['mod', 'admin'].includes(person?.role);
+}
+function plural(n, one, many) {
+  return n + ' ' + (n === 1 ? one : many);
+}
+function when(iso) {
+  const stamp = new Date(iso);
+  const text = Number.isNaN(stamp.getTime())
+    ? String(iso || '').slice(0, 10)
+    : MONTHS[stamp.getUTCMonth()] + ' ' + stamp.getUTCDate() + ', ' + stamp.getUTCFullYear();
+  return (
+    '<time datetime="' + e(iso) + '" title="' + e(String(iso || '').replace('T', ' ').slice(0, 16)) + ' UTC">' + e(text) + '</time>'
+  );
+}
+function modBadge(person) {
+  return isMod(person) ? '<span class="st-badge st-badge-accent">Mod</span>' : '';
+}
+function categoryPill(category, link = false) {
+  const style = styleOf(category);
+  const inner = icon(style.icon, 'ic-sm') + e(category?.name);
+  return link
+    ? '<a class="st-pill tone-' + style.tone + '" href="/community?category=' + encodeURIComponent(category.slug) + '">' + inner + '</a>'
+    : '<span class="st-pill tone-' + style.tone + '">' + inner + '</span>';
+}
+
 function pageLink(url, field, value) {
   const query = new URLSearchParams(url.searchParams);
   if (value === null) query.delete(field);
@@ -27,37 +62,61 @@ function pageLink(url, field, value) {
 }
 function pagination(url, info) {
   return info.hasNextPage
-    ? '<a class="btn btn-ghost" href="' + pageLink(url, 'after', info.endCursor) + '">Next page</a>'
+    ? '<nav class="st-pagination" aria-label="Pagination"><a class="st-btn st-btn-secondary" rel="next" href="' +
+        pageLink(url, 'after', info.endCursor) +
+        '">Next page' +
+        icon('chevron-right') +
+        '</a></nav>'
     : '';
 }
-function form({
-  actor,
-  url,
-  sitekey,
-  target,
-  method = 'POST',
-  post = false,
-  cats = [],
-  entry = null,
-  parent = null
-}) {
-  if (actor && method === 'POST' && !sitekey)
-    return '<p>Posting is unavailable while verification is being configured.</p>';
-  if (!actor) return '<p>Sign in to ' + (post ? 'write a post' : 'join the discussion') + '.</p>' + signIn(url);
-  const id = post ? 'post-body' : 'comment-body',
-    options = cats
-      .filter((c) => c.slug !== 'announcements' || ['mod', 'admin'].includes(actor.role))
-      .map(
-        (c) =>
-          '<option value="' +
-          e(c.slug) +
-          '"' +
-          (entry?.category?.slug === c.slug ? ' selected' : '') +
-          '>' +
-          e(c.name) +
-          '</option>'
-      )
-      .join('');
+
+// Signed-out call to action with the provider buttons from the shell.
+function signinPanel({ url, env, heading, line }) {
+  return (
+    '<div class="st-panel st-panel-pad cm-cta"><span class="cm-cta-icon">' +
+    icon('users', 'ic-lg') +
+    '</span><div class="cm-cta-body"><h2 class="st-h3">' +
+    e(heading) +
+    '</h2><p class="cm-cta-line">' +
+    e(line) +
+    '</p>' +
+    providerButtons(enabledProviders(env), returnOf(url)) +
+    '</div></div>'
+  );
+}
+
+function form({ actor, url, env, target, method = 'POST', post = false, cats = [], entry = null, parent = null }) {
+  const sitekey = env.TURNSTILE_SITE_KEY;
+  if (!actor)
+    return signinPanel({
+      url,
+      env,
+      heading: post ? 'Sign in to write a post' : 'Sign in to join the discussion',
+      line: post
+        ? 'Posting needs a Snapmap+ account. Pick a provider to continue.'
+        : 'Replying needs a Snapmap+ account. Pick a provider to continue.'
+    });
+  if (method === 'POST' && !sitekey)
+    return (
+      '<div class="st-banner st-banner-warn">' +
+      icon('alert') +
+      '<div><strong>Posting is unavailable</strong>Posting is unavailable while verification is being configured.</div></div>'
+    );
+  const id = post ? 'post-body' : 'comment-body';
+  const options = cats
+    .filter((c) => c.slug !== 'announcements' || isMod(actor))
+    .map(
+      (c) =>
+        '<option value="' +
+        e(c.slug) +
+        '"' +
+        (entry?.category?.slug === c.slug ? ' selected' : '') +
+        '>' +
+        e(c.name) +
+        '</option>'
+    )
+    .join('');
+  const label = post ? 'Post' : parent ? 'Reply' : 'Comment';
   return (
     '<form class="compose-form" data-compose data-target="' +
     e(target) +
@@ -67,75 +126,157 @@ function form({
     e(parent) +
     '">' +
     (post
-      ? '<div class="field"><label for="c-title">Title</label><input id="c-title" type="text" name="title" required minlength="3" maxlength="200" value="' +
+      ? '<div class="st-field"><label class="st-label" for="c-title">Title</label><input class="st-input cm-title-input" id="c-title" type="text" name="title" required minlength="3" maxlength="200" placeholder="What is this about?" value="' +
         e(entry?.title) +
-        '"></div>' +
-        '<div class="field"><label for="c-category">Category</label><select name="categoryId" id="c-category">' +
+        '"><span class="st-hint">A short, specific headline, 3 to 200 characters.</span></div>' +
+        '<div class="st-field"><label class="st-label" for="c-category">Category</label><select class="st-select" name="categoryId" id="c-category">' +
         options +
         '</select></div>'
       : '') +
-    '<div class="field"><label for="' +
+    '<div class="st-field"><label class="st-label" for="' +
     id +
     '">' +
-    (post ? 'Post' : parent ? 'Reply' : 'Comment') +
+    label +
     '</label>' +
-    '<textarea id="' +
+    '<textarea class="st-textarea" id="' +
     id +
-    '" name="body" rows="7" maxlength="60000" required>' +
+    '" name="body" rows="' +
+    (post ? 12 : 6) +
+    '" maxlength="60000" required>' +
     e(entry?.body) +
-    '</textarea></div>' +
+    '</textarea>' +
+    (post ? '<span class="st-hint">Markdown works. Paste or drop an image to upload it.</span>' : '') +
+    '</div>' +
     '<template data-initial>' +
     (entry?.bodyHTML || '') +
     '</template>' +
     (method === 'POST'
-      ? '<div class="cf-turnstile" data-action="community_' +
+      ? '<div class="st-field cm-verify"><span class="st-label">Verification</span><div class="cm-turnstile"><div class="cf-turnstile" data-action="community_' +
         (post ? 'post' : 'comment') +
         '" data-sitekey="' +
         e(sitekey) +
-        '"></div>'
+        '"></div></div></div>'
       : '') +
-    '<div class="compose-footer"><span role="status" data-status></span><button type="submit" class="btn btn-primary">' +
+    '<div class="compose-footer"><p class="st-status" role="status" data-status></p><button type="submit" class="st-btn st-btn-primary">' +
     (entry ? 'Save changes' : post ? 'Publish post' : parent ? 'Post reply' : 'Post comment') +
     '</button></div></form>'
   );
 }
-function entryControls(entry, post, actor) {
-  if (!actor) return '';
-  let html = '<button class="action-btn" type="button" data-react="' + e(entry.id) + '">Upvote</button>';
-  if (entry !== post && !entry.parent)
-    html +=
-      ' <a class="action-btn" href="' +
-      post.url +
-      '?reply=' +
-      encodeURIComponent(entry.id) +
-      '#compose-comment">Reply</a>';
-  if (entry.author.id === actor.id || ['admin', 'mod'].includes(actor.role)) {
-    const edit =
-      entry === post
-        ? '/community/new?edit=' + post.number
-        : post.url + '?editComment=' + encodeURIComponent(entry.id) + '#compose-comment';
-    const endpoint =
-      entry === post
-        ? '/community/discussions/' + post.number
-        : '/community/comments/' + encodeURIComponent(entry.id);
-    html +=
-      ' <a class="action-btn" href="' +
-      e(edit) +
-      '">Edit</a> <button class="action-btn action-danger" type="button" data-delete="' +
-      endpoint +
-      '">Delete</button>';
-  }
-  return html;
+
+// The Upvote pill: a real button when signed in, a quiet count when not.
+function reactPill(entry, actor, total, active, compact = false) {
+  const size = compact ? ' react-pill-sm' : '';
+  if (!actor)
+    return (
+      '<span class="react-pill is-static' +
+      size +
+      '" title="' +
+      plural(total, 'reaction', 'reactions') +
+      '">' +
+      icon('thumbs-up') +
+      '<span class="react-count">' +
+      total +
+      '</span><span class="sr-only"> reactions</span></span>'
+    );
+  return (
+    '<button type="button" class="react-pill' +
+    size +
+    '" data-react="' +
+    e(entry.id) +
+    '" aria-pressed="' +
+    (active ? 'true' : 'false') +
+    '" title="' +
+    plural(total, 'reaction', 'reactions') +
+    '">' +
+    icon('thumbs-up') +
+    '<span class="react-label' +
+    (compact ? ' sr-only' : '') +
+    '">Upvote</span>' +
+    (total ? '<span class="react-count" aria-hidden="true">' + total + '</span>' : '') +
+    '</button>'
+  );
 }
+function canManage(entry, actor) {
+  return Boolean(actor) && (entry.author.id === actor.id || isMod(actor));
+}
+function manageLinks(entry, post, actor, small) {
+  if (!canManage(entry, actor)) return '';
+  const isPost = entry === post;
+  const edit = isPost
+    ? '/community/new?edit=' + post.number
+    : post.url + '?editComment=' + encodeURIComponent(entry.id) + '#compose-comment';
+  const endpoint = isPost
+    ? '/community/discussions/' + post.number
+    : '/community/comments/' + encodeURIComponent(entry.id);
+  const size = small ? ' st-btn-sm' : '';
+  return (
+    '<a class="st-btn ' +
+    (small ? 'st-btn-ghost' : 'st-btn-secondary') +
+    size +
+    '" href="' +
+    e(edit) +
+    '">' +
+    icon('pencil') +
+    'Edit</a><button class="st-btn st-btn-' +
+    (small ? 'ghost cm-danger' : 'danger') +
+    size +
+    '" type="button" data-delete="' +
+    e(endpoint) +
+    '">' +
+    icon('trash') +
+    'Delete</button>'
+  );
+}
+
+function commentHtml(c, post, actor) {
+  const total = c.reactions.reduce((n, r) => n + r.count, 0);
+  const replyLink =
+    actor && !c.parent
+      ? '<a class="st-btn st-btn-ghost st-btn-sm" href="' +
+        e(post.url + '?reply=' + encodeURIComponent(c.id)) +
+        '#compose-comment">' +
+        icon('reply') +
+        'Reply</a>'
+      : '';
+  return (
+    '<article class="cm-comment' +
+    (c.isAnswer ? ' is-answer' : '') +
+    (c.parent ? ' is-reply' : '') +
+    '" id="comment-' +
+    e(c.id) +
+    '"><header class="cm-comment-head">' +
+    avatar(c.author, 'sm') +
+    '<span class="cm-name">' +
+    e(c.author.name) +
+    '</span>' +
+    modBadge(c.author) +
+    (c.isAnswer ? '<span class="st-badge st-badge-ok">' + icon('check-circle') + 'Accepted answer</span>' : '') +
+    '<span class="st-sep"></span>' +
+    when(c.createdAt) +
+    '</header><div class="st-md comment-body">' +
+    c.bodyHTML +
+    '</div><div class="cm-comment-actions">' +
+    reactPill(c, actor, total, c.viewerReacted, true) +
+    replyLink +
+    manageLinks(c, post, actor, true) +
+    '</div>' +
+    (c.replies?.length
+      ? '<div class="cm-replies">' + c.replies.map((r) => commentHtml(r, post, actor)).join('') + '</div>'
+      : '') +
+    '</article>'
+  );
+}
+
 function showPost(data) {
   const { post, actor, url, env } = data;
   const parent = url.searchParams.get('reply'),
     edit = url.searchParams.get('editComment');
   const entry = edit ? post.thread.find((c) => c.id === edit) : null;
+  const target = entry ? entry : parent ? post.thread.find((c) => c.id === parent) : null;
   const compose = form({
     url,
     actor,
-    sitekey: env.TURNSTILE_SITE_KEY,
+    env,
     entry,
     parent,
     method: entry ? 'PATCH' : 'POST',
@@ -143,164 +284,257 @@ function showPost(data) {
       ? '/community/comments/' + encodeURIComponent(entry.id)
       : '/community/discussions/' + post.number + '/comments'
   });
+  const heading = entry ? 'Edit comment' : parent ? 'Write a reply' : 'Leave a comment';
+  const context = actor && target
+    ? '<p class="cm-compose-context">' +
+      icon(entry ? 'pencil' : 'reply', 'ic-sm') +
+      (entry ? 'Editing your comment' : 'Replying to <strong>' + e(target.author.name) + '</strong>') +
+      '<a href="' +
+      e(post.url) +
+      '#compose-comment">Cancel</a></p>'
+    : '';
+  const total = post.reactionCount;
+  const answered = post.answerable && post.answered;
   return (
-    '<p class="crumb"><a href="/community">All posts</a></p><article><h1 class="section-title">' +
-    e(post.title) +
-    '</h1>' +
-    '<p class="post-meta">' +
-    e(post.author.name) +
-    ' &middot; ' +
+    '<div class="st-wrap cm-w-thread"><nav aria-label="Breadcrumb"><ol class="st-crumbs"><li><a href="/community">Community</a></li><li aria-hidden="true">' +
+    icon('chevron-right') +
+    '</li><li><a href="/community?category=' +
+    encodeURIComponent(post.category.slug) +
+    '">' +
     e(post.category.name) +
-    ' &middot; ' +
-    e(post.createdAt.slice(0, 10)) +
-    '</p>' +
-    '<div class="post-body">' +
+    '</a></li></ol></nav>' +
+    '<article class="st-panel cm-post"><div class="cm-post-tags">' +
+    categoryPill(post.category, true) +
+    (answered ? '<span class="st-badge st-badge-ok">' + icon('check-circle') + 'Answered</span>' : '') +
+    '</div><h1 class="cm-post-title">' +
+    e(post.title) +
+    '</h1><div class="cm-author">' +
+    avatar(post.author, 'md') +
+    '<div class="cm-author-text"><span class="cm-author-line"><span class="cm-name">' +
+    e(post.author.name) +
+    '</span>' +
+    modBadge(post.author) +
+    '</span><span class="st-meta">' +
+    when(post.createdAt) +
+    '</span></div><div class="cm-author-actions">' +
+    manageLinks(post, post, actor, false) +
+    '</div></div><div class="st-md post-body">' +
     post.bodyHTML +
-    '</div><div class="post-actions">' +
-    entryControls(post, post, actor) +
-    ' <span>' +
-    post.reactionCount +
-    ' reactions</span></div></article><section class="community-thread"><h2>Discussion (' +
-    post.commentCount +
-    ')</h2>' +
-    post.thread
-      .map(
-        (c) =>
-          '<article class="comment' +
-          (c.parent ? ' replies' : '') +
-          '" id="comment-' +
-          e(c.id) +
-          '"><p class="comment-head">' +
-          e(c.author.name) +
-          (c.parent ? ' &middot; Reply' : '') +
-          (c.isAnswer ? ' &middot; Accepted answer' : '') +
-          ' &middot; ' +
-          e(c.createdAt.slice(0, 10)) +
-          '</p><div class="comment-body">' +
-          c.bodyHTML +
-          '</div><div class="comment-actions">' +
-          entryControls(c, post, actor) +
-          ' ' +
-          c.reactions.reduce((n, r) => n + r.count, 0) +
-          ' reactions</div></article>'
-      )
-      .join('') +
+    '</div><div class="cm-post-foot">' +
+    reactPill(post, actor, total, post.viewerReacted) +
+    '<span class="st-meta">' +
+    icon('message') +
+    plural(post.commentCount, 'reply', 'replies') +
+    '</span></div></article>' +
+    '<div class="cm-comments" role="region" aria-labelledby="replies-heading"><div class="st-section-head"><h2 class="st-h2" id="replies-heading">' +
+    plural(post.commentCount, 'reply', 'replies') +
+    '</h2></div>' +
+    (post.comments.length
+      ? '<div class="cm-comment-list">' + post.comments.map((c) => commentHtml(c, post, actor)).join('') + '</div>'
+      : '<p class="cm-no-replies">No replies yet. Start the conversation below.</p>') +
     pagination(url, post.pageInfo) +
-    '<div id="compose-comment" class="composer-box">' +
+    '<div id="compose-comment" class="' +
+    (actor ? 'st-panel st-panel-pad cm-compose-card' : 'cm-compose-card') +
+    '">' +
+    (actor && !(entry === null && !env.TURNSTILE_SITE_KEY) ? '<h2 class="st-h3">' + heading + '</h2>' + context : '') +
     compose +
-    '</div></section>'
+    '</div></div></div>'
   );
 }
-function showList({ url, list, cats }) {
-  const links = cats
-    .map((c) => '<a href="' + pageLink(url, 'category', c.slug) + '">' + e(c.name) + '</a>')
-    .join('');
-  const rows = list.discussions
-    .map(
-      (d) =>
-        '<a class="forum-row" href="' +
-        d.url +
-        '"><div class="forum-main"><h2 class="forum-title">' +
-        e(d.title) +
-        '</h2><p class="forum-meta">' +
-        e(d.author.name) +
-        ' &middot; ' +
-        e(d.category.name) +
-        '</p></div><div class="forum-stats">' +
-        d.commentCount +
-        ' comments</div></a>'
-    )
-    .join('');
-  const sort = url.searchParams.get('sort');
+
+function row(d) {
+  const style = styleOf(d.category);
+  const announcement = d.category.slug === 'announcements';
   return (
-    '<h1 class="section-title">Community</h1><p>How-to guides, tips and questions from SnapMap mappers.</p>' +
-    '<form class="community-toolbar" action="/community"><input type="search" name="q" aria-label="Search posts" placeholder="Search posts and comments" value="' +
-    e(url.searchParams.get('q')) +
+    '<li class="cm-row' +
+    (announcement ? ' is-announcement' : '') +
+    '"><span class="cm-row-avatar">' +
+    avatar(d.author, 'md') +
+    '</span><div class="cm-row-main"><h2 class="cm-row-title">' +
+    (announcement ? '<span class="cm-pin" title="Announcement">' + icon('pin') + '</span>' : '') +
+    '<a class="cm-row-link" href="' +
+    e(d.url) +
     '">' +
-    '<select aria-label="Sort posts" name="sort">' +
+    e(d.title) +
+    '</a>' +
+    (d.answerable && d.answered
+      ? '<span class="st-badge st-badge-ok">' + icon('check-circle') + 'Answered</span>'
+      : '') +
+    '</h2>' +
+    (d.excerpt ? '<p class="cm-row-excerpt">' + e(d.excerpt) + '</p>' : '') +
+    '<div class="st-meta"><span class="st-pill tone-' +
+    style.tone +
+    '">' +
+    icon(style.icon, 'ic-sm') +
+    e(d.category.name) +
+    '</span><span class="cm-byline"><span class="st-strong cm-byline-name">' +
+    e(d.author.name) +
+    '</span><span class="st-sep"></span>' +
+    when(d.createdAt) +
+    '</span></div></div><div class="cm-row-stats"><span class="cm-stat" title="' +
+    plural(d.commentCount, 'reply', 'replies') +
+    '">' +
+    icon('message') +
+    d.commentCount +
+    '<span class="sr-only"> replies</span></span><span class="cm-stat" title="' +
+    plural(d.reactionCount, 'reaction', 'reactions') +
+    '">' +
+    icon('thumbs-up') +
+    d.reactionCount +
+    '<span class="sr-only"> reactions</span></span></div></li>'
+  );
+}
+
+function showList({ url, list, cats, actor }) {
+  const active = url.searchParams.get('category') || '';
+  const q = (url.searchParams.get('q') || '').trim();
+  const sort = url.searchParams.get('sort');
+  const chips = cats
+    .map((c) => {
+      const style = styleOf(c);
+      return (
+        '<li><a class="st-chip tone-' +
+        style.tone +
+        '" href="' +
+        pageLink(url, 'category', c.slug) +
+        '"' +
+        (active === c.slug ? ' aria-current="page"' : '') +
+        '><span class="st-dot-tone"></span>' +
+        e(c.name) +
+        '</a></li>'
+      );
+    })
+    .join('');
+  const cta = actor
+    ? '<a class="st-btn st-btn-primary" href="/community/new">' + icon('plus') + 'New post</a>'
+    : '<a class="st-btn st-btn-primary" href="/auth/signin?return=/community/new" data-signin-open aria-haspopup="dialog">' +
+      icon('plus') +
+      'Sign in to post</a>';
+  const filtered = Boolean(q || active);
+  const empty =
+    '<div class="st-empty"><span class="st-empty-icon">' +
+    icon(filtered ? 'search' : 'message') +
+    '</span><h2>' +
+    (filtered ? 'No posts match your search' : 'No posts yet') +
+    '</h2><p>' +
+    (filtered
+      ? 'Try a different search or category, or clear your filters to see every post.'
+      : 'Be the first to share a guide, a tip or a question with other SnapMap mappers.') +
+    '</p><div class="st-actions">' +
+    (filtered ? '<a class="st-btn st-btn-secondary" href="/community">Clear filters</a>' : '') +
+    cta +
+    '</div></div>';
+  return (
+    '<div class="st-wrap cm-w-feed"><div class="st-page-head"><div><h1 class="st-title">Community</h1><p class="st-subtitle">How-to guides, tips and questions from SnapMap mappers.</p></div><div class="st-actions">' +
+    cta +
+    '</div></div>' +
+    '<nav class="cm-filters" aria-label="Categories"><ul class="st-chips"><li><a class="st-chip" href="' +
+    pageLink(url, 'category', null) +
+    '"' +
+    (active ? '' : ' aria-current="page"') +
+    '>All</a></li>' +
+    chips +
+    '</ul></nav>' +
+    '<form class="st-toolbar" action="/community" method="get" role="search"><div class="st-search">' +
+    icon('search') +
+    '<input class="st-input" type="search" name="q" aria-label="Search posts" placeholder="Search posts and comments" maxlength="200" value="' +
+    e(q) +
+    '"></div><select class="st-select" aria-label="Sort posts" name="sort">' +
     [
       ['created', 'Newest'],
       ['active', 'Recently active'],
       ['top', 'Most reactions']
     ]
-      .map(([v, l]) => '<option value="' + v + '"' + (v === sort ? ' selected' : '') + '>' + l + '</option>')
+      .map(
+        ([v, l]) =>
+          '<option value="' + v + '"' + (v === (sort || 'created') ? ' selected' : '') + '>' + l + '</option>'
+      )
       .join('') +
     '</select>' +
-    (url.searchParams.has('category')
-      ? '<input type="hidden" name="category" value="' + e(url.searchParams.get('category')) + '">'
-      : '') +
-    '<button class="btn btn-ghost">Search</button><a class="btn btn-primary" href="/community/new">Write a post</a></form>' +
-    '<nav class="cat-nav" aria-label="Categories"><a href="' +
-    pageLink(url, 'category', null) +
-    '">All</a>' +
-    links +
-    '</nav>' +
-    '<div class="forum-panel">' +
-    (rows || '<p class="empty-state">No posts found.</p>') +
-    '</div>' +
-    pagination(url, list.pageInfo)
+    (active ? '<input type="hidden" name="category" value="' + e(active) + '">' : '') +
+    '<button class="st-btn st-btn-secondary" type="submit">' +
+    icon('search') +
+    'Search</button></form>' +
+    (list.discussions.length
+      ? '<ul class="st-panel cm-list">' + list.discussions.map(row).join('') + '</ul>'
+      : empty) +
+    pagination(url, list.pageInfo) +
+    '</div>'
+  );
+}
+
+function showCompose(data) {
+  const { actor, url, env, cats, editing } = data;
+  const title = editing ? 'Edit post' : 'Write a post';
+  const body = actor
+    ? '<div class="cm-compose"><div class="st-panel st-panel-pad cm-compose-main">' +
+      form({
+        url,
+        actor,
+        env,
+        post: true,
+        cats,
+        entry: editing,
+        target: editing ? '/community/discussions/' + editing.number : '/community/discussions',
+        method: editing ? 'PATCH' : 'POST'
+      }) +
+      '</div><aside class="st-panel st-panel-pad cm-tips" aria-label="Posting tips"><h2 class="st-h3">' +
+      icon('lightbulb') +
+      'Posting tips</h2><ul class="cm-tip-list"><li>Lead with what you built or what went wrong. A specific title gets better answers.</li><li>Say what you tried and what happened. Screenshots help.</li><li>Search first. Your question may already have an answer.</li></ul>' +
+      '<h3 class="cm-tips-sub">Markdown</h3><ul class="cm-md-list"><li><code>**bold**</code> and <code>*italic*</code></li><li><code>`code`</code> and fenced blocks</li><li><code>- item</code> for lists</li><li><code>&gt; quote</code> and <code>[text](https://...)</code></li></ul>' +
+      '<h3 class="cm-tips-sub">Community guidelines</h3><p class="cm-tip-note">Be kind and stay on topic. No spam, no personal attacks, and no pirated content. Moderators may edit or remove posts that break these rules.</p></aside></div>'
+    : '<div class="cm-compose-signed-out">' +
+      form({
+        url,
+        actor,
+        env,
+        post: true,
+        cats,
+        entry: editing,
+        target: '/community/discussions',
+        method: 'POST'
+      }) +
+      '</div>';
+  return (
+    '<div class="st-wrap cm-w-compose"><nav aria-label="Breadcrumb"><ol class="st-crumbs"><li><a href="/community">Community</a></li><li aria-hidden="true">' +
+    icon('chevron-right') +
+    '</li><li aria-current="page">' +
+    e(editing ? 'Edit post' : 'New post') +
+    '</li></ol></nav><div class="st-page-head"><div><h1 class="st-title">' +
+    e(title) +
+    '</h1><p class="st-subtitle">' +
+    (editing
+      ? 'Update your post. Replies and reactions stay attached.'
+      : 'Share a guide, a tip or a question with other SnapMap mappers.') +
+    '</p></div></div>' +
+    body +
+    '</div>'
   );
 }
 
 export function renderCommunity(data) {
-  const { post, actor, url, env, compose, editing, cats } = data;
+  const { post, actor, url, env, compose, editing } = data;
   const title = post?.title || (compose ? (editing ? 'Edit post' : 'Write a post') : 'Community');
-  const canonical = 'https://www.snapmapplus.com' + url.pathname;
   const description =
-    post?.body.replace(/\s+/g, ' ').slice(0, 180) || 'Guides, tips and questions from SnapMap mappers.';
+    (post?.body || '').replace(/\s+/g, ' ').slice(0, 180) || 'Guides, tips and questions from SnapMap mappers.';
   const challenge = actor && (post || compose) && Boolean(env.TURNSTILE_SITE_KEY);
-  const content = post
-    ? showPost(data)
-    : compose
-      ? '<p class="crumb"><a href="/community">All posts</a></p><h1 class="section-title">' +
-        title +
-        '</h1>' +
-        form({
-          url,
-          actor,
-          sitekey: env.TURNSTILE_SITE_KEY,
-          post: true,
-          cats,
-          entry: editing,
-          target: editing ? '/community/discussions/' + editing.number : '/community/discussions',
-          method: editing ? 'PATCH' : 'POST'
-        })
-      : showList(data);
-  return new Response(
-    '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
-      '<title>' +
-      e(title) +
-      ' | Snapmap+</title><meta name="description" content="' +
-      e(description) +
-      '"><link rel="canonical" href="' +
-      e(canonical) +
-      '">' +
-      '<meta property="og:type" content="' +
-      (post ? 'article' : 'website') +
-      '"><meta property="og:site_name" content="Snapmap+"><meta property="og:title" content="' +
-      e(title) +
-      '">' +
-      '<meta property="og:description" content="' +
-      e(description) +
-      '"><meta property="og:url" content="' +
-      e(canonical) +
-      '"><meta name="twitter:card" content="summary">' +
-      '<link href="/assets/site.css" rel="stylesheet"><script defer src="/assets/community.js"></script>' +
-      (challenge
-        ? '<script async defer src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script>'
-        : '') +
-      '</head><body><header class="site-header"><div class="wrap"><a class="wordmark" href="/">Snapmap<span class="plus">+</span></a>' +
-      '<nav class="navlinks" aria-label="Site"><a href="/snapmap-plus-guide.html">Guide</a> <a href="/workshop">Workshop</a> <a href="/community" aria-current="page">Community</a></nav></div></header>' +
-      '<main class="page-doc community-page"><div class="wrap">' +
-      (actor
-        ? '<div class="community-auth"><span>' +
-          e(actor.display) +
-          '</span> <button class="btn btn-ghost" data-logout>Sign out</button></div>'
-        : '') +
-      content +
-      '</div></main><footer class="site-footer"><div class="wrap footer-links"><a href="/">Home</a><a href="/snapmap-plus-guide.html">Guide</a><a href="/privacy.html">Privacy policy</a></div></footer></body></html>',
-    {
-      headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'private, no-store' }
-    }
+  const main = post ? showPost(data) : compose ? showCompose(data) : showList(data);
+  return htmlResponse(
+    renderPage({
+      title,
+      description,
+      canonical: SITE_ORIGIN + url.pathname,
+      ogType: post ? 'article' : 'website',
+      twitterCard: 'summary',
+      styles: ['/assets/community.css'],
+      scripts: ['/assets/community.js'],
+      head: challenge ? TURNSTILE : '',
+      bodyClass: 'page-community',
+      current: 'community',
+      account: actor,
+      url,
+      env,
+      main
+    })
   );
 }

@@ -21,6 +21,8 @@ const suites = [
   ['tests/worker_mods_test.js'],
   ['tests/worker_timestamp_test.mjs'],
   ['tests/community_test.mjs'],
+  ['tests/site_shell_test.mjs'],
+  ['tests/auth_google_test.mjs'],
   ['tests/worker_runtime_test.js'],
   ['tests/worker_contract_test.js'],
   ['tests/worker_purge_test.js'],
@@ -28,6 +30,7 @@ const suites = [
   ['tests/workshop_crash_test.mjs'],
   ['tests/community_live_test.mjs'],
   ['tests/e2e_live_stack_test.mjs'],
+  ['tests/header_consistency_test.mjs'],
   ['tests/worker_rows_test.js', 'node_modules/miniflare', '300', '.']
 ];
 let failures = 0;

@@ -57,7 +57,7 @@ async function simulatedProviders() {
   const consent = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://localhost');
     const provider = u.pathname.split('/')[2];
-    if (!site || !['github', 'discord', 'steam'].includes(provider)) {
+    if (!site || !['google', 'github', 'discord', 'steam'].includes(provider)) {
       res.writeHead(404).end();
       return;
     }
@@ -81,7 +81,7 @@ async function simulatedProviders() {
         '<!doctype html><title>Local sign-in</title><h1>Local ' +
           provider +
           ' sign-in</h1><form method="post"><label>Test account ID <input name="subject" value="' +
-          (provider === 'steam' ? '76561198000000042' : '4242') +
+          (provider === 'steam' ? '76561198000000042' : provider === 'google' ? '109876543210987654321' : '4242') +
           '" required></label><button>Sign in</button></form>'
       );
       return;
@@ -98,7 +98,7 @@ async function simulatedProviders() {
       })
       .on('end', () => {
         const subject = new URLSearchParams(content).get('subject');
-        if (!/^[0-9]{1,19}$/.test(subject || '')) {
+        if (!/^[0-9]{1,24}$/.test(subject || '')) {
           res.writeHead(400).end();
           return;
         }
@@ -158,12 +158,17 @@ async function simulatedProviders() {
       );
     }
     const address = u.origin + u.pathname;
-    if (['https://github.com/login/oauth/access_token', 'https://discord.com/api/oauth2/token'].includes(address)) {
+    const tokenHosts = {
+      'https://github.com/login/oauth/access_token': 'github',
+      'https://discord.com/api/oauth2/token': 'discord',
+      'https://oauth2.googleapis.com/token': 'google'
+    };
+    if (tokenHosts[address]) {
       const params = new URLSearchParams(await req.text()),
         code = params.get('code'),
         auth = codes.get(code);
       codes.delete(code);
-      const provider = u.hostname === 'github.com' ? 'github' : 'discord';
+      const provider = tokenHosts[address];
       if (
         !auth ||
         provider !== auth.provider ||
@@ -188,6 +193,20 @@ async function simulatedProviders() {
             username: 'player-' + auth.subject
           })
         : new RuntimeResponse(null, { status: 401 });
+    }
+    if (address === 'https://openidconnect.googleapis.com/v1/userinfo') {
+      const id = (req.headers.get('Authorization') || '').slice(7),
+        auth = identities.get(id);
+      identities.delete(id);
+      if (!auth || auth.provider !== 'google') return new RuntimeResponse(null, { status: 401 });
+      // A subject that starts with 00 models a bare profile: no name and an insecure picture URL.
+      const bare = auth.subject.startsWith('00');
+      return RuntimeResponse.json({
+        sub: auth.subject,
+        ...(bare ? {} : { name: 'Player ' + auth.subject.slice(-4) }),
+        given_name: 'Player',
+        picture: (bare ? 'http://' : 'https://') + 'lh3.googleusercontent.com/a/local-' + auth.subject
+      });
     }
     if (address === 'https://steamcommunity.com/openid/login') {
       const params = new URLSearchParams(await req.text());
@@ -272,6 +291,8 @@ export async function startLocalStack({
         ...(emulator
           ? {
               LOCAL_IDP_ORIGIN: emulator.origin,
+              GOOGLE_CLIENT_ID: 'local',
+              GOOGLE_CLIENT_SECRET: 'local',
               GITHUB_CLIENT_ID: 'local',
               GITHUB_CLIENT_SECRET: 'local',
               DISCORD_CLIENT_ID: 'local',

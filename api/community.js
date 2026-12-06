@@ -7,9 +7,9 @@ const MAX_JSON = 384 * 1024;
 const PAGE = 20;
 const REACTIONS = new Set(['THUMBS_UP', 'THUMBS_DOWN', 'LAUGH', 'HOORAY', 'CONFUSED', 'HEART', 'ROCKET', 'EYES']);
 const POST_FIELDS = `SELECT p.*, c.name AS category_name,c.answerable,
- a.id AS owner,a.handle,a.display,a.avatar FROM post p JOIN community_category c ON c.slug=p.category
+ a.id AS owner,a.handle,a.display,a.avatar,a.role AS owner_role FROM post p JOIN community_category c ON c.slug=p.category
  LEFT JOIN account a ON a.id=p.author`;
-const COMMENT_FIELDS = `SELECT c.*,a.id AS owner,a.handle,a.display,a.avatar
+const COMMENT_FIELDS = `SELECT c.*,a.id AS owner,a.handle,a.display,a.avatar,a.role AS owner_role
  FROM comment c LEFT JOIN account a ON a.id=c.author`;
 function fail(message, status) {
   throw new RequestError(message, status);
@@ -20,8 +20,39 @@ function author(row) {
     id: row.owner,
     login: row.handle || '',
     name: row.display || 'Deleted user',
-    avatarUrl: row.avatar || ''
+    avatarUrl: row.avatar || '',
+    // Present only for moderators, so pages can badge them.
+    ...(['mod', 'admin'].includes(row.owner_role) ? { role: row.owner_role } : {})
   };
+}
+// A short plain-text preview of Markdown for list rows: syntax stripped, 160 characters.
+// A plain-text preview for the feed. Headings, list items and paragraphs are separate
+// thoughts, so each block ends as a sentence instead of running into the next one;
+// hard-wrapped lines inside one paragraph join with a space.
+function excerptOf(markdown) {
+  const blocks = [];
+  let current = '';
+  const flush = () => {
+    const line = current.trim();
+    if (line) blocks.push(/[.!?:;,)]$/.test(line) ? line : line + '.');
+    current = '';
+  };
+  const clean = String(markdown || '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/```[\s\S]*?(?:```|$)/g, '\n\n')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/<[^>\n]*>/g, ' ')
+    .replace(/[`*_~\\]/g, '');
+  for (const raw of clean.split('\n')) {
+    const marker = /^\s{0,3}(?:#{1,6}|>|[-*+]|\d+\.)\s+/.exec(raw);
+    if (!raw.trim() || marker) flush();
+    current += ' ' + raw.slice(marker ? marker[0].length : 0).trim();
+    if (marker && /^\s{0,3}#/.test(raw)) flush();
+  }
+  flush();
+  const text = blocks.join(' ').replace(/\s+/g, ' ').trim();
+  return text.length > 160 ? text.slice(0, 159).trimEnd() + '...' : text;
 }
 function postShape(row) {
   return {
@@ -39,7 +70,8 @@ function postShape(row) {
     updatedAt: row.updated,
     url: '/community/' + row.id,
     commentCount: row.comments,
-    reactionCount: row.reactions
+    reactionCount: row.reactions,
+    ...(row.excerpt_src === undefined ? {} : { excerpt: excerptOf(row.excerpt_src) })
   };
 }
 
@@ -70,7 +102,7 @@ async function browse(db, params) {
   // Omit the two potentially large bodies from list queries.
   const fields = POST_FIELDS.replace(
     'p.*',
-    'p.id,p.category,p.title,p.labels,p.answered,p.created,p.updated,p.comments,p.reactions'
+    'p.id,p.category,p.title,p.labels,p.answered,p.created,p.updated,p.comments,p.reactions,substr(p.body_md,1,700) AS excerpt_src'
   );
   const { results } = await db
     .prepare(
@@ -87,7 +119,7 @@ async function browse(db, params) {
   };
 }
 
-async function discussion(db, number, after, focus = null) {
+async function discussion(db, number, after, focus = null, viewer = null) {
   if (focus) {
     const target = await db
       .prepare('SELECT id,created FROM comment WHERE id=? AND post=?')
@@ -101,7 +133,7 @@ async function discussion(db, number, after, focus = null) {
     after = String(PAGE * Math.floor(before.n / PAGE));
   }
   if (!/^\d{1,8}$/.test(after || '0')) fail('Invalid page.', 400);
-  const [head, comments, groups] = await db.batch([
+  const [head, comments, groups, mine] = await db.batch([
     db.prepare(POST_FIELDS + ' WHERE p.id=?').bind(number),
     db
       .prepare(COMMENT_FIELDS + ' WHERE c.post=? ORDER BY c.created,c.id LIMIT ? OFFSET ?')
@@ -112,7 +144,15 @@ async function discussion(db, number, after, focus = null) {
       (comment IS NULL OR comment IN (SELECT id FROM comment WHERE post=? ORDER BY created,id LIMIT ? OFFSET ?))
       GROUP BY comment,content`
       )
-      .bind(number, number, PAGE, Number(after || 0))
+      .bind(number, number, PAGE, Number(after || 0)),
+    // Render-only: which entries this viewer has already upvoted.
+    ...(viewer
+      ? [
+          db
+            .prepare("SELECT comment FROM reaction WHERE post=? AND author=? AND content='THUMBS_UP'")
+            .bind(number, viewer)
+        ]
+      : [])
   ]);
   if (!head.results.length) fail('Post not found.', 404);
   const post = postShape(head.results[0]);
@@ -133,6 +173,11 @@ async function discussion(db, number, after, focus = null) {
     reactions: reactions.get(c.id) || [],
     url: post.url + '?comment=' + encodeURIComponent(c.id) + '#comment-' + encodeURIComponent(c.id)
   }));
+  if (mine) {
+    const upvoted = new Set(mine.results.map((r) => r.comment));
+    post.viewerReacted = upvoted.has(null);
+    for (const c of post.comments) c.viewerReacted = upvoted.has(c.id);
+  }
   post.thread = post.comments;
   const entries = new Map(post.thread.map((c) => [c.id, { ...c, replies: [] }]));
   post.comments = [];
@@ -393,7 +438,8 @@ export async function handleCommunity(req, env) {
           env.DB,
           article[1],
           url.searchParams.get('after'),
-          edit || url.searchParams.get('reply') || url.searchParams.get('comment')
+          edit || url.searchParams.get('reply') || url.searchParams.get('comment'),
+          actor?.id
         );
         if (edit && actor) mayEdit(actor, { author: post.thread.find((c) => c.id === edit)?.author.id });
         return renderCommunity({ url, env, actor, post });

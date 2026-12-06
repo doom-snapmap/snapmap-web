@@ -5,23 +5,23 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Changelog — Snapmap+</title>
-<meta name="description" content="Every Snapmap+ release, newest first — what changed in each version of the free, open-source DOOM (2016) SnapMap mod.">
+<title>Changelog &mdash; Snapmap+</title>
+<meta name="description" content="Every Snapmap+ release, newest first &mdash; what changed in each version of the free, open-source DOOM (2016) SnapMap mod.">
 <link rel="canonical" href="https://www.snapmapplus.com/changelog.html">
 <link rel="icon" type="image/png" href="https://github.com/doom-snapmap.png?size=64">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Snapmap+">
-<meta property="og:title" content="Changelog — Snapmap+">
+<meta property="og:title" content="Changelog &mdash; Snapmap+">
 <meta property="og:description" content="Every Snapmap+ release, newest first.">
 <meta property="og:url" content="https://www.snapmapplus.com/changelog.html">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Barlow:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="assets/site.css">
+<link rel="stylesheet" href="/assets/site.css">
 </head>
 <body>
 
-{% include header.html current="changelog" base="./" download="true" %}
+{% include header.html current="changelog" %}
 
 <main class="page-doc">
   <div class="wrap">
@@ -39,24 +39,8 @@
   </div>
 </main>
 
-<footer class="site-footer">
-  <div class="wrap">
-    <div class="footer-links">
-      <a href="./">Home</a>
-      <a href="snapmap-plus-guide.html">Guide</a>
-      <a href="https://github.com/doom-snapmap/snapmap-plus">Source on GitHub</a>
-      <a href="https://discord.gg/QEcFfxSF24" rel="noopener">Discord</a>
-      <a href="https://github.com/doom-snapmap/snapmap-plus/blob/main/LICENSE">MIT License</a>
-      <a href="privacy.html">Privacy policy</a>
-      <a href="./#release-provenance">Release provenance</a>
-    </div>
-    <div>
-      Snapmap+ is an open-source recreation of the original <strong>SnapHak</strong> tool.
-      Not affiliated with id Software or Bethesda. DOOM is a trademark of id Software LLC.
-    </div>
-  </div>
-</footer>
+{% include footer.html %}
 
-<script src="assets/site.js" defer></script>
+<script src="/assets/site.js" defer></script>
 </body>
 </html>

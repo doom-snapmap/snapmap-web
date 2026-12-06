@@ -6,6 +6,7 @@ node_modules/
 # Local agent state. AGENTS.md is the only tracked agent file.
 .claude/
 .codex/
+.agent-out/
 
 # Wrangler account caches and local Worker secrets.
 .wrangler/
