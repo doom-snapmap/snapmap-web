@@ -729,7 +729,10 @@ export async function handleWorkshop(req, env, ctx) {
       requiredId(id);
       if (route.length > 3) fail('Unknown Workshop route.', 404);
       if (!action && read) {
-        const mod = await detail(env.DB, id);
+        // The owner's account id names a sign-in provider; the public reply names the author by profile.
+        const { owner, ...mod } = await detail(env.DB, id);
+        const author = owner ? await first(env.DB, 'SELECT handle,display,avatar FROM account WHERE id=?', owner) : null;
+        if (author) mod.author = { handle: author.handle, display: author.display || author.handle, avatar: author.avatar };
         return json(mod, mod.state === 'removed' ? 451 : 200);
       }
       if (!action && req.method === 'PATCH') return await patchListing(req, env, id);

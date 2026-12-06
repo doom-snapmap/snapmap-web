@@ -1,5 +1,5 @@
 /* Shared download links, screenshot lightbox, guide navigation, mobile menu, the
- * account menu and sign-in dialog (every page) and the changelog. Start each
+ * account link and sign-in dialog (every page) and the changelog. Start each
  * feature only when its markup exists.
  * Release notes come from the product's published GitHub Releases: each body is
  * the reviewed CHANGELOG.md entry for that tag, in the changelog grammar
@@ -203,23 +203,9 @@
 
   /* ---------- 4b. account slot, sign-in dialog, account menu, avatars ---------- */
 
-  /* Static icon markup, the same strings icon() in api/site_shell.js renders. */
-  var ICON_OPEN = '<svg class="ic ICLASS" viewBox="0 0 24 24" width="16" height="16" fill="none" ' +
-    'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">';
-  var ICON_PATHS = {
-    "chevron-down": '<path d="m6 9 6 6 6-6"/>',
-    "log-out": '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
-    layers: '<path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/>' +
-      '<path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
-    monitor: '<rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/>'
-  };
   var TONES = ["gold", "violet", "blue", "teal", "green", "rust", "module"];
-
-  function svgIcon(name, cls) {
-    var holder = document.createElement("template");
-    holder.innerHTML = ICON_OPEN.replace("ic ICLASS", cls ? "ic " + cls : "ic") + ICON_PATHS[name] + "</svg>";
-    return holder.content.firstChild;
-  }
+  /* Same test as avatarSrc() in api/site_shell.js: an https picture or an uploaded one. */
+  var AVATAR_PATH = /^\/account\/avatar\/[0-9a-f]{32}\.(?:png|jpg|webp)$/;
 
   function el(tag, attrs, children) {
     var node = document.createElement(tag);
@@ -244,53 +230,29 @@
     var name = String(person.display || person.name || person.handle || "?");
     var initial = (Array.from(name.trim())[0] || "?").toUpperCase();
     var node = el("span", {
-      "class": "avatar avatar-" + size + " tone-" + toneOf(person.id || name),
+      "class": "avatar avatar-" + size + " tone-" + toneOf(person.handle || person.login || name),
       "aria-hidden": "true"
     }, [initial]);
     var src = String(person.avatar || person.avatarUrl || "");
-    if (/^https:\/\//.test(src)) {
+    if (/^https:\/\//.test(src) || AVATAR_PATH.test(src)) {
       node.appendChild(el("img", { src: src, alt: "", loading: "lazy", referrerpolicy: "no-referrer" }));
     }
     return node;
   }
 
-  /* Same markup as accountMenu() in api/site_shell.js. */
-  function accountMenuNode(account) {
-    var name = String(account.display || account.handle || "");
-    var back = location.pathname + location.search;
-    var summary = el("summary", { "class": "account-trigger" }, [
+  /* Same markup as accountLink() in api/site_shell.js. */
+  function accountLinkNode(account) {
+    var link = el("a", { "class": "account-link", href: "/account", title: "Your account" }, [
       avatarNode(account, "sm"),
-      el("span", { "class": "account-name" }, [name])
+      el("span", { "class": "account-name" }, [String(account.display || account.handle || "")])
     ]);
     if (account.role === "mod" || account.role === "admin") {
-      summary.appendChild(el("span", { "class": "role-badge" }, ["MOD"]));
+      link.appendChild(el("span", { "class": "role-badge" }, ["MOD"]));
     }
-    summary.appendChild(svgIcon("chevron-down", "ic-chevron"));
-
-    var head = el("div", { "class": "account-pop-head" }, [
-      avatarNode(account, "md"),
-      el("div", { "class": "account-pop-id" }, [
-        el("span", { "class": "account-pop-name" }, [name]),
-        el("span", { "class": "account-pop-handle" }, [String(account.handle || "")])
-      ])
-    ]);
-    var links = el("nav", { "class": "account-pop-links", "aria-label": "Account" }, [
-      el("a", { href: "/account#subscriptions" }, [svgIcon("layers"), "Subscriptions"]),
-      el("a", { href: "/account#devices" }, [svgIcon("monitor"), "Linked PCs"])
-    ]);
-    var form = el("form", {
-      "class": "account-signout-form", method: "post", action: "/auth/logout", "data-logout-form": ""
-    }, [
-      el("input", { type: "hidden", name: "return", value: back }),
-      el("button", { "class": "account-signout", type: "submit" }, [svgIcon("log-out"), "Sign out"])
-    ]);
-    return el("details", { "class": "account-menu" }, [
-      summary,
-      el("div", { "class": "account-pop" }, [head, links, form])
-    ]);
+    return link;
   }
 
-  /* Static pages ship the signed-out slot; GET /auth/me swaps in the account menu. */
+  /* Static pages ship the signed-out slot; GET /auth/me swaps in the account link. */
   function hydrateAccount() {
     var slot = document.querySelector("[data-account-slot][data-hydrate]");
     if (!slot) return;
@@ -298,9 +260,9 @@
     fetch("/auth/me", { credentials: "same-origin", headers: { Accept: "application/json" } })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (account) {
-        if (!account || !account.id) return;
+        if (!account || !account.handle) return;
         slot.textContent = "";
-        slot.appendChild(accountMenuNode(account));
+        slot.appendChild(accountLinkNode(account));
         var dialog = document.getElementById("signin-dialog");
         if (dialog && dialog.parentNode) dialog.parentNode.removeChild(dialog);
       })
@@ -371,20 +333,9 @@
     refreshProviders();
   }
 
-  function initAccountMenu() {
-    function openMenu() { return document.querySelector(".account-menu[open]"); }
-    document.addEventListener("click", function (e) {
-      var menu = openMenu();
-      if (menu && !menu.contains(e.target)) menu.removeAttribute("open");
-    });
-    document.addEventListener("keydown", function (e) {
-      if (e.key !== "Escape") return;
-      var menu = openMenu();
-      if (!menu) return;
-      menu.removeAttribute("open");
-      var summary = menu.querySelector("summary");
-      if (summary) summary.focus();
-    });
+  /* A sign-out form marked data-logout-form signs out with fetch and reloads; without
+     script it posts and follows the redirect. */
+  function initLogout() {
     document.addEventListener("submit", function (e) {
       var form = e.target;
       if (!form || !form.matches || !form.matches("[data-logout-form]")) return;
@@ -589,48 +540,11 @@
     });
   }
 
-  /* ---------- theme toggle (follows OS preference until overridden, then persists) ---------- */
+  /* ---------- theme (chosen on the account page; theme.js applies it before first paint) ---------- */
 
+  /* Another tab that changes the theme updates this one. With no saved choice, CSS follows
+     prefers-color-scheme. */
   function initTheme() {
-    var btn = document.querySelector("[data-theme-toggle]");
-    if (!btn) return;
-    var mq = window.matchMedia ? window.matchMedia("(prefers-color-scheme: light)") : null;
-
-    function savedTheme() {
-      try {
-        var v = localStorage.getItem("sp_theme");
-        return v === "light" || v === "dark" ? v : null;
-      } catch (_) {
-        return null;
-      }
-    }
-
-    function effectiveTheme() {
-      var explicit = document.documentElement.dataset.theme;
-      if (explicit === "light" || explicit === "dark") return explicit;
-      return mq && mq.matches ? "light" : "dark";
-    }
-
-    function syncButton() {
-      var light = effectiveTheme() === "light";
-      var label = light ? "Switch to dark theme" : "Switch to light theme";
-      btn.setAttribute("aria-label", label);
-      btn.setAttribute("title", label);
-      btn.setAttribute("aria-pressed", light ? "true" : "false");
-    }
-
-    btn.addEventListener("click", function () {
-      var next = effectiveTheme() === "light" ? "dark" : "light";
-      document.documentElement.dataset.theme = next;
-      try { localStorage.setItem("sp_theme", next); } catch (_) {}
-      syncButton();
-    });
-
-    if (mq && mq.addEventListener) {
-      mq.addEventListener("change", function () {
-        if (!savedTheme()) syncButton();
-      });
-    }
     window.addEventListener("storage", function (e) {
       if (e.key !== "sp_theme") return;
       if (e.newValue === "light" || e.newValue === "dark") {
@@ -638,10 +552,7 @@
       } else {
         delete document.documentElement.dataset.theme;
       }
-      syncButton();
     });
-
-    syncButton();
   }
 
   /* ---------- boot ---------- */
@@ -654,7 +565,7 @@
     initNav();
     initAvatars();
     initSignin();
-    initAccountMenu();
+    initLogout();
     hydrateAccount();
     initChangelog();
   }

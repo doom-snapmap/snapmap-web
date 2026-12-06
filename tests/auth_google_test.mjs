@@ -86,7 +86,7 @@ test('Google sign-in, provider list, Sign in page, form sign-out, account and li
       assert.ok(!res.headers.getSetCookie().some((s) => s.startsWith('sp_session=') && !s.includes('Max-Age=0')));
     });
 
-    let session;
+    let session, handle;
     await t.test('a successful flow creates the account, identity and a locked-down session', async () => {
       const { target, binder } = await attempt('google', '%2Fcommunity');
       const callback = await consent(target, SUB);
@@ -97,18 +97,23 @@ test('Google sign-in, provider list, Sign in page, form sign-out, account and li
       for (const flag of ['HttpOnly', 'Secure', 'SameSite=Lax']) assert.ok(set.includes(flag), flag);
       session = set.split(';')[0];
       const account = await db.prepare('SELECT id,handle,display,avatar,role FROM account WHERE id=?').bind('google:' + SUB).first();
+      // A new account gets a neutral random username, and a Google name (usually a legal name) is not kept.
+      assert.match(account.handle, /^user-[0-9a-f]{10}$/);
+      handle = account.handle;
       assert.deepEqual({ ...account }, {
         id: 'google:' + SUB,
-        handle: 'google-' + SUB,
-        display: 'Player 4321',
+        handle,
+        display: handle,
         avatar: 'https://lh3.googleusercontent.com/a/local-' + SUB,
         role: 'user'
       });
       const identity = await db.prepare("SELECT account FROM identity WHERE provider='google' AND subject=?").bind(SUB).first();
       assert.equal(identity.account, 'google:' + SUB);
       const me = await (await get('/auth/me', { headers: { Cookie: session } })).json();
-      assert.equal(me.id, 'google:' + SUB);
-      assert.equal(me.display, 'Player 4321');
+      // /auth/me is the public profile: never the account id, the provider or an email.
+      assert.deepEqual(Object.keys(me).sort(), ['avatar', 'bio', 'display', 'handle']);
+      assert.equal(me.handle, handle);
+      assert.equal(me.display, handle);
       assert.equal(me.avatar, 'https://lh3.googleusercontent.com/a/local-' + SUB);
       // Provider tokens are never stored: no column of any account table holds the simulator's access tokens.
       const dump = JSON.stringify((await db.prepare('SELECT * FROM session').all()).results);
@@ -118,7 +123,7 @@ test('Google sign-in, provider list, Sign in page, form sign-out, account and li
     await t.test('a bare profile falls back to given_name and drops a non-https picture', async () => {
       const bareSession = await signIn('0012345');
       const me = await (await get('/auth/me', { headers: { Cookie: bareSession } })).json();
-      assert.equal(me.display, 'Player');
+      assert.equal(me.display, me.handle);
       assert.equal(me.avatar, '');
     });
 
@@ -198,8 +203,8 @@ test('Google sign-in, provider list, Sign in page, form sign-out, account and li
       assert.equal(res.status, 200);
       assert.match(res.headers.get('cache-control'), /no-store/);
       const html = await res.text();
-      assert.match(html, /<h1[^>]*>Player 4321/);
-      assert.ok(html.includes('google-' + SUB));
+      assert.ok(html.includes(handle));
+      assert.ok(!html.includes('google:' + SUB), 'the account id stays off the page');
       assert.match(html, /id="subscriptions"/);
       assert.match(html, /id="devices"/);
       assert.ok(html.includes('href="/workshop/sky-lift"'));
@@ -259,7 +264,7 @@ test('Google sign-in, provider list, Sign in page, form sign-out, account and li
       assert.ok(mine.includes('<strong class="link-device-name">Desk &lt;PC&gt;</strong>'));
       assert.ok(mine.includes('QQQQQQQQQQQQQQQQ&hellip;'));
       assert.ok(mine.includes('Confirm PC') && mine.includes('href="/"'));
-      assert.ok(mine.includes('Player 4321'));
+      assert.ok(mine.includes(handle));
       const done = await get('/link', {
         method: 'POST',
         headers: { Cookie: session, Origin: url },
@@ -311,7 +316,7 @@ test('Google sign-in, provider list, Sign in page, form sign-out, account and li
       assert.equal(anonWorkshop.status, 200);
       assert.match(anonWorkshop.headers.get('vary') || '', /\bCookie\b/i);
       const anonHtml = await anonWorkshop.text();
-      assert.ok(!anonHtml.includes('Player 4321'), 'signed-out workshop never leaks signed-in identity');
+      assert.ok(!anonHtml.includes(handle), 'signed-out workshop never leaks signed-in identity');
       assert.ok(anonHtml.includes('data-signin-open'), 'signed-out workshop renders Sign in control');
     });
   } finally {

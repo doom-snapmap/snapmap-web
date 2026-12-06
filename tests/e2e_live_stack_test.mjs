@@ -147,7 +147,10 @@ test('website and product connector on live loopback HTTP', async (t) => {
       const result = await checked(await get('/community/search?q=elevator'));
       assert.equal(result.discussions[0].number, 42);
       const detail = await checked(await get('/community/discussions/42'));
-      assert.equal(detail.author.id, 'github:4242');
+      // Public JSON names the author by profile only: never the account id or the sign-in provider.
+      assert.equal(detail.author.id, undefined);
+      assert.match(detail.author.login, /^user-[0-9a-f]{10}$/);
+      assert.ok(!JSON.stringify(detail).includes('github:'));
       assert.equal(detail.thread.length, 2);
       assert.equal(detail.comments[0].replies.length, 1);
       assert.match(detail.bodyHTML, /media\/community\/liftmaker\/old.png/);
@@ -163,10 +166,13 @@ test('website and product connector on live loopback HTTP', async (t) => {
         ['github', '4242']
       ]) {
         session = await login(provider, subject);
-        assert.equal(
-          (await checked(await get('/auth/me', { headers: { Cookie: session } }))).id,
-          provider + ':' + subject
-        );
+        const me = await checked(await get('/auth/me', { headers: { Cookie: session } }));
+        const row = await db
+          .prepare('SELECT a.handle FROM identity i JOIN account a ON a.id=i.account WHERE i.provider=? AND i.subject=?')
+          .bind(provider, subject)
+          .first();
+        assert.equal(me.handle, row.handle);
+        assert.equal(me.id, undefined);
       }
       const denied = await get('/account/subscriptions', {
         method: 'POST',

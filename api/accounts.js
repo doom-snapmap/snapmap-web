@@ -1,4 +1,4 @@
-import { readBody, readJsonObject } from './request_body.js';
+import { readBody, readJsonObject, RequestError } from './request_body.js';
 import { authOf, verifyBody } from './mods_publisher.js';
 import { escapeHtml as e } from './markdown.js';
 import {
@@ -7,11 +7,11 @@ import {
   providerButtons,
   enabledProviders,
   icon,
-  brandIcon,
   avatar,
-  PROVIDERS,
   LOGO
 } from './site_shell.js';
+import { renderAccountPage } from './account_page.js';
+import { checkRate } from './rate.js';
 
 const SITE = 'https://www.snapmapplus.com';
 const STEAM = 'https://steamcommunity.com/openid/login';
@@ -28,9 +28,10 @@ const encoded = (bytes) =>
     .replaceAll('/', '_')
     .replace(/=+$/, '');
 const hashToken = async (text) => [...(await digest(text))].map((n) => n.toString(16).padStart(2, '0')).join('');
+const hex = (bytes) => [...crypto.getRandomValues(new Uint8Array(bytes))].map((n) => n.toString(16).padStart(2, '0')).join('');
 const json = (data, status = 200) => Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } });
-const fail = (status, error) => {
-  throw json({ error }, status);
+const fail = (status, error, message) => {
+  throw json(message ? { error, message } : { error }, status);
 };
 
 function local(req, env) {
@@ -149,7 +150,7 @@ function config(provider, env) {
   if (provider !== 'steam') fail(404, 'provider');
   return null;
 }
-async function login(req, env, provider, url) {
+async function login(req, env, provider, url, linkAccount = null) {
   const cfg = config(provider, env);
   // enabledProviders is the one truth for which sign-in buttons exist and which logins run.
   if (!enabledProviders(env).includes(provider)) fail(503, 'provider_unconfigured');
@@ -177,8 +178,19 @@ async function login(req, env, provider, url) {
         'openid.realm': site + '/',
         'openid.return_to': cb + '?state=' + state
       };
-  await env.DB.prepare('INSERT INTO login_attempt VALUES(?,?,?,?,?,?)')
-    .bind(state, await hashToken(browser), provider, returnPath(url.searchParams.get('return')), verifier, now() + 600)
+  // A link attempt returns to the account page; it never carries a caller-chosen return path.
+  await env.DB.prepare(
+    'INSERT INTO login_attempt(state,browser_hash,provider,return_path,verifier,expires,link_account) VALUES(?,?,?,?,?,?,?)'
+  )
+    .bind(
+      state,
+      await hashToken(browser),
+      provider,
+      linkAccount ? '/account#sign-in' : returnPath(url.searchParams.get('return')),
+      verifier,
+      now() + 600,
+      linkAccount
+    )
     .run();
   const target =
     local(req, env) && env.LOCAL_IDP_ORIGIN ? env.LOCAL_IDP_ORIGIN + '/authorize/' + provider : cfg?.authorize || STEAM;
@@ -209,7 +221,8 @@ async function steamProfile(params, expected) {
   form.set('openid.mode', 'check_authentication');
   const verified = await fetch(STEAM, { method: 'POST', body: form, redirect: 'manual' });
   if (!verified.ok || !/^is_valid:true\r?$/m.test(await verified.text())) fail(401, 'invalid_steam_assertion');
-  return { id: claimed[1], display: 'Steam ' + claimed[1], avatar: '' };
+  // Steam OpenID carries no public name; the account starts with its neutral username.
+  return { id: claimed[1], display: '', avatar: '' };
 }
 // OIDC userinfo. The subject is an opaque string, so it has its own check; the picture is kept
 // only as an https URL. The access token never leaves oauthProfile and is neither stored nor logged.
@@ -225,7 +238,9 @@ function googleProfile(user) {
   } catch {
     /* A missing or malformed picture leaves the initial-letter avatar. */
   }
-  return { id, display: (text(user.name) || text(user.given_name) || 'Google user').slice(0, 128), avatar: pictureUrl };
+  // A Google name is usually a legal name, so it is never published: the account starts with its
+  // neutral username until the owner chooses a display name.
+  return { id, display: '', avatar: pictureUrl };
 }
 async function oauthProfile(cfg, provider, code, redirect, attempt) {
   if (!code || code.length > 2048) fail(401, 'authorization_code');
@@ -258,7 +273,8 @@ async function oauthProfile(cfg, provider, code, redirect, attempt) {
   if (!/^[0-9]{1,22}$/.test(id)) fail(401, 'provider_identity');
   return {
     id,
-    display: String(user.global_name || user.name || user.login || user.username || provider).slice(0, 128),
+    // The public username the person chose on that service, never a profile's real-name field.
+    display: String((provider === 'github' ? user.login : user.global_name || user.username) || ''),
     avatar:
       provider === 'github'
         ? String(user.avatar_url || '')
@@ -266,6 +282,104 @@ async function oauthProfile(cfg, provider, code, redirect, attempt) {
           ? 'https://cdn.discordapp.com/avatars/' + id + '/' + encodeURIComponent(user.avatar) + '.png'
           : ''
   };
+}
+// ---------- profile fields ----------
+const HANDLE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{2,31}$/;
+const RESERVED = new Set([
+  'admin', 'mod', 'system', 'snapmap', 'support', 'staff', 'api', 'auth', 'account', 'workshop', 'community', 'link',
+  'administrator', 'moderator', 'root', 'snapmapplus', 'snapmap-plus', 'settings', 'me', 'null', 'undefined'
+]);
+// C0 and C1 controls, and the zero-width and direction-override characters used to spoof names.
+const INVISIBLE = /[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g;
+const CONTROLS = /[\u0000-\u001f\u007f-\u009f]/g;
+const DISPLAY_MAX = 48;
+const BIO_MAX = 300;
+const PROFILE_MESSAGES = {
+  handle_invalid: 'Usernames are 3 to 32 letters, numbers, hyphens or underscores, starting with a letter or number.',
+  handle_reserved: 'That username is reserved. Choose another.',
+  handle_taken: 'That username is already taken.',
+  display_invalid: 'Display names are at most 48 characters.',
+  bio_invalid: 'Bios are at most 300 characters.'
+};
+const refuse = (status, code) => fail(status, code, PROFILE_MESSAGES[code]);
+function cleanDisplay(value) {
+  return String(value ?? '')
+    .replace(INVISIBLE, '')
+    .replace(CONTROLS, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+function cleanBio(value) {
+  return String(value ?? '')
+    .replace(/\r\n?/g, '\n')
+    .replace(INVISIBLE, '')
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+function checkHandle(value) {
+  if (typeof value !== 'string' || !HANDLE.test(value)) refuse(400, 'handle_invalid');
+  if (RESERVED.has(value.toLowerCase())) refuse(400, 'handle_reserved');
+  return value;
+}
+// A new account's username: neutral and random, so it never names how the person signs in.
+const defaultHandle = () => 'user-' + hex(5);
+
+// ---------- sign-in and linking callbacks ----------
+function finish(req, env, location, session) {
+  const res = go(location);
+  res.headers.append('Set-Cookie', setCookie(req, env, 'sp_login', '', 0));
+  if (session) res.headers.append('Set-Cookie', setCookie(req, env, 'sp_session', session, SESSION_AGE));
+  return res;
+}
+// The first sign-in with an identity creates its account. The id stays provider:subject, the
+// form the Discussions importer uses, unless an account that later dropped this identity holds it.
+async function createAccount(env, provider, user) {
+  const display = cleanDisplay(user.display).slice(0, DISPLAY_MAX);
+  const avatarUrl = /^https:\/\//.test(user.avatar || '') ? user.avatar : '';
+  for (let tries = 0; ; tries++) {
+    const handle = defaultHandle();
+    const held = await env.DB.prepare('SELECT 1 FROM account WHERE id=?').bind(provider + ':' + user.id).first();
+    const id = held ? 'user:' + hex(12) : provider + ':' + user.id;
+    try {
+      // Both statements run in one transaction and are no-ops when a concurrent sign-in won.
+      await env.DB.batch([
+        env.DB.prepare(
+          'INSERT INTO account(id,handle,display,avatar,created) SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM identity WHERE provider=? AND subject=?) ON CONFLICT(id) DO NOTHING'
+        ).bind(id, handle, display || handle, avatarUrl, now(), provider, user.id),
+        env.DB.prepare(
+          'INSERT INTO identity(provider,subject,account,created) SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM account WHERE id=?) ON CONFLICT(provider,subject) DO NOTHING'
+        ).bind(provider, user.id, id, now(), id)
+      ]);
+      return;
+    } catch (err) {
+      // A username collision: draw another.
+      if (tries >= 3 || !/UNIQUE/i.test(String(err?.message))) throw err;
+    }
+  }
+}
+async function linkCallback(req, env, provider, attempt, user, site) {
+  const done = (query) => finish(req, env, site + '/account?' + query + '#sign-in');
+  // The browser must still be signed in to the account that started the link.
+  const current = await optionalSession(req, env);
+  if (!current || current.id !== attempt.link_account) return done('error=link_session');
+  const owner = await env.DB.prepare('SELECT account FROM identity WHERE provider=? AND subject=?')
+    .bind(provider, user.id)
+    .first();
+  if (owner) return done(owner.account === current.id ? 'notice=provider_already_linked' : 'error=provider_in_use');
+  // One identity per provider per account; never merge or move an identity between accounts.
+  const added = await env.DB.prepare(
+    'INSERT INTO identity(provider,subject,account,created) SELECT ?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM identity WHERE account=? AND provider=?) ON CONFLICT(provider,subject) DO NOTHING'
+  )
+    .bind(provider, user.id, current.id, now(), current.id, provider)
+    .run();
+  if (added.meta.changes) return done('notice=provider_linked');
+  const raced = await env.DB.prepare('SELECT account FROM identity WHERE provider=? AND subject=?')
+    .bind(provider, user.id)
+    .first();
+  if (raced) return done(raced.account === current.id ? 'notice=provider_already_linked' : 'error=provider_in_use');
+  return done('error=provider_slot_taken');
 }
 async function callback(req, env, provider, url) {
   const cfg = config(provider, env);
@@ -286,32 +400,68 @@ async function callback(req, env, provider, url) {
   if (!attempt) fail(401, 'login_state');
   const site = origin(req, env),
     cb = site + '/auth/callback/' + provider;
-  const user = cfg
-    ? await oauthProfile(cfg, provider, url.searchParams.get('code'), cb, attempt)
-    : await steamProfile(url.searchParams, cb + '?state=' + state);
-  const id = provider + ':' + user.id;
-  const handle = (provider === 'github' ? 'gh' : provider) + '-' + user.id;
+  let user;
+  try {
+    user = cfg
+      ? await oauthProfile(cfg, provider, url.searchParams.get('code'), cb, attempt)
+      : await steamProfile(url.searchParams, cb + '?state=' + state);
+  } catch (err) {
+    // A refused or cancelled link returns to the account page instead of an error document.
+    if (attempt.link_account && err instanceof Response) return finish(req, env, site + '/account?error=link_failed#sign-in');
+    throw err;
+  }
+  if (attempt.link_account) return linkCallback(req, env, provider, attempt, user, site);
+
+  // An identity that is already linked signs in to its account, whichever provider created it.
+  const known = await env.DB.prepare(
+    'SELECT a.id,a.state,a.avatar_key,a.profile_customized FROM identity i JOIN account a ON a.id=i.account WHERE i.provider=? AND i.subject=?'
+  )
+    .bind(provider, user.id)
+    .first();
+  if (!known) await createAccount(env, provider, user);
+  else if (
+    // Until the owner edits the profile, the picture follows the provider that created the account.
+    // The username and display name are never rewritten by a sign-in.
+    !known.profile_customized &&
+    !known.avatar_key &&
+    known.id === provider + ':' + user.id &&
+    /^https:\/\//.test(user.avatar || '')
+  )
+    await env.DB.prepare("UPDATE account SET avatar=? WHERE id=? AND profile_customized=0 AND avatar_key=''")
+      .bind(user.avatar, known.id)
+      .run();
   const session = random();
-  // The importer uses the same immutable provider ID. Local display names never identify an account.
-  const result = await env.DB.batch([
-    env.DB.prepare(
-      'INSERT INTO account(id,handle,display,avatar,created) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET display=excluded.display,avatar=excluded.avatar'
-    ).bind(id, handle, user.display, user.avatar, now()),
-    env.DB.prepare('INSERT INTO identity VALUES(?,?,?,?) ON CONFLICT(provider,subject) DO NOTHING').bind(
-      provider,
-      user.id,
-      id,
-      now()
-    ),
-    env.DB.prepare(
-      "INSERT INTO session SELECT ?,a.id,?,? FROM identity i JOIN account a ON a.id=i.account WHERE i.provider=? AND i.subject=? AND a.state='active'"
-    ).bind(await hashToken(session), now(), now() + SESSION_AGE, provider, user.id)
-  ]);
-  if (!result[2].meta.changes) fail(403, 'account_inactive');
-  const res = go(site + attempt.return_path);
-  res.headers.append('Set-Cookie', setCookie(req, env, 'sp_login', '', 0));
-  res.headers.append('Set-Cookie', setCookie(req, env, 'sp_session', session, SESSION_AGE));
-  return res;
+  const result = await env.DB.prepare(
+    "INSERT INTO session SELECT ?,a.id,?,? FROM identity i JOIN account a ON a.id=i.account WHERE i.provider=? AND i.subject=? AND a.state='active'"
+  )
+    .bind(await hashToken(session), now(), now() + SESSION_AGE, provider, user.id)
+    .run();
+  if (!result.meta.changes) fail(403, 'account_inactive');
+  return finish(req, env, site + attempt.return_path, session);
+}
+async function linkStart(req, env, provider, url) {
+  const back = '/account#sign-in';
+  const user = await optionalSession(req, env);
+  if (!user) return go('/auth/signin?return=' + encodeURIComponent(back));
+  // Connecting starts only from this site's own pages.
+  const fetchSite = req.headers.get('Sec-Fetch-Site');
+  if (fetchSite) {
+    if (fetchSite !== 'same-origin') return go(back);
+  } else {
+    const ref = req.headers.get('Referer');
+    let refOrigin = '';
+    try {
+      refOrigin = ref ? new URL(ref).origin : '';
+    } catch {
+      refOrigin = '';
+    }
+    if (refOrigin !== origin(req, env) && refOrigin !== url.origin) return go(back);
+  }
+  config(provider, env);
+  if (!enabledProviders(env).includes(provider)) return go('/account?error=provider_unconfigured#sign-in');
+  const linked = await env.DB.prepare('SELECT 1 FROM identity WHERE account=? AND provider=?').bind(user.id, provider).first();
+  if (linked) return go('/account?notice=provider_already_linked#sign-in');
+  return login(req, env, provider, url, user.id);
 }
 
 async function start(req, env) {
@@ -391,7 +541,7 @@ function signinPage(req, env, url, back) {
     '" alt="" width="48" height="48"><h1 class="acct-heading acct-heading-center" id="signin-heading">Sign in to Snapmap+</h1>' +
     '<p class="acct-lede">Subscribe to Workshop mods, post in Community and link your PCs. One account works on the website and in the app.</p>' +
     providerButtons(enabledProviders(env), back) +
-    '<p class="acct-fine">We keep only your provider ID, public name and avatar. <a href="/privacy.html">Privacy policy</a></p></div></div></div>';
+    '<p class="acct-fine">How you sign in is never shown publicly. <a href="/privacy.html">Privacy policy</a></p></div></div></div>';
   return view(req, env, to, null, {
     title: 'Sign in',
     description: 'Sign in to Snapmap+ with Google, Steam, Discord or GitHub.',
@@ -503,14 +653,15 @@ async function linkPage(req, env, url) {
     })
   });
 }
-const day = (seconds) => new Date(seconds * 1000).toISOString().slice(0, 10);
+// ---------- Your account ----------
+const CODE = /^[a-z_]{1,40}$/;
 async function accountPage(req, env, url) {
   const account = await optionalSession(req, env);
   if (!account) return go('/auth/signin?return=/account');
   const [identities, subs, devices] = await Promise.all([
     env.DB.prepare('SELECT provider,created FROM identity WHERE account=? ORDER BY created,provider').bind(account.id).all(),
     env.DB.prepare(
-      "SELECT m.slug,m.name,m.summary,m.state FROM subscription s JOIN mod m ON m.id=s.mod WHERE s.account=? AND s.state='subscribed' ORDER BY m.name COLLATE NOCASE LIMIT 200"
+      "SELECT m.id,m.slug,m.name,m.summary,m.state FROM subscription s JOIN mod m ON m.id=s.mod WHERE s.account=? AND s.state='subscribed' ORDER BY m.name COLLATE NOCASE LIMIT 200"
     )
       .bind(account.id)
       .all(),
@@ -518,104 +669,208 @@ async function accountPage(req, env, url) {
       .bind(account.id)
       .all()
   ]);
-  const known = new Map(PROVIDERS.map(([id, label]) => [id, label]));
-  const linkedIdentities = identities.results
-    .map(
-      (r) =>
-        '<li class="st-pill">' +
-        (known.has(r.provider) ? brandIcon(r.provider) : '') +
-        e(known.get(r.provider) || r.provider) +
-        '</li>'
-    )
-    .join('');
-  const mod = ['mod', 'admin'].includes(account.role) ? '<span class="st-badge st-badge-accent">MOD</span>' : '';
-  const subRows = subs.results
-    .map((m) => {
-      const live = ['listed', 'unlisted'].includes(m.state);
-      return (
-        '<li class="acct-row"><div class="acct-row-main">' +
-        (live
-          ? '<a class="acct-row-title" href="/workshop/' + e(m.slug) + '">' + e(m.name) + '</a>'
-          : '<span class="acct-row-title">' + e(m.name) + '</span>') +
-        (m.summary ? '<p class="acct-row-sub">' + e(m.summary) + '</p>' : '') +
-        '</div>' +
-        (live ? '' : '<span class="st-badge st-badge-warn">Unavailable</span>') +
-        '</li>'
-      );
-    })
-    .join('');
-  const deviceRows = devices.results
-    .map((d) => {
-      const revoked = d.revoked !== null;
-      return (
-        '<li class="acct-row"><div class="acct-row-main"><span class="acct-row-title">' +
-        e(d.name) +
-        '</span><div class="st-meta"><span>Linked <time datetime="' +
-        day(d.linked) +
-        '">' +
-        day(d.linked) +
-        '</time></span><span class="st-sep"></span><code class="acct-fp" title="Key fingerprint">' +
-        e(String(d.key).slice(0, 12)) +
-        '</code></div></div>' +
-        (revoked
-          ? '<span class="st-badge st-badge-danger">Revoked</span>'
-          : '<button class="st-btn st-btn-danger st-btn-sm" type="button" data-unlink="' +
-            e(d.key) +
-            '" data-name="' +
-            e(d.name) +
-            '">' +
-            icon('trash') +
-            'Unlink</button>') +
-        '</li>'
-      );
-    })
-    .join('');
-  const count = (n) => '<span class="st-count">' + n + '</span>';
-  const main =
-    '<div class="st-wrap st-narrow acct-page"><header class="st-panel st-panel-pad acct-hero">' +
-    avatar(account, 'lg') +
-    '<div class="acct-hero-id"><h1 class="st-title acct-name">' +
-    e(account.display || account.handle) +
-    mod +
-    '</h1><p class="acct-handle mono">' +
-    e(account.handle) +
-    '</p>' +
-    (linkedIdentities
-      ? '<div class="acct-idents"><span class="st-muted">Sign-in</span><ul class="st-pills acct-pills">' + linkedIdentities + '</ul></div>'
-      : '') +
-    '</div></header>' +
-    '<section class="st-section" id="subscriptions" aria-labelledby="subs-title"><div class="st-section-head"><h2 class="st-h2" id="subs-title">Subscriptions</h2>' +
-    count(subs.results.length) +
-    '</div>' +
-    (subRows
-      ? '<ul class="st-panel acct-list">' + subRows + '</ul>'
-      : '<div class="st-empty"><span class="st-empty-icon">' +
-        icon('layers') +
-        '</span><h3>No subscriptions yet</h3><p>Subscribe to a mod in the Workshop and it appears here, ready for Snapmap+ to install on every linked PC.</p><div class="st-actions"><a class="st-btn st-btn-primary" href="/workshop">' +
-        icon('search') +
-        'Browse the Workshop</a></div></div>') +
-    '</section><section class="st-section" id="devices" aria-labelledby="devices-title"><div class="st-section-head"><h2 class="st-h2" id="devices-title">Linked PCs</h2>' +
-    count(devices.results.filter((d) => d.revoked === null).length) +
-    '</div>' +
-    (deviceRows
-      ? '<ul class="st-panel acct-list">' + deviceRows + '</ul>'
-      : '<div class="st-empty"><span class="st-empty-icon">' +
-        icon('monitor') +
-        '</span><h3>No PCs linked</h3><p>Link a PC to sync subscriptions and publish from Snapmap+.</p><ol class="st-steps"><li>Open the Mods tab in Snapmap+ on your PC and press Link this PC.</li><li>Enter the 8-character code below (or open the page Snapmap+ launches).</li><li>Confirm the PC while signed in.</li></ol></div>') +
-    '<form class="st-panel st-panel-pad acct-link-box" method="get" action="/link">' +
-    '<div class="acct-link-head"><label class="st-label" for="account-link-code">Link a PC with a code</label>' +
-    '<span class="st-hint">Enter the code shown in Snapmap+ (for example K7QM-4XHD).</span></div>' +
-    '<div class="acct-link-row">' +
-    '<input class="st-input acct-code-input acct-code-inline" id="account-link-code" name="code" type="text" maxlength="9" required placeholder="XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false">' +
-    '<button class="st-btn st-btn-primary" type="submit">Continue</button>' +
-    '</div></form>' +
-    '<p class="st-status" id="device-status" role="status" aria-live="polite"></p></section></div>';
-  return view(req, env, url, account, {
+  const code = (name) => (CODE.test(url.searchParams.get(name) || '') ? url.searchParams.get(name) : null);
+  // The page receives the public profile only; the account id never reaches the template.
+  const profile = {
+    handle: account.handle,
+    display: account.display,
+    avatar: account.avatar,
+    avatar_key: account.avatar_key,
+    bio: account.bio,
+    role: account.role,
+    created: account.created
+  };
+  return view(req, env, url, profile, {
     title: 'Your account',
-    description: 'Your Snapmap+ subscriptions and linked PCs.',
+    description: 'Your Snapmap+ profile, Mod Subscriptions, linked PCs, sign-in methods and settings.',
+    current: 'account',
     scripts: ['/assets/account.js'],
-    main
+    main: renderAccountPage({
+      account: profile,
+      identities: identities.results,
+      providers: enabledProviders(env),
+      subs: subs.results,
+      devices: devices.results,
+      notice: code('notice'),
+      error: code('error')
+    })
   });
+}
+// What /auth/me and the profile editor return: the public profile, never the account id or providers.
+function publicProfile(row) {
+  return {
+    handle: row.handle,
+    display: row.display || row.handle,
+    avatar: row.avatar || '',
+    bio: row.bio || '',
+    ...(['mod', 'admin'].includes(row.role) ? { role: row.role } : {})
+  };
+}
+function formPost(req) {
+  const type = (req.headers.get('Content-Type') || '').toLowerCase();
+  return type.startsWith('application/x-www-form-urlencoded') || type.startsWith('multipart/form-data');
+}
+async function formFields(req, max = 8192) {
+  return new URLSearchParams(new TextDecoder().decode(await readBody(req, max)));
+}
+// A no-script form post gets a redirect back to its section with a notice or an error code. Refusals
+// that carry a page-facing code become ?error=; anything else (sign-in, origin) is answered as is.
+async function formRoute(req, run, section, notice) {
+  try {
+    await run();
+    return go('/account?notice=' + notice + '#' + section);
+  } catch (err) {
+    let code = null;
+    if (err instanceof Response) code = err.status === 429 ? 'rate' : (await err.clone().json().catch(() => ({}))).error;
+    else if (err instanceof RequestError && err.status === 413 && section === 'profile') code = 'avatar_size';
+    if (code && !['sign_in_required', 'origin', 'link_required'].includes(code) && CODE.test(code))
+      return go('/account?error=' + code + '#' + section);
+    throw err;
+  }
+}
+async function updateProfile(env, user, data) {
+  await checkRate(env, user, 'profile');
+  // A field left out of the request keeps its stored value.
+  const handle = data.handle === undefined ? user.handle : checkHandle(data.handle);
+  let display = user.display || user.handle;
+  if (data.display !== undefined) {
+    if (typeof data.display !== 'string') refuse(400, 'display_invalid');
+    display = cleanDisplay(data.display);
+    if (display.length > DISPLAY_MAX) refuse(400, 'display_invalid');
+  }
+  // Blank means the username, and a display name still equal to the old username follows a new one.
+  if (!display || (display === user.handle && handle !== user.handle)) display = handle;
+  let bio = user.bio || '';
+  if (data.bio !== undefined) {
+    if (typeof data.bio !== 'string') refuse(400, 'bio_invalid');
+    bio = cleanBio(data.bio);
+    if (bio.length > BIO_MAX) refuse(400, 'bio_invalid');
+  }
+  if (await env.DB.prepare('SELECT 1 FROM account WHERE lower(handle)=lower(?) AND id<>?').bind(handle, user.id).first())
+    refuse(409, 'handle_taken');
+  try {
+    await env.DB.prepare('UPDATE account SET handle=?,display=?,bio=?,profile_customized=1 WHERE id=?')
+      .bind(handle, display, bio, user.id)
+      .run();
+  } catch (err) {
+    if (/UNIQUE/i.test(String(err?.message))) refuse(409, 'handle_taken');
+    throw err;
+  }
+  return publicProfile({ ...user, handle, display, bio });
+}
+
+// ---------- profile pictures (R2 MEDIA, avatars/<32 hex>.<ext>) ----------
+const AVATAR_MAX = 2 * 1024 * 1024;
+const AVATAR_KEY = /^[0-9a-f]{32}\.(png|jpg|webp)$/;
+const AVATAR_TYPES = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp' };
+// The type comes from the bytes, never from the upload's name or Content-Type. SVG, HTML and GIF are refused.
+function imageType(bytes) {
+  const ascii = (from, to) => String.fromCharCode(...bytes.subarray(from, to));
+  if (bytes.length >= 8 && [137, 80, 78, 71, 13, 10, 26, 10].every((b, i) => bytes[i] === b)) return 'png';
+  if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'jpg';
+  if (bytes.length >= 16 && ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'webp';
+  return null;
+}
+async function avatarBytes(req) {
+  const type = (req.headers.get('Content-Type') || '').toLowerCase();
+  try {
+    if (!type.startsWith('multipart/form-data')) return await readBody(req, AVATAR_MAX);
+    // The form wrapper adds a few hundred bytes around the file; the file itself is checked below.
+    const raw = await readBody(req, AVATAR_MAX + 16384);
+    const form = await new Request('https://form.invalid/', {
+      method: 'POST',
+      headers: { 'Content-Type': req.headers.get('Content-Type') },
+      body: raw
+    })
+      .formData()
+      .catch(() => null);
+    const file = form?.get('avatar');
+    if (!file || typeof file === 'string') fail(415, 'avatar_type');
+    if (file.size > AVATAR_MAX) fail(413, 'avatar_size');
+    return new Uint8Array(await file.arrayBuffer());
+  } catch (err) {
+    if (err instanceof RequestError && err.status === 413) fail(413, 'avatar_size');
+    throw err;
+  }
+}
+// Swap the account's picture with a compare-and-set on avatar_key, then drop the replaced object.
+async function setAvatar(env, user, avatarUrl, key) {
+  for (let tries = 0; tries < 4; tries++) {
+    const current = await env.DB.prepare('SELECT avatar_key FROM account WHERE id=?').bind(user.id).first();
+    const done = await env.DB.prepare(
+      'UPDATE account SET avatar=?,avatar_key=?,profile_customized=1 WHERE id=? AND avatar_key=?'
+    )
+      .bind(avatarUrl, key, user.id, current.avatar_key)
+      .run();
+    if (done.meta.changes) {
+      if (current.avatar_key && current.avatar_key !== key)
+        await env.MEDIA.delete('avatars/' + current.avatar_key).catch(() => {});
+      return;
+    }
+  }
+  fail(409, 'avatar_conflict');
+}
+async function uploadAvatar(req, env, user) {
+  await checkRate(env, user, 'avatar');
+  const bytes = await avatarBytes(req);
+  if (bytes.length > AVATAR_MAX) fail(413, 'avatar_size');
+  const ext = imageType(bytes);
+  if (!ext) fail(415, 'avatar_type');
+  const key = hex(16) + '.' + ext;
+  await env.MEDIA.put('avatars/' + key, bytes, {
+    httpMetadata: { contentType: AVATAR_TYPES[ext], cacheControl: 'public, max-age=31536000, immutable' }
+  });
+  try {
+    await setAvatar(env, user, '/account/avatar/' + key, key);
+  } catch (err) {
+    await env.MEDIA.delete('avatars/' + key).catch(() => {});
+    throw err;
+  }
+  return '/account/avatar/' + key;
+}
+async function serveAvatar(req, env, key) {
+  if (!AVATAR_KEY.test(key)) fail(404, 'not_found');
+  const obj = await (req.method === 'HEAD' ? env.MEDIA.head('avatars/' + key) : env.MEDIA.get('avatars/' + key));
+  if (!obj) fail(404, 'not_found');
+  return new Response(req.method === 'HEAD' ? null : obj.body, {
+    headers: {
+      'Content-Type': AVATAR_TYPES[key.split('.')[1]],
+      'Cache-Control': 'public, max-age=31536000, immutable',
+      ETag: obj.httpEtag,
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'Cross-Origin-Resource-Policy': 'same-site'
+    }
+  });
+}
+
+// ---------- sign-in methods ----------
+// Refuses, in the same statement as the delete, to remove the account's last sign-in method.
+async function unlinkIdentity(env, user, provider) {
+  const removed = await env.DB.prepare(
+    'DELETE FROM identity WHERE account=? AND provider=? AND EXISTS (SELECT 1 FROM identity WHERE account=? AND provider<>?) RETURNING provider'
+  )
+    .bind(user.id, provider, user.id, provider)
+    .all();
+  if (removed.results.length) return;
+  const linked = await env.DB.prepare('SELECT 1 FROM identity WHERE account=? AND provider=?').bind(user.id, provider).first();
+  if (linked) fail(409, 'cannot_unlink_last_provider');
+  fail(404, 'not_linked');
+}
+async function unsubscribe(env, user, mod) {
+  if (!/^[a-z][a-z0-9]{7}$/.test(mod)) fail(400, 'subscription');
+  await env.DB.prepare(
+    "INSERT INTO subscription VALUES(?,?,'unsubscribed',?) ON CONFLICT(account,mod) DO UPDATE SET state=excluded.state,changed_at=excluded.changed_at WHERE excluded.changed_at>subscription.changed_at OR (excluded.changed_at=subscription.changed_at AND excluded.state>subscription.state)"
+  )
+    .bind(user.id, mod, Date.now())
+    .run();
+}
+async function unlinkDevice(env, user, key) {
+  if (typeof key !== 'string') fail(400, 'key');
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM device_link WHERE key=? AND account=?').bind(key, user.id),
+    env.DB.prepare('UPDATE device SET revoked=? WHERE key=? AND account=? AND revoked IS NULL').bind(now(), key, user.id)
+  ]);
 }
 async function subscriptions(req, env) {
   const user = await principal(req, env);
@@ -654,11 +909,14 @@ export async function cleanAccounts(env) {
 export async function handleAccounts(req, env) {
   const url = new URL(req.url),
     path = url.pathname;
-  const route = /^\/auth\/(login|callback)\/(google|github|discord|steam)$/.exec(path);
-  if (req.method === 'GET' && route)
+  const route = /^\/auth\/(login|callback|link)\/(google|github|discord|steam)$/.exec(path);
+  if (req.method === 'GET' && route) {
+    if (route[1] === 'link') return linkStart(req, env, route[2], url);
     return route[1] === 'login' ? login(req, env, route[2], url) : callback(req, env, route[2], url);
+  }
   if (req.method === 'GET' && path === '/auth/login') return go('/auth/login/github' + url.search);
-  if (req.method === 'GET' && path === '/auth/me') return json(await principal(req, env, { sessionOnly: true }));
+  if (req.method === 'GET' && path === '/auth/me')
+    return json(publicProfile(await principal(req, env, { sessionOnly: true })));
   if (req.method === 'GET' && path === '/auth/providers')
     return Response.json({ providers: enabledProviders(env) }, { headers: { 'Cache-Control': 'public, max-age=300' } });
   if (req.method === 'GET' && path === '/auth/signin') {
@@ -667,9 +925,8 @@ export async function handleAccounts(req, env) {
   }
   if (req.method === 'POST' && path === '/auth/logout') {
     checkOrigin(req, env);
-    // The header's no-JS sign-out form posts urlencoded fields; fetch callers keep the JSON reply.
-    const formPost = (req.headers.get('Content-Type') || '').toLowerCase().startsWith('application/x-www-form-urlencoded');
-    const form = formPost ? new URLSearchParams(new TextDecoder().decode(await readBody(req, 4096))) : null;
+    // No-script sign-out forms post urlencoded fields; fetch callers keep the JSON reply.
+    const form = formPost(req) ? await formFields(req, 4096) : null;
     await env.DB.prepare('DELETE FROM session WHERE id_hash=?')
       .bind(await hashToken(cookie(req, 'sp_session')))
       .run();
@@ -678,6 +935,8 @@ export async function handleAccounts(req, env) {
     return res;
   }
   if (req.method === 'GET' && path === '/account') return accountPage(req, env, url);
+  const picture = /^\/account\/avatar\/([^/]+)$/.exec(path);
+  if (picture && ['GET', 'HEAD'].includes(req.method)) return serveAvatar(req, env, picture[1]);
   if (path === '/link' && ['GET', 'POST'].includes(req.method)) return linkPage(req, env, url);
   if (path === '/account/device/start' && req.method === 'POST') return start(req, env);
   if (path === '/account/device/poll' && req.method === 'POST') return poll(req, env);
@@ -692,15 +951,70 @@ export async function handleAccounts(req, env) {
     });
   }
   if (path === '/account/device/unlink' && req.method === 'POST') {
-    const user = await principal(req, env, { sessionOnly: true }),
-      data = await readJsonObject(req, 4096);
-    if (typeof data.key !== 'string') fail(400, 'key');
-    await env.DB.batch([
-      env.DB.prepare('DELETE FROM device_link WHERE key=? AND account=?').bind(data.key, user.id),
-      env.DB.prepare('UPDATE device SET revoked=? WHERE key=? AND account=?').bind(now(), data.key, user.id)
-    ]);
+    const user = await principal(req, env, { sessionOnly: true });
+    if (formPost(req))
+      return formRoute(req, async () => unlinkDevice(env, user, (await formFields(req, 4096)).get('key')), 'devices', 'device_unlinked');
+    await unlinkDevice(env, user, (await readJsonObject(req, 4096)).key);
     return json({ ok: true });
   }
   if (path === '/account/subscriptions' && ['GET', 'POST'].includes(req.method)) return subscriptions(req, env);
+  const unsub = /^\/account\/subscriptions\/([^/]+)\/unsubscribe$/.exec(path);
+  if (unsub && req.method === 'POST') {
+    const user = await principal(req, env, { sessionOnly: true });
+    return formRoute(req, () => unsubscribe(env, user, unsub[1]), 'subscriptions', 'unsubscribed');
+  }
+  if (path === '/account/profile' && ['PATCH', 'POST'].includes(req.method)) {
+    const user = await principal(req, env, { sessionOnly: true });
+    if (req.method === 'POST' && formPost(req))
+      return formRoute(
+        req,
+        async () => {
+          const form = await formFields(req, 16384);
+          await updateProfile(env, user, {
+            handle: form.get('handle') ?? undefined,
+            display: form.get('display') ?? undefined,
+            bio: form.get('bio') ?? undefined
+          });
+        },
+        'profile',
+        'profile_saved'
+      );
+    return json({ ok: true, profile: await updateProfile(env, user, await readJsonObject(req, 16384)) });
+  }
+  if (path === '/account/avatar' && ['POST', 'DELETE'].includes(req.method)) {
+    const user = await principal(req, env, { sessionOnly: true });
+    if (req.method === 'DELETE') {
+      await readBody(req, 1024);
+      await setAvatar(env, user, '', '');
+      return json({ ok: true, avatar: '' });
+    }
+    if ((req.headers.get('Content-Type') || '').toLowerCase().startsWith('multipart/form-data'))
+      return formRoute(req, () => uploadAvatar(req, env, user), 'profile', 'avatar_saved');
+    return json({ ok: true, avatar: await uploadAvatar(req, env, user) });
+  }
+  if (path === '/account/avatar/delete' && req.method === 'POST') {
+    const user = await principal(req, env, { sessionOnly: true });
+    return formRoute(req, () => setAvatar(env, user, '', ''), 'profile', 'avatar_removed');
+  }
+  const ident = /^\/account\/identities\/(google|github|discord|steam)(\/unlink)?$/.exec(path);
+  if (ident && ((req.method === 'DELETE' && !ident[2]) || (req.method === 'POST' && ident[2]))) {
+    const user = await principal(req, env, { sessionOnly: true });
+    const run = async () => {
+      await checkRate(env, user, 'profile');
+      await unlinkIdentity(env, user, ident[1]);
+    };
+    if (req.method === 'POST') return formRoute(req, run, 'sign-in', 'provider_unlinked');
+    await run();
+    return json({ ok: true });
+  }
+  if ((path === '/account/sessions/revoke-others' || path === '/auth/logout-all') && req.method === 'POST') {
+    const user = await principal(req, env, { sessionOnly: true });
+    const revoked = await env.DB.prepare('DELETE FROM session WHERE account=? AND id_hash<>?')
+      .bind(user.id, await hashToken(cookie(req, 'sp_session')))
+      .run();
+    if (formPost(req) || !(req.headers.get('Accept') || '').includes('application/json'))
+      return go('/account?notice=signed_out_others#sessions');
+    return json({ ok: true, revoked: revoked.meta.changes });
+  }
   return json({ error: 'not_found' }, 404);
 }

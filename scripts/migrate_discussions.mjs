@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
@@ -124,7 +125,8 @@ function buildImport(snapshot) {
     if (!subject && !author.id) throw Error('Missing GitHub actor id.');
     if (!actors.has(key)) {
       const at = Math.floor(Date.parse(timestamp(when)) / 1000);
-      const handle = subject ? 'gh-' + subject : 'legacy-' + Buffer.from(author.id).toString('hex');
+      // A neutral random username, as for any new account: it never names the sign-in provider.
+      const handle = 'user-' + randomBytes(5).toString('hex');
       const idArgs = subject ? ['github', subject] : [];
       const check = subject ? ' WHERE NOT EXISTS (SELECT 1 FROM identity WHERE provider=? AND subject=?)' : '';
       const batch = [

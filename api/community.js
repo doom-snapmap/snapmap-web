@@ -2,6 +2,7 @@ import { optionalSession, principal } from './accounts.js';
 import { readBody, readJsonObject, RequestError } from './request_body.js';
 import { renderMarkdown } from './markdown.js';
 import { renderCommunity } from './community_pages.js';
+import { checkRate } from './rate.js';
 
 const MAX_JSON = 384 * 1024;
 const PAGE = 20;
@@ -15,15 +16,19 @@ function fail(message, status) {
   throw new RequestError(message, status);
 }
 
+// The public face of an author: username, display name, picture and moderator badge. The
+// account id names the sign-in provider, so it is kept off every JSON reply: it stays a
+// non-enumerable property that the server's edit checks read and JSON.stringify skips.
 function author(row) {
-  return {
-    id: row.owner,
+  const shape = {
     login: row.handle || '',
-    name: row.display || 'Deleted user',
+    name: row.display || row.handle || 'Deleted user',
     avatarUrl: row.avatar || '',
     // Present only for moderators, so pages can badge them.
     ...(['mod', 'admin'].includes(row.owner_role) ? { role: row.owner_role } : {})
   };
+  Object.defineProperty(shape, 'id', { value: row.owner, enumerable: false });
+  return shape;
 }
 // A short plain-text preview of Markdown for list rows: syntax stripped, 160 characters.
 // A plain-text preview for the feed. Headings, list items and paragraphs are separate
@@ -202,22 +207,6 @@ async function categories(db) {
   ).results;
 }
 
-async function checkRate(env, account, kind) {
-  let result;
-  try {
-    const limit = env.WRITE_QUOTAS.get(env.WRITE_QUOTAS.idFromName('account:' + account.id));
-    result = await limit.consume(kind);
-  } catch {
-    fail('Write quota unavailable.', 503);
-  }
-  if (typeof result?.allowed !== 'boolean') fail('Write quota unavailable.', 503);
-  if (!result.allowed)
-    throw Response.json(
-      { error: 'rate' },
-      { status: 429, headers: { 'Retry-After': String(3600 - (Math.floor(Date.now() / 1000) % 3600)) } }
-    );
-}
-
 export async function verifyChallenge(req, env, token, action) {
   if (!env.TURNSTILE_SECRET || !env.TURNSTILE_SITE_KEY) fail('Verification is unavailable.', 503);
   if (typeof token !== 'string' || !token || token.length > 2048) fail('Complete the verification.', 403);
@@ -274,8 +263,12 @@ async function mutate(req, env, path, actor) {
     )
       type = ['webp', 'image/webp'];
     if (!type) fail('Choose a PNG, JPEG, GIF or WebP image.', 415);
-    const key =
-      'community/' + encodeURIComponent(actor.id) + '/' + crypto.randomUUID().replaceAll('-', '') + '.' + type[0];
+    // The folder is an opaque digest of the account id, so an image URL never names a sign-in provider.
+    const folder = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('media:' + actor.id)))]
+      .slice(0, 8)
+      .map((n) => n.toString(16).padStart(2, '0'))
+      .join('');
+    const key = 'community/' + folder + '/' + crypto.randomUUID().replaceAll('-', '') + '.' + type[0];
     await env.MEDIA.put(key, buf, {
       httpMetadata: { contentType: type[1], cacheControl: 'public, max-age=31536000, immutable' }
     });
@@ -415,7 +408,7 @@ export async function handleCommunity(req, env) {
   if (req.method === 'GET' || req.method === 'HEAD') {
     if (path.startsWith('/media/')) {
       const key = url.pathname.slice(7);
-      if (!key) fail('Image not found.', 404);
+      if (!key || key.startsWith('avatars/')) fail('Image not found.', 404);
       const obj = await (req.method === 'HEAD' ? env.MEDIA.head(key) : env.MEDIA.get(key));
       if (!obj) fail('Image not found.', 404);
       return new Response(req.method === 'HEAD' ? null : obj.body, {

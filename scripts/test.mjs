@@ -23,6 +23,7 @@ const suites = [
   ['tests/community_test.mjs'],
   ['tests/site_shell_test.mjs'],
   ['tests/auth_google_test.mjs'],
+  ['tests/account_profile_test.mjs'],
   ['tests/worker_runtime_test.js'],
   ['tests/worker_contract_test.js'],
   ['tests/worker_purge_test.js'],

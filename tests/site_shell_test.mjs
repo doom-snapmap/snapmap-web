@@ -38,9 +38,16 @@ test('Worker pages use the same header, with the signed-in state rendered on the
   assert.ok(out.includes(siteHeader({ current: 'workshop', returnTo: '/workshop?q=lift', providers: enabledProviders(env) })));
   assert.ok(out.includes('/auth/login/github?return=%2Fworkshop%3Fq%3Dlift'));
   assert.match(out, /provider-google" data-provider="google" href="[^"]+" hidden>/);
-  const account = { id: 'google:1', handle: 'google-1', display: 'Ada <x>', avatar: 'https://a.example/x.png', role: 'mod' };
+  const account = { id: 'google:1', handle: 'ada', display: 'Ada <x>', avatar: 'https://a.example/x.png', role: 'mod' };
   const signed = renderPage({ title: 'T', url, account, env, main: '' });
   assert.ok(signed.includes('<span class="account-name">Ada &lt;x&gt;</span><span class="role-badge">MOD</span>'));
+  // Signed in, the header control is a direct link to /account, and the top bar has no theme toggle.
+  assert.ok(signed.includes('<a class="account-link" href="/account" title="Your account">'));
+  assert.ok(!signed.includes('account-menu') && !signed.includes('theme-toggle') && !signed.includes('data-theme-toggle'));
+  assert.ok(!signed.includes('google:1'), 'the account id never reaches the page');
+  const here = renderPage({ title: 'T', url: new URL('https://www.snapmapplus.com/account'), account, env, current: 'account', main: '' });
+  assert.ok(here.includes('<a class="account-link" href="/account" aria-current="page"'));
+  assert.ok(here.includes('<script src="/assets/theme.js"></script>'), 'the theme applies before first paint');
   assert.ok(!signed.includes('<dialog class="signin-dialog"'));
   assert.ok(!signed.includes('<x>'));
 });

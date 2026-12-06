@@ -8,7 +8,9 @@ description: What the website stores when you sign in, publish a mod or post to 
 
 ## Website accounts
 
-Anyone can browse the Workshop, read Community posts and download public content. When you sign in, Google, Steam, Discord or GitHub verifies your identity. The website stores the provider's user ID, your public display name and available avatar URL. For Google that is your account's opaque ID, the name on your profile and your profile picture URL; the website asks for no email address, and it discards Google's access tokens as soon as it has read your profile. It uses a secure session cookie for up to 30 days. Signing out revokes that session.
+Anyone can browse the Workshop, read Community posts and download public content. When you sign in, Google, Steam, Discord or GitHub verifies your identity. The website stores the provider's user ID and, where available, your avatar URL. From GitHub it also stores your public username and from Discord your chosen display name, as a starting display name. From Google it stores the account's opaque ID and profile picture URL only; it asks for no email address and does not keep your Google name, and it discards provider access tokens as soon as it has read your profile. It uses a secure session cookie for up to 30 days. Signing out revokes that session, and **Sign out other browsers** on your account page revokes every other session.
+
+Your public profile is the username, display name, optional bio and optional profile picture you choose on your account page. A new account starts with a random username such as `user-1a2b3c4d5e`. You can connect more than one sign-in method to the same account. Which providers you use, their user IDs and any email address are never shown to other people. A profile picture you upload is stored by the website and served publicly; removing it deletes the stored file. Sign-ins never overwrite a username, display name or picture you have chosen.
 
 Linking a PC associates its publishing public key and the device name you confirm with your website account. Its private key stays on your PC. The website stores your subscriptions when you choose account sync.
 

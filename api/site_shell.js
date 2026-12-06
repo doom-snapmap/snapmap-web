@@ -80,7 +80,22 @@ const ICONS = {
   sparkles:
     '<path d="M9.94 15.5A2 2 0 0 0 8.5 14.06l-6.14-1.58a.5.5 0 0 1 0-.96L8.5 9.94A2 2 0 0 0 9.94 8.5l1.58-6.14a.5.5 0 0 1 .96 0L14.06 8.5A2 2 0 0 0 15.5 9.94l6.14 1.58a.5.5 0 0 1 0 .96L15.5 14.06a2 2 0 0 0-1.44 1.44l-1.58 6.14a.5.5 0 0 1-.96 0z"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
-  moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>'
+  moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+  laptop:
+    '<path d="M18 5a2 2 0 0 1 2 2v8.53a2 2 0 0 0 .21.9l1.16 2.32A1 1 0 0 1 20.47 20H3.53a1 1 0 0 1-.9-1.45l1.16-2.32a2 2 0 0 0 .21-.9V7a2 2 0 0 1 2-2z"/><path d="M20.05 15.95H3.95"/>',
+  upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/>',
+  unlink:
+    '<path d="m18.84 12.25 1.72-1.71h-.02a5.004 5.004 0 0 0-.12-7.07 5.006 5.006 0 0 0-6.95 0l-1.72 1.71"/><path d="m5.17 11.75-1.71 1.71a5.004 5.004 0 0 0 .12 7.07 5.006 5.006 0 0 0 6.95 0l1.71-1.71"/><path d="M8 2v3"/><path d="M2 8h3"/><path d="M16 22v-3"/><path d="M22 16h-3"/>',
+  palette:
+    '<path d="M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z"/><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/>',
+  lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  'eye-off':
+    '<path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><path d="m2 2 20 20"/>',
+  settings:
+    '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+  'shield-check':
+    '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>',
+  'at-sign': '<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/>'
 };
 
 // Monochrome brand marks (Simple Icons, CC0), filled with currentColor on a 24px grid.
@@ -140,19 +155,25 @@ export function brandIcon(name) {
     '"/></svg>'
   );
 }
-// Avatars fall back to a toned initial; site.js drops an image that fails to load.
+// An uploaded profile picture is served by the Worker itself (accounts.js); any other
+// picture must be an https URL. The same test lives in site.js.
+export const AVATAR_PATH = /^\/account\/avatar\/[0-9a-f]{32}\.(?:png|jpg|webp)$/;
+export function avatarSrc(src) {
+  const value = String(src || '');
+  return /^https:\/\//.test(value) || AVATAR_PATH.test(value) ? value : '';
+}
+// Avatars fall back to a toned initial; site.js drops an image that fails to load. The tone
+// is seeded by the public username, never by the private account id.
 export function avatar(person, size = 'sm') {
   const name = String(person?.display || person?.name || person?.handle || '?');
   const initial = e(([...name.trim()][0] || '?').toUpperCase());
-  const src = String(person?.avatar || person?.avatarUrl || '');
-  const img = /^https:\/\//.test(src)
-    ? '<img src="' + e(src) + '" alt="" loading="lazy" referrerpolicy="no-referrer">'
-    : '';
+  const src = avatarSrc(person?.avatar || person?.avatarUrl);
+  const img = src ? '<img src="' + e(src) + '" alt="" loading="lazy" referrerpolicy="no-referrer">' : '';
   return (
     '<span class="avatar avatar-' +
     size +
     ' tone-' +
-    tone(person?.id || name) +
+    tone(person?.handle || person?.login || name) +
     '" aria-hidden="true">' +
     initial +
     img +
@@ -190,31 +211,18 @@ export function providerButtons(providers, returnTo) {
 function roleBadge(account) {
   return ['mod', 'admin'].includes(account.role) ? '<span class="role-badge">MOD</span>' : '';
 }
-function accountMenu(account, returnTo) {
-  const name = e(account.display || account.handle);
+// Signed in, the account control is a plain link to the account page, which holds sign-out.
+function accountLink(account, current) {
   return (
-    '<details class="account-menu"><summary class="account-trigger">' +
+    '<a class="account-link" href="/account"' +
+    (current === 'account' ? ' aria-current="page"' : '') +
+    ' title="Your account">' +
     avatar(account, 'sm') +
     '<span class="account-name">' +
-    name +
+    e(account.display || account.handle) +
     '</span>' +
     roleBadge(account) +
-    icon('chevron-down', 'ic-chevron') +
-    '</summary><div class="account-pop"><div class="account-pop-head">' +
-    avatar(account, 'md') +
-    '<div class="account-pop-id"><span class="account-pop-name">' +
-    name +
-    '</span><span class="account-pop-handle">' +
-    e(account.handle) +
-    '</span></div></div><nav class="account-pop-links" aria-label="Account"><a href="/account#subscriptions">' +
-    icon('layers') +
-    'Subscriptions</a><a href="/account#devices">' +
-    icon('monitor') +
-    'Linked PCs</a></nav><form class="account-signout-form" method="post" action="/auth/logout" data-logout-form><input type="hidden" name="return" value="' +
-    e(returnTo) +
-    '"><button class="account-signout" type="submit">' +
-    icon('log-out') +
-    'Sign out</button></form></div></details>'
+    '</a>'
   );
 }
 export function signinDialog(providers, returnTo) {
@@ -225,7 +233,7 @@ export function signinDialog(providers, returnTo) {
     LOGO +
     '" alt="" width="40" height="40"><h2 class="signin-title" id="signin-title">Sign in to Snapmap+</h2><p class="signin-lede">Subscribe to Workshop mods, post in Community and link your PCs.</p>' +
     providerButtons(providers, returnTo) +
-    '<p class="signin-fine">We keep only your provider ID, public name and avatar. <a href="/privacy.html">Privacy policy</a></p></div></dialog>'
+    '<p class="signin-fine">How you sign in is never shown publicly. <a href="/privacy.html">Privacy policy</a></p></div></dialog>'
   );
 }
 // hydrate marks the static pages, whose account slot site.js fills from GET /auth/me.
@@ -234,7 +242,7 @@ export function siteHeader({ current = '', account = null, returnTo = '/', provi
     ([key, href, label]) => '<a href="' + href + '"' + (key === current ? ' aria-current="page"' : '') + '>' + label + '</a>'
   ).join('');
   const slot = account
-    ? accountMenu(account, returnTo)
+    ? accountLink(account, current)
     : '<a class="account-signin" href="/auth/signin?return=' +
       encodeURIComponent(returnTo) +
       '" data-signin-open aria-haspopup="dialog">' +
@@ -247,10 +255,7 @@ export function siteHeader({ current = '', account = null, returnTo = '/', provi
     links +
     '</div><a class="btn-nav" data-dl href="https://github.com/doom-snapmap/snapmap-plus/releases">' +
     icon('download') +
-    '<span>Download</span></a></div></nav><button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch color theme" title="Switch color theme">' +
-    icon('sun', 'ic-sun') +
-    icon('moon', 'ic-moon') +
-    '</button><div class="account-slot" data-account-slot' +
+    '<span>Download</span></a></div></nav><div class="account-slot" data-account-slot' +
     (hydrate ? ' data-hydrate' : '') +
     '>' +
     slot +

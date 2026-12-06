@@ -68,6 +68,7 @@ async function measure(page) {
       current: links.filter((a) => a.getAttribute('aria-current') === 'page').map((a) => a.textContent.trim()),
       slot: box(header.querySelector('[data-account-slot]')),
       overflow: header.scrollWidth - header.clientWidth,
+      themeToggles: header.querySelectorAll('[data-theme-toggle], .theme-toggle').length,
       html: header.outerHTML
     };
   });
@@ -116,6 +117,7 @@ test('the global header is identical on every page, signed out and signed in', a
           assert.equal(m.header.height, 60, where + ': header height');
           assert.ok(m.overflow <= 0, where + ': header does not overflow horizontally');
           assert.ok(m.slot.x + m.slot.width <= vp.width, where + ': account slot inside the viewport');
+          assert.equal(m.themeToggles, 0, where + ': no theme toggle in the top bar');
           if (first) {
             assert.deepEqual(m.hrefs, first.hrefs, where + ': link hrefs');
             assert.equal(m.header.height, first.header.height, where + ': header height equals the first page');
@@ -170,8 +172,12 @@ test('the global header is identical on every page, signed out and signed in', a
           assert.equal(m.header.height, 60, where + ': header height');
           assert.ok(m.overflow <= 0, where + ': header does not overflow horizontally');
           assert.ok(m.slot.x + m.slot.width <= vp.width, where + ': account slot inside the viewport');
-          const trigger = page.locator('header.site-header .account-trigger');
-          await trigger.waitFor({ state: 'visible' });
+          assert.equal(m.themeToggles, 0, where + ': no theme toggle in the top bar');
+          // Signed in, the account control is one direct link to the account page: no menu to open.
+          const link = page.locator('header.site-header a.account-link');
+          await link.waitFor({ state: 'visible' });
+          assert.equal(await link.getAttribute('href'), '/account', where);
+          assert.equal(await page.locator('header.site-header details, header.site-header .account-pop').count(), 0, where);
           assert.equal(await page.locator('header.site-header .account-name').textContent(), me.display, where);
           if (desktop) assert.ok(await page.locator('header.site-header .account-name').isVisible(), where + ': name visible');
           assert.equal(await page.locator('header.site-header .account-signin').count(), 0, where);
@@ -183,66 +189,65 @@ test('the global header is identical on every page, signed out and signed in', a
           } else first = m;
         }
 
-        // the account menu opens inside the viewport and closes on outside click and Escape
+        // one click on the header link opens the account page, which holds sign-out
         await page.goto(url + '/changelog.html');
         await settle(page);
-        const menu = page.locator('header.site-header details.account-menu');
-        await page.locator('.account-trigger').click();
-        assert.ok(await menu.evaluate((d) => d.open));
-        const pop = await page.locator('.account-pop').boundingBox();
-        assert.ok(pop.x >= 0 && pop.x + pop.width <= vp.width, 'account menu stays inside the viewport');
-        assert.deepEqual(
-          await page.locator('.account-pop-links a').allTextContents(),
-          ['Subscriptions', 'Linked PCs']
-        );
-        await page.keyboard.press('Escape');
-        assert.ok(!(await menu.evaluate((d) => d.open)));
-        await page.locator('.account-trigger').click();
-        await page.mouse.click(vp.width / 2, 400);
-        assert.ok(!(await menu.evaluate((d) => d.open)));
-
-        // sign out from a static page: the header returns to the Sign in link
-        await page.locator('.account-trigger').click();
-        await Promise.all([page.waitForNavigation(), page.locator('.account-signout').click()]);
+        await Promise.all([page.waitForURL(url + '/account'), page.locator('header.site-header a.account-link').click()]);
+        assert.equal(await page.locator('header.site-header a.account-link').getAttribute('aria-current'), 'page');
+        await Promise.all([
+          page.waitForURL(url + '/'),
+          page.locator('#sessions form[action="/auth/logout"] button[type=submit]').click()
+        ]);
         await settle(page);
         await page.locator('header.site-header .account-signin').waitFor({ state: 'visible' });
         await ctx.close();
       });
     }
 
-    await t.test('theme toggle follows OS preference by default and persists explicit choice across pages', async () => {
-      // OS prefers light: loads Studio light theme automatically without stored override.
+    await t.test('theme follows the OS by default; the choice made on /account persists on every page', async () => {
+      // OS prefers light: Studio light without any stored choice, and no toggle in the top bar.
       const lightCtx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light' });
       const lightPage = await lightCtx.newPage();
       await lightPage.goto(url + '/');
       await settle(lightPage);
-      assert.equal(await lightPage.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(238, 240, 243)');
-      assert.equal(await lightPage.evaluate(() => document.documentElement.dataset.theme || ''), '');
-
-      // Explicit toggle to dark persists across Workshop and Community and page reloads.
-      await lightPage.locator('[data-theme-toggle]').click();
-      assert.equal(await lightPage.evaluate(() => document.documentElement.dataset.theme), 'dark');
-      assert.equal(await lightPage.evaluate(() => localStorage.getItem('sp_theme')), 'dark');
-      assert.equal(await lightPage.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(25, 26, 29)');
-      await lightPage.goto(url + '/workshop');
-      await settle(lightPage);
-      assert.equal(await lightPage.evaluate(() => document.documentElement.dataset.theme), 'dark');
-      assert.equal(await lightPage.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(25, 26, 29)');
+      const bg = (p) => p.evaluate(() => getComputedStyle(document.body).backgroundColor);
+      const theme = (p) => p.evaluate(() => document.documentElement.dataset.theme || '');
+      assert.equal(await bg(lightPage), 'rgb(238, 240, 243)');
+      assert.equal(await theme(lightPage), '');
+      assert.equal(await lightPage.locator('[data-theme-toggle]').count(), 0);
       await lightCtx.close();
 
-      // OS prefers dark: loads Studio dark by default, and explicit toggle to light persists.
-      const darkCtx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark' });
-      const darkPage = await darkCtx.newPage();
-      await darkPage.goto(url + '/community');
-      await settle(darkPage);
-      assert.equal(await darkPage.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(25, 26, 29)');
-      await darkPage.locator('[data-theme-toggle]').click();
-      assert.equal(await darkPage.evaluate(() => document.documentElement.dataset.theme), 'light');
-      await darkPage.goto(url + '/');
-      await settle(darkPage);
-      assert.equal(await darkPage.evaluate(() => document.documentElement.dataset.theme), 'light');
-      assert.equal(await darkPage.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(238, 240, 243)');
-      await darkCtx.close();
+      // OS prefers dark. Choose Light on the account page; it applies at once and on every page after.
+      const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark' });
+      const page = await ctx.newPage();
+      await page.goto(url + '/auth/login/github?return=%2Faccount');
+      await page.getByRole('button', { name: 'Sign in' }).click();
+      await page.waitForURL(url + '/account');
+      assert.equal(await bg(page), 'rgb(25, 26, 29)');
+      assert.ok(await page.getByRole('radio', { name: 'System' }).isChecked(), 'System is the default choice');
+      await page.getByRole('radio', { name: 'Light' }).check();
+      assert.equal(await theme(page), 'light');
+      assert.equal(await page.evaluate(() => localStorage.getItem('sp_theme')), 'light');
+      assert.equal(await bg(page), 'rgb(238, 240, 243)');
+      for (const route of ['/', '/snapmap-plus-guide.html', '/changelog.html', '/privacy.html', '/workshop', '/community', '/link']) {
+        await page.goto(url + route);
+        await settle(page);
+        assert.equal(await theme(page), 'light', route);
+        assert.equal(await bg(page), 'rgb(238, 240, 243)', route);
+      }
+      await page.goto(url + '/account');
+      assert.ok(await page.getByRole('radio', { name: 'Light' }).isChecked(), 'the saved choice is shown');
+      await page.getByRole('radio', { name: 'Dark' }).check();
+      await page.goto(url + '/workshop');
+      assert.equal(await theme(page), 'dark');
+      // System clears the stored choice and follows the OS again.
+      await page.goto(url + '/account');
+      await page.getByRole('radio', { name: 'System' }).check();
+      assert.equal(await page.evaluate(() => localStorage.getItem('sp_theme')), null);
+      assert.equal(await theme(page), '');
+      await page.goto(url + '/community');
+      assert.equal(await bg(page), 'rgb(25, 26, 29)');
+      await ctx.close();
     });
   } finally {
     await browser?.close();

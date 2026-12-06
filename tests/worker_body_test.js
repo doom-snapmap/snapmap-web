@@ -107,7 +107,7 @@ test('upload overflow cancels before R2 and valid media retains its API shape',a
   assert.equal((await run(req('/media/upload',stream.body,'POST',{'Content-Length':'1'}),env)).status,413);
   assert.equal(stream.cancelled(),true);assert.equal(env.calls.puts,0);
   const response=await run(req('/media/upload',new Uint8Array([137,80,78,71,13,10,26,10])),env);
-  assert.equal(response.status,200);assert.match((await response.json()).url,/\/media\/community\/42\/[a-f0-9]{32}\.png$/);
+  assert.equal(response.status,200);assert.match((await response.json()).url,/\/media\/community\/[a-f0-9]{16}\/[a-f0-9]{32}\.png$/);
   assert.equal(env.calls.puts,1);assert.deepEqual(env.calls.keys,['account:42','account:42']);
 });
 test('write rate exhaustion returns 429 and missing coordination returns 503',async()=>{

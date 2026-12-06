@@ -56,7 +56,7 @@ Sign these bytes with the same key implementation used for store v1. When using 
 2. Open verification_uri. Sign in through /auth/login/google, /auth/login/steam, /auth/login/discord or /auth/login/github; GET /auth/providers lists the ones enabled, and GET /auth/signin?return=<path> renders them as a page. The browser confirms the code, name and public key using POST /link with URL-encoded code. Cookies use HttpOnly, Secure and SameSite=Lax. The production session has Domain=.snapmapplus.com. On loopback the cookie is host-only. Browser writes include an allowed Origin. Native requests use the key.
 3. Signed POST /account/device/poll with {"device_code":"<64 hex>"} returns 200 {"state":"pending"} or {"state":"linked"}. Poll every five seconds for at most ten minutes. Expired or wrong-key codes return 410. GET /account/devices and POST /account/device/unlink {"key":"<point>"} use a browser session. Unlink immediately revokes that key.
 4. GET /account/subscriptions, signed or with a cookie, returns {"subscriptions":[{"mod":"liftpack","state":"subscribed","changed_at":1760000000000}]}. POST the same shape with at most 256 changes per call. Unix **milliseconds** order changes per account and mod. "unsubscribed" persists as a tombstone and wins equal timestamps. The response contains the merged list. Signed-out subscriptions stay local.
-5. Browser GET /auth/me returns the account's id, handle, display, avatar, role, state and creation time. POST /auth/logout invalidates the session and expires the cookie; it replies with JSON, or with a 303 to the form's return path for a URL-encoded form post. GET /account shows the signed-in account's subscriptions and linked PCs.
+5. Browser GET /auth/me returns the account's public handle, display, avatar, bio and optional role (never the internal id or sign-in providers). POST /auth/logout invalidates the session and expires the cookie; it replies with JSON, or with a 303 to the form's return path for a URL-encoded form post. GET /account shows the signed-in account's profile, Mod Subscriptions, linked PCs, connected sign-in methods, theme preference and sessions.
 
 ## Upload and Claim First
 
@@ -86,7 +86,7 @@ Persist the pending journal entry before native publish. Wait for the pending cl
 | Route | Input | Output |
 |---|---|---|
 | GET /workshop/mods | q, tag, sort=updated/newest/subscribers, opaque cursor (URL-encode it) | {"mods":[listing...],"cursor":string or null} |
-| GET /workshop/mods/<id> | Public | Listing, owner, body_md, body_html, homepage and releases in descending seq |
+| GET /workshop/mods/<id> | Public | Listing, author (public handle, display name and avatar; never the account id), body_md, body_html, homepage and releases in descending seq |
 | POST /workshop/heads | {"mods":["liftpack"]}, up to 256 | {"liftpack":{"seq":2,"unit":"<hex64>","bytes":123,"name":"Foundry Lift","state":"listed","removed_roots":[],"changed_roots":[],"product_min":"1.0.0"}}. Missing id gives {"state":"missing"}. Removed/unpublished heads have null unit. A removal can supply reason. |
 | POST /workshop/mods/<id>/releases | Linked signed key, {"unit":"<hex64>","label":"v2","notes":"New lift","product_min":"1.0.0"}. Only unit required. | 201 with seq/unit/bytes and computed changes; 200 for retained duplicate |
 | PATCH /workshop/mods/<id> | Owner cookie or key, fields name, slug, summary, body_md, homepage, tags, state | Updated listing; state listed/unlisted/unpublished |

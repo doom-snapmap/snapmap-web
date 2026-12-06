@@ -1,4 +1,8 @@
-export const LIMITS = Object.freeze({ post: 10, comment: 60, reaction: 120, upload: 30, preview: 120, edit: 60 });
+export const LIMITS = Object.freeze({
+  post: 10, comment: 60, reaction: 120, upload: 30, preview: 120, edit: 60,
+  // Account page writes: profile saves, sign-in method changes and picture uploads.
+  profile: 30, avatar: 20
+});
 /* Mod store limits, per hashed client address (and per publishing key for hourly writes). They
  * protect the bucket and its bill from abuse: hourly counts of begins, reads, claims and uploaded
  * bytes, plus a hard per-address UTC-day byte ceiling (mod_daily_bytes, 200 GiB/day) so minting
