@@ -73,7 +73,7 @@ export function key() {
 }
 
 export function signedHeaders(k, method, path, body = '', extra = {}) {
-  const timed = /^\/(account|workshop)\//.test(path);
+  const timed = /^\/(account|workshop|media\/workshop)\//.test(path);
   const timestamp = String(extra['X-SP-Timestamp'] ?? Math.floor(Date.now() / 1000));
   const name = extra['X-Publisher-Name'] || '';
   const fields = ['snapmap-plus/request/' + (timed ? 2 : 1), method, path, name];
@@ -90,11 +90,13 @@ export function signedHeaders(k, method, path, body = '', extra = {}) {
   };
 }
 
-export function makeUnit(files, { kind, name, mod = {}, game = [] }) {
+export function makeUnit(files, { kind, name, mod = {}, game = [], spelled }) {
   const list = Object.entries(files)
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([path, data]) => ({ path, sha256: sha(data), size: Buffer.byteLength(data) }));
-  const manifest = Buffer.from(canonical({ files: list, format: 2, game, mod, root: { kind, name } }));
+  const doc = { files: list, format: 2, game, mod, root: { kind, name } };
+  if (spelled !== undefined) doc.spelled = spelled;
+  const manifest = Buffer.from(canonical(doc));
   return { hash: sha(manifest), manifest, files, list };
 }
 

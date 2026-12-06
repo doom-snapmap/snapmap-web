@@ -1,4 +1,4 @@
-import { principal, optionalSession } from './accounts.js';
+import { principal, optionalSession, optionalPrincipal } from './accounts.js';
 import { renderMarkdown } from './markdown.js';
 import { readBody, readJsonObject, RequestError } from './request_body.js';
 import { authOf, verifyBody } from './mods_publisher.js';
@@ -306,8 +306,7 @@ async function publish(req, env, id) {
     !manifest ||
     manifest.root.kind !== 'release' ||
     manifest.root.name !== id ||
-    (manifest.mod.salt && manifest.mod.salt !== id) ||
-    (manifest.spelled && manifest.spelled !== id)
+    (manifest.mod.salt && manifest.mod.salt !== id)
   )
     fail('This salt needs its own held release unit.', 409);
   const bytes = manifest.files.reduce((n, f) => n + f.size, 0);
@@ -322,13 +321,15 @@ async function publish(req, env, id) {
   await checkOwner();
   const gen = await generation(db, id);
   const m = await checkOwner();
-  const existing = await first(
-    db,
-    'SELECT * FROM release WHERE mod=? AND unit=? ORDER BY seq DESC LIMIT 1',
-    id,
-    input.unit
-  );
-  if (existing && m.state !== 'unpublished') {
+  const existing = m
+    ? await first(
+        db,
+        'SELECT * FROM release WHERE mod=? AND unit=? ORDER BY seq DESC LIMIT 1',
+        id,
+        input.unit
+      )
+    : null;
+  if (existing && existing.seq === m.head_seq && m.state !== 'unpublished') {
     await cleanClaim(env, id, gen);
     if (existing.state !== 'live') fail('This release was retired. Publish a new release unit.', 409);
     await loadSections(db, [existing]);
@@ -416,8 +417,9 @@ async function publish(req, env, id) {
 
 async function patchListing(req, env, id) {
   const account = await principal(req, env),
-    db = env.DB,
-    input = await body(req);
+    db = env.DB;
+  await checkRate(env, account, 'workshop_edit');
+  const input = await body(req);
   const changes = {};
   const limits = { name: 100, slug: 80, summary: 500, body_md: 32768, homepage: 1000 };
   if (Object.keys(input).some((k) => !Object.hasOwn(limits, k) && k !== 'tags' && k !== 'state'))
@@ -783,7 +785,7 @@ async function getModMedia(req, env, id) {
   if (!m) fail('Mod not found.', 404);
   if (m.state === 'removed') fail('removed', 451);
   if (m.state === 'unpublished') {
-    const viewer = await optionalSession(req, env);
+    const viewer = await optionalPrincipal(req, env);
     if (!viewer || (viewer.id !== m.owner && !['mod', 'admin'].includes(viewer.role))) fail('Mod not found.', 404);
   }
   return json({ media: await listMedia(env.DB, id) });
@@ -983,7 +985,7 @@ async function publicHtml(req, env, ctx, slug) {
 export async function handleWorkshop(req, env, ctx) {
   try {
     const url = new URL(req.url),
-      path = url.pathname.replace(/\/$/, '');
+      path = url.pathname.replace(/\/+$/, '') || '/';
     const route = path.split('/').slice(2),
       [area, id, action, target, subaction] = route;
     const read = req.method === 'GET' || req.method === 'HEAD';
@@ -1007,7 +1009,7 @@ export async function handleWorkshop(req, env, ctx) {
         // The owner's account id names a sign-in provider; the public reply names the author by profile.
         const { owner, moderated: _moderated, ...mod } = await detail(env.DB, id);
         if (mod.state === 'unpublished') {
-          const viewer = await optionalSession(req, env);
+          const viewer = await optionalPrincipal(req, env);
           if (!viewer || (viewer.id !== owner && !['mod', 'admin'].includes(viewer.role))) mod.media = [];
         }
         const author = owner ? await first(env.DB, 'SELECT handle,display,avatar FROM account WHERE id=?', owner) : null;
@@ -1030,9 +1032,17 @@ export async function handleWorkshop(req, env, ctx) {
         });
       }
       if (action === 'report' && req.method === 'POST') {
-        const actor = await principal(req, env, { sessionOnly: true }),
-          input = await body(req);
+        const actor = await principal(req, env, { sessionOnly: true });
+        await checkRate(env, actor, 'report');
+        const input = await body(req);
         if (!(await first(env.DB, 'SELECT 1 FROM mod WHERE id=?', id))) fail('Mod not found.', 404);
+        const dup = await first(
+          env.DB,
+          "SELECT id FROM report WHERE mod=? AND reporter=? AND state='open' LIMIT 1",
+          id,
+          actor.id
+        );
+        if (dup) fail('You already have an open report for this mod.', 409);
         const r = await first(
           env.DB,
           "INSERT INTO report(mod,reporter,reason,state,created) VALUES(?,?,?,'open',?) RETURNING id",

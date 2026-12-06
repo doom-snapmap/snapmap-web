@@ -403,7 +403,7 @@
   function disarm(clearStatus) {
     if (!armed) return;
     var prev = armed;
-    prev.button.lastChild.textContent = prev.label;
+    prev.button.textContent = prev.label;
     prev.button.removeAttribute("data-armed");
     armed = null;
     window.clearTimeout(armTimer);
@@ -420,9 +420,9 @@
       return;
     }
     disarm(true);
-    armed = { button: button, label: button.lastChild.textContent, status: statusNode };
+    armed = { button: button, label: button.textContent, status: statusNode };
     button.setAttribute("data-armed", "");
-    button.lastChild.textContent = "Click again to confirm";
+    button.textContent = "Click again to confirm";
     say(statusNode, message, "");
     if (statusNode) statusNode.setAttribute("data-arm", "1");
     armTimer = window.setTimeout(function () { disarm(true); }, 5000);
@@ -546,6 +546,12 @@
       })
         .then(function (res) {
           if (!res.ok) throw new Error(failure(res, "Could not unsubscribe. Try again."));
+          return res.json().catch(function () { return {}; });
+        })
+        .then(function (body) {
+          var listOut = Array.isArray(body && body.subscriptions) ? body.subscriptions : [];
+          var stillSub = listOut.some(function (s) { return s.mod === id && s.state === "subscribed"; });
+          if (stillSub) throw new Error("Could not unsubscribe right now. Reload and try again.");
           var row = button.closest("li");
           if (row && row.parentNode) row.parentNode.removeChild(row);
           var left = countDown("subscriptions-count", 1);

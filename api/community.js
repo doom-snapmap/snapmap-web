@@ -1,4 +1,4 @@
-import { optionalSession, principal } from './accounts.js';
+import { optionalSession, optionalPrincipal, principal } from './accounts.js';
 import { readBody, readJsonObject, RequestError } from './request_body.js';
 import { renderMarkdown } from './markdown.js';
 import { renderCommunity } from './community_pages.js';
@@ -242,6 +242,61 @@ function bounded(value, min, max, label) {
   if (text.length < min || text.length > max) fail('Invalid ' + label + '.', 400);
   return text;
 }
+const COMMUNITY_MEDIA_RE = /\/media\/(community\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/g;
+function extractCommunityMediaKeys(markdown) {
+  const keys = new Set();
+  if (typeof markdown !== 'string' || !markdown) return keys;
+  for (const match of markdown.matchAll(COMMUNITY_MEDIA_RE)) keys.add(match[1]);
+  return keys;
+}
+async function deleteUnreferencedCommunityMedia(env, keys) {
+  if (!env.MEDIA || !keys.size) return;
+  for (const key of keys) {
+    const needle = '/media/' + key;
+    const stillUsed = await env.DB.prepare(
+      'SELECT 1 FROM post WHERE instr(body_md,?)>0 UNION ALL SELECT 1 FROM comment WHERE instr(body_md,?)>0 LIMIT 1'
+    )
+      .bind(needle, needle)
+      .first();
+    if (!stillUsed) await env.MEDIA.delete(key).catch(() => {});
+  }
+}
+export async function sweepMediaOrphans(env, { minAgeMs = 86400000, nowMs = Date.now(), maxPages = 50 } = {}) {
+  if (!env.MEDIA) return { deleted: 0 };
+  const cutoff = nowMs - minAgeMs;
+  const referenced = new Set();
+  const [avatarRows, workshopRows, postRows, commentRows] = await Promise.all([
+    env.DB.prepare("SELECT avatar_key FROM account WHERE avatar_key<>''").all(),
+    env.DB.prepare('SELECT key FROM mod_media').all(),
+    env.DB.prepare("SELECT body_md FROM post WHERE instr(body_md,'/media/community/')>0").all(),
+    env.DB.prepare("SELECT body_md FROM comment WHERE instr(body_md,'/media/community/')>0").all()
+  ]);
+  for (const r of avatarRows.results || []) referenced.add('avatars/' + r.avatar_key);
+  for (const r of workshopRows.results || []) referenced.add(r.key);
+  for (const r of postRows.results || []) for (const k of extractCommunityMediaKeys(r.body_md)) referenced.add(k);
+  for (const r of commentRows.results || []) for (const k of extractCommunityMediaKeys(r.body_md)) referenced.add(k);
+
+  const orphans = [];
+  let pages = 0;
+  for (const prefix of ['community/', 'avatars/', 'workshop/']) {
+    let cursor;
+    while (pages < maxPages) {
+      pages++;
+      const listed = await env.MEDIA.list(cursor ? { prefix, cursor } : { prefix });
+      for (const obj of listed.objects || []) {
+        const uploadedMs = obj.uploaded ? new Date(obj.uploaded).getTime() : 0;
+        if (uploadedMs && uploadedMs <= cutoff && !referenced.has(obj.key)) orphans.push(obj.key);
+      }
+      if (!listed.truncated || !listed.cursor) break;
+      cursor = listed.cursor;
+    }
+  }
+  for (let i = 0; i < orphans.length; i += 1000) {
+    await env.MEDIA.delete(orphans.slice(i, i + 1000));
+  }
+  return { deleted: orphans.length };
+}
+
 function mayEdit(actor, row) {
   if (!row) fail('Not found.', 404);
   if (row.author !== actor.id && !['admin', 'mod'].includes(actor.role))
@@ -355,18 +410,24 @@ async function mutate(req, env, path, actor) {
     const table = post ? 'post' : 'comment',
       id = (post || comment)[1];
     const row = await db
-      .prepare('SELECT author FROM ' + table + ' WHERE id=?')
+      .prepare('SELECT author,body_md FROM ' + table + ' WHERE id=?')
       .bind(id)
       .first();
     mayEdit(actor, row);
     if (req.method === 'DELETE') {
+      const mediaKeys = extractCommunityMediaKeys(row.body_md);
       if (comment) {
         // Keep other people's replies when their parent is deleted.
         await db.batch([
           db.prepare('UPDATE comment SET parent=NULL WHERE parent=?').bind(id),
           db.prepare('DELETE FROM comment WHERE id=?').bind(id)
         ]);
-      } else await db.prepare('DELETE FROM post WHERE id=?').bind(id).run();
+      } else {
+        const commentBodies = (await db.prepare('SELECT body_md FROM comment WHERE post=?').bind(id).all()).results || [];
+        for (const c of commentBodies) for (const k of extractCommunityMediaKeys(c.body_md)) mediaKeys.add(k);
+        await db.prepare('DELETE FROM post WHERE id=?').bind(id).run();
+      }
+      await deleteUnreferencedCommunityMedia(env, mediaKeys);
     } else {
       const md = bounded(body.body, post ? 10 : 1, 60000, 'body'),
         html = renderMarkdown(md);
@@ -418,7 +479,7 @@ export async function handleCommunity(req, env) {
           return new Response('Removed.', { status: 451, headers: { 'Cache-Control': 'no-store' } });
         }
         if (mod.state === 'unpublished') {
-          const viewer = await optionalSession(req, env);
+          const viewer = await optionalPrincipal(req, env);
           if (!viewer || (viewer.id !== mod.owner && !['mod', 'admin'].includes(viewer.role))) {
             fail('Image not found.', 404);
           }

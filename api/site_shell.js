@@ -238,16 +238,19 @@ export function signinDialog(providers, returnTo) {
 }
 // hydrate marks the static pages, whose account slot site.js fills from GET /auth/me.
 export function siteHeader({ current = '', account = null, returnTo = '/', providers = [], hydrate = false } = {}) {
+  const isSignin = current === 'signin';
   const links = NAV.map(
     ([key, href, label]) => '<a href="' + href + '"' + (key === current ? ' aria-current="page"' : '') + '>' + label + '</a>'
   ).join('');
   const slot = account
     ? accountLink(account, current)
-    : '<a class="account-signin" href="/auth/signin?return=' +
-      encodeURIComponent(returnTo) +
-      '" data-signin-open aria-haspopup="dialog">' +
-      icon('log-in') +
-      '<span>Sign in</span></a>';
+    : isSignin
+      ? ''
+      : '<a class="account-signin" href="/auth/signin?return=' +
+        encodeURIComponent(returnTo) +
+        '" data-signin-open aria-haspopup="dialog">' +
+        icon('log-in') +
+        '<span>Sign in</span></a>';
   return (
     '<header class="site-header"><div class="wrap header-bar"><a class="wordmark" href="/"><img class="wordmark-logo" src="' +
     LOGO +
@@ -260,7 +263,7 @@ export function siteHeader({ current = '', account = null, returnTo = '/', provi
     '>' +
     slot +
     '</div></div></header>' +
-    (account ? '' : signinDialog(providers, returnTo))
+    (account || isSignin ? '' : signinDialog(providers, returnTo))
   );
 }
 export function siteFooter() {

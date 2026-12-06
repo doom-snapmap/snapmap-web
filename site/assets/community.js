@@ -465,10 +465,27 @@
       try { saved=JSON.parse(localStorage.getItem(draftKey)); } catch {}
     }
     const editor=createEditor({compact:!form.elements.title,initialHTML:form.querySelector("template").innerHTML});
-    if (saved?.body) editor.area.textContent=saved.body;
+    let userTyped=false;
+    if (saved?.body) {
+      editor.area.textContent="";
+      String(saved.body).replace(/\r\n?/g,"\n").split(/\n{2,}/).forEach(function (para) {
+        var p=document.createElement("p");
+        var lines=para.split("\n");
+        lines.forEach(function (line,idx) {
+          if (idx>0) p.appendChild(document.createElement("br"));
+          p.appendChild(document.createTextNode(line));
+        });
+        editor.area.appendChild(p);
+      });
+      api("/community/preview","POST",{text:saved.body})
+        .then(function (data) {
+          if (!userTyped && data && typeof data.html==="string") editor.area.innerHTML=data.html;
+        })
+        .catch(function () {});
+    }
     if (saved?.title && form.elements.title) form.elements.title.value=saved.title;
     let edited=Boolean(saved?.body);
-    editor.area.addEventListener("input",()=>{edited=true;});
+    editor.area.addEventListener("input",()=>{edited=true;userTyped=true;});
     textarea.hidden=true;
     textarea.required=false;
     editor.area.setAttribute("role","textbox");

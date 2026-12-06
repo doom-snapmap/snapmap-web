@@ -124,34 +124,29 @@ function profileSection(account, noticeHtml = '') {
     '<section class="acct-section" id="profile" aria-labelledby="profile-title">' +
     sectionHead('profile', 'Profile', 'How you appear to other people on the Workshop and in Community.') +
     noticeHtml +
-    '<div class="st-panel acct-box"><div class="acct-box-head"><h3 class="st-h3" id="photo-title">Profile picture</h3></div>' +
+    '<div class="st-panel acct-box">' +
     '<div class="acct-photo"><div class="acct-avatar-preview" data-acct-preview>' +
     avatar(account, 'xl') +
     '</div><div class="acct-photo-side"><div class="acct-photo-actions">' +
     '<form id="avatar-form" class="acct-inline-form" method="post" action="/account/avatar" enctype="multipart/form-data">' +
     '<input class="acct-file" type="file" id="avatar-input" name="avatar" accept="image/png,image/jpeg,image/webp">' +
-    '<label class="st-btn st-btn-secondary acct-file-label" for="avatar-input">' +
-    icon('upload') +
-    'Upload photo</label>' +
-    '<button class="st-btn st-btn-primary acct-nojs" type="submit">Save photo</button></form>' +
+    '<label class="st-btn st-btn-secondary acct-file-label" for="avatar-input">Upload photo</label>' +
+    '<button class="st-btn st-btn-secondary acct-nojs" type="submit">Save photo</button></form>' +
     '<form id="avatar-remove-form" class="acct-inline-form" method="post" action="/account/avatar/delete">' +
-    '<button class="st-btn st-btn-ghost" type="submit" id="avatar-remove"' +
+    '<button class="st-btn st-btn-ghost acct-btn-danger-ghost" type="submit" id="avatar-remove"' +
     (hasAvatar ? '' : ' disabled') +
-    '>' +
-    icon('trash') +
-    'Remove photo</button></form></div>' +
+    '>Remove photo</button></form></div>' +
     '<p class="st-hint acct-photo-hint" id="avatar-hint">PNG, JPEG or WebP, up to 2 MB.' +
     (hasAvatar && !uploaded ? ' Currently showing the photo from your sign-in account.' : '') +
-    '</p><p class="st-status acct-status" id="avatar-status" role="status" aria-live="polite"></p></div></div></div>' +
-    '<form class="st-panel acct-box" id="profile-form" method="post" action="/account/profile" aria-labelledby="public-title">' +
-    '<div class="acct-box-head"><h3 class="st-h3" id="public-title">Public profile</h3></div>' +
+    '</p><p class="st-status acct-status" id="avatar-status" role="status" aria-live="polite"></p></div></div>' +
+    '<form class="acct-profile-form" id="profile-form" method="post" action="/account/profile">' +
     '<div class="acct-fields">' +
     '<div class="st-field acct-field"><label class="st-label" for="profile-handle">Username</label>' +
     '<div class="acct-input-group"><span class="acct-prefix" aria-hidden="true">@</span>' +
     '<input class="st-input acct-handle-input" id="profile-handle" name="handle" type="text" value="' +
     e(account.handle) +
     '" minlength="3" maxlength="32" required autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="handle-hint handle-error"></div>' +
-    '<span class="st-hint" id="handle-hint">This is your public username. Your real name and how you sign in are never shown.</span>' +
+    '<span class="st-hint" id="handle-hint">3 to 32 letters, numbers, hyphens or underscores.</span>' +
     '<span class="acct-error" id="handle-error" hidden></span></div>' +
     '<div class="st-field acct-field"><label class="st-label" for="profile-display">Display name</label>' +
     '<input class="st-input" id="profile-display" name="display" type="text" value="' +
@@ -168,10 +163,61 @@ function profileSection(account, noticeHtml = '') {
     '</textarea><span class="st-hint" id="bio-hint">A short line about you, shown on your public profile.</span>' +
     '<span class="acct-error" id="bio-error" hidden></span></div></div>' +
     '<div class="acct-box-foot"><button class="st-btn st-btn-primary" type="submit">Save profile</button>' +
-    '<p class="st-status acct-status" id="profile-status" role="status" aria-live="polite"></p></div></form>' +
-    '<div class="st-panel acct-note">' +
-    icon('shield-check', 'ic-lg') +
-    '<div><strong>Your privacy</strong><p>Your sign-in providers, email address and real name are never shown publicly. People see only your username, display name, photo and bio.</p></div></div>' +
+    '<p class="st-status acct-status" id="profile-status" role="status" aria-live="polite"></p>' +
+    '<p class="st-hint acct-privacy-line">Your sign-in providers, email and real name are never shown publicly.</p></div></form>' +
+    '</div>' +
+    '</section>'
+  );
+}
+
+const NUMBER = new Intl.NumberFormat('en');
+function modThumb(cover) {
+  return cover
+    ? '<span class="acct-mod-thumb"><img src="' + e(cover) + '" alt="" loading="lazy" width="48" height="27"></span>'
+    : '<span class="acct-mod-thumb acct-mod-ph" aria-hidden="true">' + icon('package', 'ic-sm') + '</span>';
+}
+function modsSection(mods) {
+  const stateBadge = (state) => {
+    if (state === 'unlisted') return '<span class="st-badge">Unlisted</span>';
+    if (state === 'unpublished') return '<span class="st-badge st-badge-warn">Unpublished</span>';
+    if (state === 'removed') return '<span class="st-badge st-badge-danger">Removed</span>';
+    return '';
+  };
+  const rows = mods
+    .map((m) => {
+      const removed = m.state === 'removed';
+      const subsCount = Number(m.subscribers) || 0;
+      const subsLabel = NUMBER.format(subsCount) + ' subscriber' + (subsCount === 1 ? '' : 's');
+      return (
+        '<li class="acct-row" data-mod-row="' +
+        e(m.id) +
+        '">' +
+        modThumb(m.cover) +
+        '<div class="acct-row-main"><div class="acct-row-head">' +
+        (removed
+          ? '<span class="acct-row-title">' + e(m.name) + '</span>'
+          : '<a class="acct-row-title" href="/workshop/' + e(m.slug) + '">' + e(m.name) + '</a>') +
+        stateBadge(m.state) +
+        '</div><div class="st-meta">' +
+        (m.head_seq ? '<span class="mono">v' + Number(m.head_seq) + '</span><span class="st-sep" aria-hidden="true"></span>' : '') +
+        '<span>' +
+        subsLabel +
+        '</span></div></div><div class="acct-row-side">' +
+        (removed
+          ? ''
+          : '<a class="st-btn st-btn-secondary st-btn-sm" href="/workshop/' + e(m.slug) + '">Manage</a>') +
+        '</div></li>'
+      );
+    })
+    .join('');
+  return (
+    '<section class="acct-section" id="mods" aria-labelledby="mods-title">' +
+    sectionHead('mods', 'Your Mods', 'Workshop mods published under your account.', mods.length) +
+    (rows
+      ? '<ul class="st-panel acct-list" id="mods-list">' + rows + '</ul>'
+      : '<div class="st-empty acct-empty" id="mods-empty"><span class="st-empty-icon">' +
+        icon('package') +
+        '</span><h3>No mods published yet</h3><p>Mods you publish from Snapmap+ appear here so you can manage screenshots, descriptions and visibility.</p><div class="st-actions"><a class="st-btn st-btn-secondary" href="/snapmap-plus-guide.html#publishing-a-map-that-uses-mods">Read the publishing guide</a></div></div>') +
     '</section>'
   );
 }
@@ -183,9 +229,9 @@ function subscriptionsSection(subs, noticeHtml = '') {
       return (
         '<li class="acct-row" data-sub-row="' +
         e(m.id) +
-        '"><span class="acct-tile" aria-hidden="true">' +
-        icon('package') +
-        '</span><div class="acct-row-main">' +
+        '">' +
+        (m.cover ? modThumb(m.cover) : '') +
+        '<div class="acct-row-main">' +
         (live
           ? '<a class="acct-row-title" href="/workshop/' + e(m.slug) + '">' + e(m.name) + '</a>'
           : '<span class="acct-row-title">' + e(m.name) + '</span>') +
@@ -219,9 +265,7 @@ function subscriptionsSection(subs, noticeHtml = '') {
     (rows ? ' hidden' : '') +
     '><span class="st-empty-icon">' +
     icon('layers') +
-    '</span><h3>No subscriptions yet</h3><p>Subscribe to a mod in the Workshop and it appears here, ready for Snapmap+ to install on every linked PC.</p><div class="st-actions"><a class="st-btn st-btn-primary" href="/workshop">' +
-    icon('search') +
-    'Browse the Workshop</a></div></div>' +
+    '</span><h3>No subscriptions yet</h3><p>Subscribe to a mod in the Workshop and it appears here, ready for Snapmap+ to install on every linked PC.</p><div class="st-actions"><a class="st-btn st-btn-secondary" href="/workshop">Browse the Workshop</a></div></div>' +
     '<p class="st-status acct-status" id="subs-status" role="status" aria-live="polite"></p></section>'
   );
 }
@@ -235,9 +279,7 @@ function devicesSection(devices, noticeHtml = '') {
       return (
         '<li class="acct-row" data-device-row="' +
         e(key) +
-        '"><span class="acct-tile" aria-hidden="true">' +
-        icon('monitor') +
-        '</span><div class="acct-row-main"><span class="acct-row-title">' +
+        '"><div class="acct-row-main"><span class="acct-row-title">' +
         e(d.name) +
         '</span><div class="st-meta"><span>Linked ' +
         time(d.linked) +
@@ -254,9 +296,7 @@ function devicesSection(devices, noticeHtml = '') {
             e(key) +
             '" data-name="' +
             e(d.name) +
-            '">' +
-            icon('trash') +
-            'Unlink</button></form>') +
+            '">Unlink</button></form>') +
         '</div></li>'
       );
     })
@@ -277,7 +317,7 @@ function devicesSection(devices, noticeHtml = '') {
     '<form class="st-panel acct-box acct-link-card" method="get" action="/link"><div class="acct-link-head"><label class="st-label" for="account-link-code">Link a PC with a code</label>' +
     '<span class="st-hint">Enter the code shown in Snapmap+ (for example K7QM-4XHD).</span></div>' +
     '<div class="acct-link-row"><input class="st-input acct-code-input acct-code-inline" id="account-link-code" name="code" type="text" maxlength="9" required placeholder="XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false">' +
-    '<button class="st-btn st-btn-primary" type="submit">Continue</button></div></form>' +
+    '<button class="st-btn st-btn-secondary" type="submit">Continue</button></div></form>' +
     '<p class="st-status acct-status" id="device-status" role="status" aria-live="polite"></p></section>'
   );
 }
@@ -303,20 +343,16 @@ function signInSection(identities, providers, noticeHtml = '') {
           main +
           '<div class="st-meta"><span>Not connected</span></div></div><div class="acct-row-side"><a class="st-btn st-btn-secondary st-btn-sm" href="/auth/link/' +
           id +
-          '">' +
-          icon('link') +
-          'Connect</a></div></li>'
+          '">Connect</a></div></li>'
         );
       return (
         '<li class="acct-row" data-provider-row="' +
         id +
         '" data-connected>' +
         main +
-        '<div class="st-meta"><span class="st-badge st-badge-ok">' +
-        icon('check') +
-        'Connected</span>' +
-        (day(row.created) ? '<span>Connected ' + time(row.created) + '</span>' : '') +
-        '</div>' +
+        '<div class="st-meta"><span>' +
+        (day(row.created) ? 'Connected ' + time(row.created) : 'Connected') +
+        '</span></div>' +
         (only ? '<p class="acct-row-sub acct-lock-hint">Your only sign-in method. Connect another before disconnecting it.</p>' : '') +
         '</div><div class="acct-row-side"><form class="acct-inline-form" method="post" action="/account/identities/' +
         id +
@@ -328,9 +364,7 @@ function signInSection(identities, providers, noticeHtml = '') {
         (only
           ? ' disabled title="You need at least one sign-in method. Connect another before disconnecting this one."'
           : '') +
-        '>' +
-        icon('unlink') +
-        'Disconnect</button></form></div></li>'
+        '>Disconnect</button></form></div></li>'
       );
     })
     .join('');
@@ -372,26 +406,23 @@ function settingsSection(sessionsNoticeHtml = '') {
     sessionsNoticeHtml +
     '<div class="st-panel acct-list acct-settings-card">' +
     '<div class="acct-row"><div class="acct-row-main"><h3 class="acct-row-title">Sign out</h3><p class="acct-row-sub acct-row-sub-full">End your session in this browser.</p></div>' +
-    '<div class="acct-row-side"><form class="acct-inline-form" method="post" action="/auth/logout"><input type="hidden" name="return" value="/"><button class="st-btn st-btn-secondary" type="submit">' +
-    icon('log-out') +
-    'Sign out</button></form></div></div>' +
+    '<div class="acct-row-side"><form class="acct-inline-form" method="post" action="/auth/logout"><input type="hidden" name="return" value="/"><button class="st-btn st-btn-secondary" type="submit">Sign out</button></form></div></div>' +
     '<div class="acct-row"><div class="acct-row-main"><h3 class="acct-row-title">Sign out other browsers</h3><p class="acct-row-sub acct-row-sub-full">Ends every other signed-in session for this account, such as on a shared or lost computer. Your linked PCs stay linked.</p></div>' +
-    '<div class="acct-row-side"><form class="acct-inline-form" method="post" action="/account/sessions/revoke-others"><button class="st-btn st-btn-danger" type="submit">' +
-    icon('shield') +
-    'Sign out other browsers</button></form></div></div></div></div>' +
+    '<div class="acct-row-side"><form class="acct-inline-form" method="post" action="/account/sessions/revoke-others"><button class="st-btn st-btn-danger" type="submit">Sign out other browsers</button></form></div></div></div></div>' +
     '</section>'
   );
 }
 
 const RAIL = [
   ['profile', 'Profile', 'user'],
+  ['mods', 'Your Mods', 'package'],
   ['subscriptions', 'Mod Subscriptions', 'layers'],
   ['devices', 'Linked PCs', 'monitor'],
   ['sign-in', 'Sign-in methods', 'key'],
   ['settings', 'Appearance and sessions', 'settings']
 ];
 
-export function renderAccountPage({ account, identities = [], providers = [], subs = [], devices = [], notice = null, error = null }) {
+export function renderAccountPage({ account, identities = [], providers = [], mods = [], subs = [], devices = [], notice = null, error = null }) {
   const mod = ['mod', 'admin'].includes(account.role) ? '<span class="st-badge st-badge-accent acct-mod">MOD</span>' : '';
   const since = day(account.created);
   const noteHtml = banner(notice, error);
@@ -418,6 +449,7 @@ export function renderAccountPage({ account, identities = [], providers = [], su
     ).join('') +
     '</ul></nav><div class="acct-content">' +
     profileSection(account, noteFor('profile')) +
+    modsSection(mods) +
     subscriptionsSection(subs, noteFor('subscriptions')) +
     devicesSection(devices, noteFor('devices')) +
     signInSection(identities, providers, noteFor('sign-in')) +

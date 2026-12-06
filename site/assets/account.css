@@ -1,32 +1,51 @@
 /* Account surfaces on the Studio kit: Sign in, Link this PC and Your account.
  * Layout and the few controls the kit does not cover; colour comes from the --s-* tokens. */
 
-/* ---------- centered dialog-style cards ---------- */
-.acct-center { display: grid; justify-items: center; padding-top: 20px; }
-.acct-card { width: 100%; max-width: 480px; box-shadow: 0 18px 48px var(--s-shadow); }
+/* ---------- centered dialog-style cards (/link and /auth/signin) ---------- */
+.acct-center {
+  flex: 1; display: grid; place-items: center;
+  padding: 32px 24px 56px;
+}
+.acct-card { width: 100%; max-width: 440px; box-shadow: 0 18px 48px var(--s-shadow); overflow: hidden; }
 .acct-card-signin { max-width: 420px; }
-.acct-card-head { display: flex; align-items: center; gap: 12px; padding: 20px 22px 0; }
-.acct-icon {
-  display: grid; place-items: center; flex: none; width: 40px; height: 40px;
-  border-radius: 10px; background: var(--s-sel); color: var(--s-sel-text); border: 1px solid var(--s-sel-border);
+.acct-card-head-centered {
+  display: grid; justify-items: center; gap: 10px;
+  padding: 26px 24px 0; text-align: center;
 }
 .acct-heading { margin: 0; font-size: 20px; line-height: 1.3; font-weight: 650; }
 .acct-heading-center { text-align: center; }
-.acct-card-body { display: grid; gap: 14px; padding: 16px 22px 22px; }
-.acct-lede { margin: 0; color: var(--s-muted); font-size: 14.5px; text-wrap: pretty; }
-.acct-sub { margin: 4px 0 -2px; font-size: 15px; font-weight: 620; }
+.acct-card-body { display: grid; gap: 16px; padding: 18px 24px 24px; }
+.acct-lede { margin: 0; color: var(--s-muted); font-size: 14.5px; line-height: 1.5; text-wrap: pretty; }
+.acct-lede-center { text-align: center; text-wrap: balance; max-width: 46ch; }
+.acct-sub { margin: 4px 0 -4px; font-size: 14.5px; font-weight: 620; }
+.acct-sub-center { text-align: center; }
 .acct-fine { margin: 0; color: var(--s-muted); font-size: 12.5px; text-align: center; text-wrap: balance; }
 .acct-signin { justify-items: stretch; padding-top: 26px; }
-.acct-signin .acct-lede { text-align: center; }
-.acct-logo { justify-self: center; width: 48px; height: 48px; border-radius: 12px; border: 1px solid var(--s-border2); }
+.acct-signin .acct-lede { text-align: center; text-wrap: balance; }
+.acct-logo { justify-self: center; width: 44px; height: 44px; border-radius: 11px; border: 1px solid var(--s-border2); }
+.acct-logo-sm { width: 40px; height: 40px; border-radius: 10px; }
 .acct-form { display: grid; gap: 14px; margin: 0; }
 .acct-form .st-field { margin: 0; }
-.acct-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.acct-actions-split { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding-top: 4px; }
+.acct-actions-stack { display: grid; justify-items: center; gap: 12px; padding-top: 4px; }
+.acct-quiet-link { color: var(--s-muted); font-size: 13.5px; text-decoration: none; }
+.studio a.acct-quiet-link { color: var(--s-muted); }
+.studio a.acct-quiet-link:hover { color: var(--s-text); text-decoration: underline; }
 
-/* the device code, recessed like a native field */
-.acct-code {
-  display: grid; place-items: center; padding: 18px 12px; border-radius: 8px;
-  color: var(--s-text); font: 600 32px/1 var(--mono); letter-spacing: 0.14em; text-indent: 0.14em;
+/* full-bleed recessed verification code band inside the card */
+.acct-code-band {
+  display: grid; justify-items: center; gap: 6px;
+  margin: 0 -24px; padding: 18px 24px;
+  border-top: 1px solid var(--s-border); border-bottom: 1px solid var(--s-border);
+  background: var(--s-field);
+}
+.acct-code-eyebrow {
+  color: var(--s-muted); font-size: 11px; font-weight: 600;
+  letter-spacing: 0.08em; text-transform: uppercase;
+}
+.acct-code-val {
+  color: var(--s-text); font: 650 32px/1.1 var(--mono);
+  letter-spacing: 0.14em; text-indent: 0.14em;
 }
 .acct-code-input {
   min-height: 52px; text-align: center; text-transform: uppercase;
@@ -35,12 +54,30 @@
 .acct-code-input::placeholder { letter-spacing: 0.14em; text-transform: none; }
 .link-device-name { color: var(--s-text); font-weight: 650; }
 
-/* public key preview */
-.acct-key { padding: 10px 12px; border-radius: 6px; background: var(--s-field); border: 1px solid var(--s-border); font-size: 13px; }
-.acct-key summary { display: flex; align-items: center; gap: 8px; cursor: pointer; color: var(--s-muted); list-style-position: inside; }
-.acct-key summary code { color: var(--s-text); font-size: 13px; }
-.acct-key-full { display: block; margin-top: 8px; color: var(--s-muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
-.acct-as { display: flex; align-items: center; gap: 10px; margin: 0; color: var(--s-muted); font-size: 14px; }
+/* hairline summary rows directly on --s-panel (zero nested key box) */
+.acct-kv-list { margin: -4px 0 0; font-size: 13.5px; }
+.acct-kv-row {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 16px;
+  padding: 10px 0; border-bottom: 1px solid var(--s-border);
+}
+.acct-kv-row:last-child { border-bottom: 0; padding-bottom: 2px; }
+.acct-kv-row dt { color: var(--s-muted); flex: none; font-weight: 500; }
+.acct-kv-row dd { margin: 0; color: var(--s-text); font-weight: 500; text-align: right; min-width: 0; overflow-wrap: anywhere; }
+.acct-kv-account { display: inline-flex; align-items: center; gap: 8px; justify-content: flex-end; }
+.acct-kv-account .avatar {
+  position: relative; display: inline-grid; place-items: center; flex: none; overflow: hidden;
+  width: 22px; height: 22px; border-radius: 50%; font: 700 10.5px/1 var(--ui);
+  color: var(--tone, var(--s-muted)); background: color-mix(in srgb, var(--tone, var(--s-muted)) 16%, var(--s-panel2));
+}
+.acct-kv-account .avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
+.acct-kv-row-key { align-items: flex-start; }
+.acct-key-inline { text-align: right; }
+.acct-key-inline summary { cursor: pointer; color: var(--s-text); list-style-position: inside; }
+.acct-key-inline summary code { color: var(--s-text); font-size: 12.5px; }
+.acct-key-full {
+  display: block; margin-top: 6px; text-align: left; color: var(--s-muted);
+  font-size: 11.5px; line-height: 1.5; overflow-wrap: anywhere;
+}
 
 /* provider buttons inside these cards use the shared site.css treatment */
 .acct-card .provider-list { display: grid; gap: 8px; }
@@ -116,7 +153,8 @@
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; padding: 12px 18px;
   background: var(--s-chrome); border-top: 1px solid var(--s-border);
 }
-.acct-box-foot .st-status { flex: 1 1 200px; }
+.acct-box-foot .st-status { flex: 1 1 160px; }
+.acct-box-foot .acct-status:empty { display: none; }
 
 /* profile picture */
 .acct-photo { display: flex; align-items: center; gap: 22px; padding: 18px; }
@@ -150,16 +188,24 @@
 .acct-empty { padding: 36px 24px; }
 .acct-error { color: var(--s-danger-text); font-size: 12.5px; }
 
-/* privacy note */
-.acct-note { display: flex; align-items: flex-start; gap: 12px; padding: 14px 18px; background: var(--s-panel2); }
-.acct-note > .ic { margin-top: 1px; color: var(--s-accent); }
-.acct-note strong { display: block; font-size: 14px; font-weight: 620; }
-.acct-note p { margin: 2px 0 0; color: var(--s-muted); font-size: 13.5px; text-wrap: pretty; }
+.acct-profile-form { border-top: 1px solid var(--s-border); margin: 0; }
+.acct-privacy-line { margin: 0 0 0 auto; }
+.acct-btn-danger-ghost:hover:not(:disabled), .acct-btn-danger-ghost:focus-visible:not(:disabled) {
+  background: rgba(201, 72, 61, 0.12); color: var(--s-danger-text);
+}
 
-/* list rows (subscriptions, PCs, sign-in methods, settings) */
+/* list rows (mods, subscriptions, PCs, sign-in methods, settings) */
 .acct-list { list-style: none; margin: 0; padding: 0; overflow: hidden; }
 .acct-row { display: flex; align-items: center; gap: 14px; padding: 12px 16px; }
 .acct-row + .acct-row { border-top: 1px solid var(--s-border); }
+.acct-row-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
+.acct-mod-thumb {
+  flex: none; width: 48px; height: 27px; border-radius: 4px; overflow: hidden;
+  border: 1px solid var(--s-border); background: var(--s-panel2);
+  display: grid; place-items: center;
+}
+.acct-mod-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.acct-mod-ph .ic { color: var(--s-muted); opacity: 0.45; }
 .acct-tile {
   display: grid; place-items: center; flex: none; width: 34px; height: 34px; border-radius: 8px;
   background: var(--s-field); border: 1px solid var(--s-border); color: var(--s-muted);
@@ -168,14 +214,14 @@
 .acct-row-main { flex: 1 1 0; min-width: 0; display: grid; gap: 3px; }
 .acct-row-side { flex: none; display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .acct-row-title { margin: 0; color: var(--s-text); font-size: 14.5px; font-weight: 620; line-height: 1.35; overflow-wrap: anywhere; }
-.studio a.acct-row-title { color: var(--s-link); }
-.studio a.acct-row-title:hover { color: var(--s-sel-text); text-decoration: underline; text-underline-offset: 2px; }
+.studio a.acct-row-title { color: var(--s-text); text-decoration: none; }
+.studio a.acct-row-title:hover { color: var(--s-link); text-decoration: underline; text-underline-offset: 2px; }
 .acct-row-sub {
   margin: 0; color: var(--s-muted); font-size: 13px; line-height: 1.45;
   display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
 .acct-row-sub-full { display: block; -webkit-line-clamp: unset; line-clamp: unset; text-wrap: pretty; }
-.acct-lock-hint { color: var(--s-warn-text); }
+.acct-lock-hint { color: var(--s-muted); }
 .acct-fp { color: var(--s-muted); font-size: 12px; }
 .acct-row-main .st-badge { height: 18px; font-size: 10.5px; }
 .acct-row-main .st-badge .ic { width: 11px; height: 11px; }
@@ -204,10 +250,11 @@
 .st-btn-danger[data-armed]:not(:disabled), .st-btn-danger[data-armed]:hover:not(:disabled) { background: var(--s-danger); border-color: var(--s-danger); color: #fff; }
 
 @media (max-width: 760px) {
-  .acct-center { padding-top: 6px; }
-  .acct-card-head { padding: 18px 18px 0; }
-  .acct-card-body { padding: 14px 18px 20px; }
-  .acct-code { font-size: 26px; letter-spacing: 0.1em; text-indent: 0.1em; }
+  .acct-center { padding: 20px 16px 36px; }
+  .acct-card-head-centered { padding: 22px 18px 0; }
+  .acct-card-body { padding: 16px 18px 20px; }
+  .acct-code-band { margin: 0 -18px; padding: 16px 18px; }
+  .acct-code-val { font-size: 26px; letter-spacing: 0.1em; text-indent: 0.1em; }
 
   .studio .avatar-xl { width: 72px; height: 72px; font-size: 28px; }
   .acct-head { gap: 14px; margin-bottom: 16px; padding-bottom: 16px; }
@@ -235,7 +282,7 @@
   .acct-box-foot { padding: 12px 16px; }
   .acct-row { flex-wrap: wrap; align-items: flex-start; padding: 12px 14px; gap: 10px 12px; }
   .acct-row-main { flex: 1 1 160px; }
-  .acct-row-side { flex: 1 1 100%; justify-content: flex-start; padding-left: 46px; }
+  .acct-row-side { flex: 1 1 100%; justify-content: flex-start; padding-left: 0; }
   .acct-row-wrap .acct-row-main { flex-basis: 100%; }
   .acct-settings-card .acct-row > .acct-row-side { padding-left: 0; }
   .acct-link-row { max-width: none; }

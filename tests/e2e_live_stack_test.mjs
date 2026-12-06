@@ -290,8 +290,9 @@ test('website and product connector on live loopback HTTP', async (t) => {
       const archive = await fetch(new URL(red.headers.get('location'), url));
       assert.equal(archive.status, 200);
       const contents = unzip(Buffer.from(await archive.arrayBuffer()));
-      assert.equal(contents.mod.salt, id);
-      assert.equal(contents.mod.format, 2);
+      assert.deepEqual(contents.mod['snapmap-plus'], { format: 2, salt: id });
+      assert.equal(contents.mod.salt, undefined);
+      assert.equal(contents.mod.format, undefined);
       assert.equal(contents.mod.name, 'Foundry Lift');
       assert.deepEqual(contents.files, Object.fromEntries(v2.list.map((f) => [f.path, f.sha256])));
     });
@@ -300,13 +301,30 @@ test('website and product connector on live loopback HTTP', async (t) => {
         await page.goto(url + '/workshop/foundry-lift');
         await page.getByRole('button', { name: 'Subscribe', exact: true }).click();
         await page.getByRole('button', { name: 'Unsubscribe', exact: true }).waitFor();
-        await page.getByRole('button', { name: 'Report', exact: true }).click();
-        await page.locator('dialog textarea').fill('Verify this listing');
-        const reply = page.waitForResponse(
+        // Owner sees Manage listing and does not see Report on their own mod.
+        assert.equal(await page.getByRole('button', { name: 'Manage listing', exact: true }).count(), 1);
+        assert.equal(await page.getByRole('button', { name: 'Report', exact: true }).count(), 0);
+        // A signed-in visitor can open and submit the Report dialog.
+        const visitorCtx = await browser.newContext();
+        const visitorPage = await visitorCtx.newPage();
+        visitorPage.setDefaultTimeout(8000);
+        await visitorCtx.route('**/*', async (route) => {
+          const u = new URL(route.request().url());
+          if (u.hostname === '127.0.0.1' || u.protocol === 'data:') return route.continue();
+          return route.abort();
+        });
+        await visitorPage.goto(url + '/auth/login/github?return=%2Fworkshop%2Ffoundry-lift');
+        await visitorPage.locator('input[name=subject]').fill('8888');
+        await visitorPage.getByRole('button', { name: 'Sign in', exact: true }).click();
+        await visitorPage.waitForURL(url + '/workshop/foundry-lift');
+        await visitorPage.getByRole('button', { name: 'Report', exact: true }).click();
+        await visitorPage.locator('dialog textarea').fill('Verify this listing');
+        const reply = visitorPage.waitForResponse(
           (res) => res.url().endsWith(base + '/report') && res.request().method() === 'POST'
         );
-        await page.getByRole('button', { name: 'Send report' }).click();
+        await visitorPage.getByRole('button', { name: 'Send report' }).click();
         assert.ok((await reply).ok());
+        await visitorCtx.close();
       } else {
         await checked(
           await cookieWrite('/account/subscriptions', {

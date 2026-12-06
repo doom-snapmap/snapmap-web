@@ -1,9 +1,9 @@
 export const LIMITS = Object.freeze({
   post: 10, comment: 60, reaction: 120, upload: 30, preview: 120, edit: 60,
-  // Account page writes: profile saves, sign-in method changes and picture uploads.
-  profile: 30, avatar: 20,
-  // Workshop screenshot uploads and management.
-  workshop_media: 60
+  // Account page writes: profile saves, sign-in method changes, picture uploads, subscriptions and device linking.
+  profile: 30, avatar: 20, subscriptions: 120, device_start: 30,
+  // Workshop listing edits, screenshot uploads/management and abuse reports.
+  workshop_edit: 60, workshop_media: 60, report: 20
 });
 /* Mod store limits, per hashed client address (and per publishing key for hourly writes). They
  * protect the bucket and its bill from abuse: hourly counts of begins, reads, claims and uploaded

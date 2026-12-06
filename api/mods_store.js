@@ -51,7 +51,7 @@ const UNIT_JSON = 'unit.json';
 const UNIT_FORMATS = new Set([2]);
 /* The folders of a mod's own files (R-NM1's layout, SPEC 3.10) and native/ for DOOM files it changes. */
 const KIND_FOLDERS = new Set(['entities', 'materials', 'images', 'meshes', 'animations', 'effects', 'particles', 'sounds',
-  'audio', 'scripts', 'movies', 'programs', 'map-modules', 'virtual-textures', 'atlases', 'decls', 'environments', 'native', 'rules']);
+  'audio', 'scripts', 'movies', 'programs', 'map-modules', 'virtual-textures', 'atlases', 'decls', 'environments', 'native', 'rules', 'collision']);
 const ROOT_KINDS = new Set(['entity', 'toybox', 'module', 'asset', 'map', 'support', 'rule', 'stock', 'release']);
 const SOURCE_RE = /^[a-z0-9_.-]{1,64}$/;
 
@@ -165,7 +165,7 @@ export function normalizeAddress(raw) {
 
 /* Only a digest of the address names the quota object. With the optional MODS_ADDRESS_KEY
  * secret the digest is an HMAC, so it cannot be reversed by enumerating addresses. */
-async function addressKey(req, env) {
+export async function addressKey(req, env) {
   const data = new TextEncoder().encode('snapmap-mods-address:' + normalizeAddress(req.headers.get('CF-Connecting-IP')));
   if (env.MODS_ADDRESS_KEY) {
     const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(String(env.MODS_ADDRESS_KEY)),
@@ -178,24 +178,37 @@ async function addressKey(req, env) {
 /* The hourly and daily limits (D45): every entry against the client's hashed address (plus any
  * address-only entries such as the daily byte ceiling), and a write's hourly entries also against
  * its publishing key (`publisher`, its base64url public half), so neither a key nor an address can
- * flood the store. Writes fail closed when quota storage is unavailable; reads fail open so map
- * content stays fetchable through a quota outage. */
+ * flood the store. Check and charge mods-address before mods-key so an already-limited IP cannot
+ * spend a publishing key's quota. Writes fail closed when quota storage is unavailable; reads fail
+ * open so map content stays fetchable through a quota outage. */
 async function admit(req, env, entries, failOpen, publisher = null, addressOnlyEntries = []) {
   try {
-    if (publisher) {
-      const stub = env.WRITE_QUOTAS.get(env.WRITE_QUOTAS.idFromName('mods-key:' + await sha256Hex(publisher)));
-      const result = await stub.consumeMods(entries);
-      if (typeof result?.allowed !== 'boolean') throw new Error('invalid quota result');
-      if (!result.allowed) return result;
-    }
     const key = await addressKey(req, env);
-    const stub = env.WRITE_QUOTAS.get(env.WRITE_QUOTAS.idFromName('mods-address:' + key));
+    const addrStub = env.WRITE_QUOTAS.get(env.WRITE_QUOTAS.idFromName('mods-address:' + key));
     const addressEntries = addressOnlyEntries.length ? [...entries, ...addressOnlyEntries] : entries;
-    const result = await stub.consumeMods(addressEntries);
+    const addrResult = await addrStub.consumeMods(addressEntries);
+    if (typeof addrResult?.allowed !== 'boolean') throw new Error('invalid quota result');
+    if (!addrResult.allowed) return addrResult;
+    if (publisher) {
+      const pubStub = env.WRITE_QUOTAS.get(env.WRITE_QUOTAS.idFromName('mods-key:' + await sha256Hex(publisher)));
+      const pubResult = await pubStub.consumeMods(entries);
+      if (typeof pubResult?.allowed !== 'boolean') throw new Error('invalid quota result');
+      if (!pubResult.allowed) return pubResult;
+    }
+    return { allowed: true };
+  } catch {
+    if (failOpen) { console.log('mods: read quota unavailable; admitting'); return { allowed: true }; }
+    throw new RequestError(UNAVAILABLE, 503);
+  }
+}
+
+async function admitKey(env, entries, publisher) {
+  try {
+    const stub = env.WRITE_QUOTAS.get(env.WRITE_QUOTAS.idFromName('mods-key:' + await sha256Hex(publisher)));
+    const result = await stub.consumeMods(entries);
     if (typeof result?.allowed !== 'boolean') throw new Error('invalid quota result');
     return result.allowed ? { allowed: true } : result;
   } catch {
-    if (failOpen) { console.log('mods: read quota unavailable; admitting'); return { allowed: true }; }
     throw new RequestError(UNAVAILABLE, 503);
   }
 }
@@ -860,6 +873,20 @@ export async function checkUnitArchiveIn(env, hash, object, size, auth) {
   await walker.digests();
   const signed = await verifySigned(auth, walker.wholeSha);
   if (signed.refusal) return refuseWith(403, signed.refusal);
+  /* Charge the verified publishing key's hourly byte quota only after signature verification succeeds (B10). */
+  if (env.WRITE_QUOTAS) {
+    let keyLimit;
+    try { keyLimit = await admitKey(env, [['mod_bytes', size]], signed.key); }
+    catch { return refuseWith(503, UNAVAILABLE); }
+    if (!keyLimit.allowed) {
+      await deleteObjects(env, [object]);
+      return {
+        status: 429,
+        body: { error: 'Too many mod store requests came from this computer or publishing key this hour; try again later.' },
+        headers: { 'Retry-After': retryAfterHour() }
+      };
+    }
+  }
   let manifestSeen = false;
   const blobs = [];
   for (const e of walker.entries) {
@@ -934,8 +961,40 @@ export async function archivePlanIn(env, hash, want = null, release = null) {
   if (files === 'bad') return { bad: true };
   if (release !== null) {
     if (want !== null || verdict.root.kind !== 'release' || verdict.root.name !== release || !SALT_RE.test(release)) return null;
-    const mod = { ...JSON.parse(new TextDecoder().decode(mbytes)).mod, format: 2, salt: release };
-    return unitArchive(new TextEncoder().encode(JSON.stringify(mod)), files, served.blobs, 'mod.json');
+    const doc = JSON.parse(new TextDecoder().decode(mbytes));
+    const mod = { ...doc.mod, 'snapmap-plus': { format: 2, salt: release } };
+    const extra = [];
+    const enc = new TextEncoder();
+    if (plainObject(mod.editor)) {
+      const edOut = {};
+      for (const [k, v] of Object.entries(mod.editor)) {
+        if (k === 'tiles' && plainObject(v)) {
+          const kept = {};
+          for (const [tk, tv] of Object.entries(v)) {
+            if (plainObject(tv) && !Object.hasOwn(tv, 'entity')) kept[tk] = tv;
+          }
+          if (Object.keys(kept).length) edOut.tiles = kept;
+        } else if (v !== undefined) {
+          edOut[k] = v;
+        }
+      }
+      delete mod.editor;
+      if (Object.keys(edOut).length) {
+        extra.push({ name: 'editor/editor.json', bytes: enc.encode(JSON.stringify(edOut, null, 2)) });
+        if (plainObject(mod.strings)) {
+          const locales = Object.keys(mod.strings);
+          if (locales.length) {
+            for (const loc of locales) {
+              const sv = mod.strings[loc];
+              if (!plainObject(sv) || !/^[A-Za-z0-9._-]+$/.test(loc)) continue;
+              extra.push({ name: 'editor/strings/' + loc + '.json', bytes: enc.encode(JSON.stringify(sv, null, 2)) });
+            }
+            delete mod.strings;
+          }
+        }
+      }
+    }
+    return unitArchive(enc.encode(JSON.stringify(mod, null, 2)), files, served.blobs, 'mod.json', extra);
   }
   return unitArchive(mbytes, files, served.blobs);
 }
@@ -976,7 +1035,9 @@ async function checker(env, name, method, ...args) {
 }
 
 function answer(result) {
-  return result.body === null ? new Response(null, { status: result.status }) : reply(result.body, result.status);
+  return result.body === null
+    ? new Response(null, { status: result.status, headers: result.headers })
+    : reply(result.body, result.status, result.headers);
 }
 
 async function deleteObjects(env, objects) {
@@ -1176,7 +1237,7 @@ async function putUnitArchive(req, env, hash, path) {
   if (refusal) { await discard(req); return refusal; }
   if (length > ONE_REQUEST_MAX) { await discard(req); return refuse('An archive over 95 MiB goes to the mod store as several archives, or a large file in parts.', 413); }
   if (length < 22) { await discard(req); return refuse(NOT_ZIP, 422); }
-  const limit = await admit(req, env, [['mod_bytes', length]], false, key, [['mod_daily_bytes', length]]);
+  const limit = await admit(req, env, [['mod_bytes', length]], false, null, [['mod_daily_bytes', length]]);
   if (!limit.allowed) { await discard(req); return rateLimited(limit); }
   if (!req.body) return refuse('The upload ended before the whole archive arrived; try again.', 400);
   const object = newObjectKey('pack', hash);

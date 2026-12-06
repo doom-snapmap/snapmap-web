@@ -6,12 +6,12 @@ import {
   htmlResponse,
   providerButtons,
   enabledProviders,
-  icon,
   avatar,
   LOGO
 } from './site_shell.js';
 import { renderAccountPage } from './account_page.js';
-import { checkRate } from './rate.js';
+import { checkRate, checkIpRate } from './rate.js';
+import { mediaUrl } from './workshop_pages.js';
 
 const SITE = 'https://www.snapmapplus.com';
 const STEAM = 'https://steamcommunity.com/openid/login';
@@ -102,6 +102,21 @@ async function signedKey(req) {
   const checked = await verifyBody(auth, await readBody(req.clone(), MAX_BODY));
   if (checked.refusal) fail(401, checked.refusal);
   return checked.key;
+}
+export async function optionalPrincipal(req, env) {
+  if (req.headers.has('X-Publisher-Key')) {
+    try {
+      const key = await signedKey(req);
+      return await env.DB.prepare(
+        "SELECT a.* FROM device d JOIN account a ON a.id=d.account WHERE d.key=? AND d.revoked IS NULL AND a.state='active'"
+      )
+        .bind(key)
+        .first();
+    } catch {
+      return null;
+    }
+  }
+  return optionalSession(req, env);
 }
 export async function principal(req, env, { signedOnly = false, sessionOnly = false } = {}) {
   if (!sessionOnly && (signedOnly || req.headers.has('X-Publisher-Key'))) {
@@ -367,8 +382,62 @@ async function linkCallback(req, env, provider, attempt, user, site) {
   const owner = await env.DB.prepare('SELECT account FROM identity WHERE provider=? AND subject=?')
     .bind(provider, user.id)
     .first();
-  if (owner) return done(owner.account === current.id ? 'notice=provider_already_linked' : 'error=provider_in_use');
-  // One identity per provider per account; never merge or move an identity between accounts.
+  if (owner) {
+    if (owner.account === current.id) return done('notice=provider_already_linked');
+    const slot = await env.DB.prepare('SELECT 1 FROM identity WHERE account=? AND provider=?')
+      .bind(current.id, provider)
+      .first();
+    if (slot) return done('error=provider_slot_taken');
+    // Reclaim an empty single-identity orphan account created by an accidental "Sign in with <provider>" click.
+    const orphan = owner.account;
+    const moved = await env.DB.batch([
+      env.DB.prepare(
+        `UPDATE identity SET account=?
+         WHERE provider=? AND subject=? AND account=?
+           AND NOT EXISTS (SELECT 1 FROM identity WHERE account=? AND provider=?)
+           AND EXISTS (
+             SELECT 1 FROM account a
+             WHERE a.id=? AND a.state='active' AND a.role='user'
+               AND a.profile_customized=0 AND a.avatar_key='' AND a.bio=''
+               AND NOT EXISTS (SELECT 1 FROM identity i WHERE i.account=a.id AND NOT (i.provider=? AND i.subject=?))
+               AND NOT EXISTS (SELECT 1 FROM device WHERE account=a.id)
+               AND NOT EXISTS (SELECT 1 FROM device_link WHERE account=a.id)
+               AND NOT EXISTS (SELECT 1 FROM mod WHERE owner=a.id)
+               AND NOT EXISTS (SELECT 1 FROM subscription WHERE account=a.id)
+               AND NOT EXISTS (SELECT 1 FROM post WHERE author=a.id)
+               AND NOT EXISTS (SELECT 1 FROM comment WHERE author=a.id)
+               AND NOT EXISTS (SELECT 1 FROM reaction WHERE author=a.id)
+               AND NOT EXISTS (SELECT 1 FROM report WHERE reporter=a.id)
+               AND NOT EXISTS (SELECT 1 FROM audit WHERE actor=a.id)
+               AND NOT EXISTS (SELECT 1 FROM login_attempt WHERE link_account=a.id)
+           )`
+      ).bind(current.id, provider, user.id, orphan, current.id, provider, orphan, provider, user.id),
+      env.DB.prepare(
+        'DELETE FROM session WHERE account=? AND NOT EXISTS (SELECT 1 FROM identity WHERE account=?)'
+      ).bind(orphan, orphan),
+      env.DB.prepare(
+        `DELETE FROM account
+         WHERE id=? AND state='active' AND role='user' AND profile_customized=0 AND avatar_key='' AND bio=''
+           AND NOT EXISTS (SELECT 1 FROM identity WHERE account=?)
+           AND NOT EXISTS (SELECT 1 FROM device WHERE account=?)
+           AND NOT EXISTS (SELECT 1 FROM device_link WHERE account=?)
+           AND NOT EXISTS (SELECT 1 FROM mod WHERE owner=?)
+           AND NOT EXISTS (SELECT 1 FROM subscription WHERE account=?)
+           AND NOT EXISTS (SELECT 1 FROM post WHERE author=?)
+           AND NOT EXISTS (SELECT 1 FROM comment WHERE author=?)
+           AND NOT EXISTS (SELECT 1 FROM reaction WHERE author=?)
+           AND NOT EXISTS (SELECT 1 FROM report WHERE reporter=?)
+           AND NOT EXISTS (SELECT 1 FROM audit WHERE actor=?)
+           AND NOT EXISTS (SELECT 1 FROM login_attempt WHERE link_account=?)`
+      ).bind(orphan, orphan, orphan, orphan, orphan, orphan, orphan, orphan, orphan, orphan, orphan, orphan)
+    ]);
+    if (moved[0].meta.changes) return done('notice=provider_linked');
+    const slotAfter = await env.DB.prepare('SELECT 1 FROM identity WHERE account=? AND provider=?')
+      .bind(current.id, provider)
+      .first();
+    return done(slotAfter ? 'error=provider_slot_taken' : 'error=provider_in_use');
+  }
+  // One identity per provider per account; never merge or move an identity between accounts with data.
   const added = await env.DB.prepare(
     'INSERT INTO identity(provider,subject,account,created) SELECT ?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM identity WHERE account=? AND provider=?) ON CONFLICT(provider,subject) DO NOTHING'
   )
@@ -400,6 +469,18 @@ async function callback(req, env, provider, url) {
   if (!attempt) fail(401, 'login_state');
   const site = origin(req, env),
     cb = site + '/auth/callback/' + provider;
+  const cancelled =
+    url.searchParams.has('error') ||
+    url.searchParams.get('openid.mode') === 'cancel' ||
+    (Boolean(cfg) && !url.searchParams.get('code'));
+  if (cancelled) {
+    if (attempt.link_account) return finish(req, env, site + '/account?error=link_failed#sign-in');
+    const back =
+      attempt.return_path && attempt.return_path !== '/workshop'
+        ? '?return=' + encodeURIComponent(attempt.return_path)
+        : '';
+    return finish(req, env, site + '/auth/signin' + back);
+  }
   let user;
   try {
     user = cfg
@@ -465,6 +546,7 @@ async function linkStart(req, env, provider, url) {
 }
 
 async function start(req, env) {
+  await checkIpRate(req, env, 'device_start');
   const key = await signedKey(req),
     data = await readJsonObject(req, 4096);
   const name = typeof data.name === 'string' ? data.name.trim() : '';
@@ -517,17 +599,19 @@ function view(req, env, url, account, { status = 200, ...page }) {
     { status }
   );
 }
-function dialogCard({ id, iconName, heading, body }) {
+function dialogCard({ id, heading, subtitle = '', body }) {
   return (
     '<div class="st-wrap acct-center"><div class="st-panel acct-card acct-card-link" role="group" aria-labelledby="' +
     id +
-    '"><header class="acct-card-head"><span class="acct-icon">' +
-    icon(iconName, 'ic-lg') +
-    '</span><h1 class="acct-heading" id="' +
+    '"><header class="acct-card-head acct-card-head-centered"><img class="acct-logo acct-logo-sm" src="' +
+    LOGO +
+    '" alt="" width="40" height="40"><h1 class="acct-heading acct-heading-center" id="' +
     id +
     '">' +
     heading +
-    '</h1></header><div class="acct-card-body">' +
+    '</h1>' +
+    (subtitle ? '<p class="acct-lede acct-lede-center">' + subtitle + '</p>' : '') +
+    '</header><div class="acct-card-body">' +
     body +
     '</div></div></div>'
   );
@@ -538,18 +622,38 @@ function signinPage(req, env, url, back) {
     '<div class="st-wrap acct-center"><div class="st-panel acct-card acct-card-signin" role="group" aria-labelledby="signin-heading">' +
     '<div class="acct-card-body acct-signin"><img class="acct-logo" src="' +
     LOGO +
-    '" alt="" width="48" height="48"><h1 class="acct-heading acct-heading-center" id="signin-heading">Sign in to Snapmap+</h1>' +
-    '<p class="acct-lede">Subscribe to Workshop mods, post in Community and link your PCs. One account works on the website and in the app.</p>' +
+    '" alt="" width="44" height="44"><h1 class="acct-heading acct-heading-center" id="signin-heading">Sign in to Snapmap+</h1>' +
+    '<p class="acct-lede">Subscribe to Workshop mods, post in Community, and link your PCs across web and app.</p>' +
     providerButtons(enabledProviders(env), back) +
     '<p class="acct-fine">How you sign in is never shown publicly. <a href="/privacy.html">Privacy policy</a></p></div></div></div>';
   return view(req, env, to, null, {
     title: 'Sign in',
     description: 'Sign in to Snapmap+ with Google, Steam, Discord or GitHub.',
+    current: 'signin',
     main: body
   });
 }
 function deviceCode(code) {
-  return '<div class="acct-code st-inset" role="group" aria-label="Device code"><span class="mono">' + e(code) + '</span></div>';
+  return (
+    '<div class="acct-code-band" role="group" aria-label="Verification code">' +
+    '<span class="acct-code-eyebrow">Verification code</span>' +
+    '<span class="acct-code-val mono">' +
+    e(code) +
+    '</span></div>'
+  );
+}
+function codeEntryForm(prefill = '') {
+  return (
+    '<form class="acct-form" method="get" action="/link"><div class="st-field"><label class="st-label" for="link-code">Device code</label>' +
+    '<input class="st-input acct-code-input" id="link-code" name="code" type="text" maxlength="9" required placeholder="XXXX-XXXX" value="' +
+    e(prefill) +
+    '" autocomplete="off" autocapitalize="characters" spellcheck="false">' +
+    '<span class="st-hint">Eight letters and numbers, for example K7QM-4XHD.</span></div>' +
+    '<button class="st-btn st-btn-primary st-btn-lg st-btn-block" type="submit">Continue</button></form>'
+  );
+}
+function wantsJson(req) {
+  return (req.headers.get('Accept') || '').includes('application/json');
 }
 function normalizeCode(raw) {
   const s = String(raw || '').toUpperCase().trim();
@@ -560,29 +664,58 @@ function normalizeCode(raw) {
 async function linkPage(req, env, url) {
   let code = url.searchParams.get('code') || '';
   if (req.method === 'POST') {
-    const user = await principal(req, env, { sessionOnly: true });
+    const user = await optionalSession(req, env);
+    if (!user) {
+      if (wantsJson(req)) fail(401, 'sign_in_required');
+      const form = new URLSearchParams(new TextDecoder().decode(await readBody(req, 1024)));
+      const entered = normalizeCode(form.get('code'));
+      const ret = /^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(entered) ? '/link?code=' + entered : '/link';
+      return view(req, env, url, null, {
+        status: 401,
+        title: 'Sign in required',
+        main: dialogCard({
+          id: 'link-title',
+          heading: 'Sign in to confirm',
+          subtitle: 'Your session ended before this PC could be linked. Sign in to continue.',
+          body: providerButtons(enabledProviders(env), ret)
+        })
+      });
+    }
+    checkOrigin(req, env);
     const form = new URLSearchParams(new TextDecoder().decode(await readBody(req, 1024)));
     code = normalizeCode(form.get('code'));
+    const t = now();
     const result = await env.DB.batch([
       env.DB.prepare(
         'UPDATE device_link SET account=? WHERE user_code=? AND expires>? AND (account IS NULL OR account=?) AND NOT EXISTS (SELECT 1 FROM device WHERE device.key=device_link.key AND revoked IS NULL AND device.account<>?)'
-      ).bind(user.id, code, now(), user.id, user.id),
+      ).bind(user.id, code, t, user.id, user.id),
       env.DB.prepare(
         'INSERT INTO device(key,account,name,linked,last_seen) SELECT key,account,name,?,? FROM device_link WHERE user_code=? AND account=? AND expires>? ON CONFLICT(key) DO UPDATE SET account=excluded.account,name=excluded.name,linked=excluded.linked,revoked=NULL WHERE device.revoked IS NOT NULL OR device.account=excluded.account'
-      ).bind(now(), now(), code, user.id, now())
+      ).bind(t, t, code, user.id, t)
     ]);
-    if (!result[0].meta.changes || !result[1].meta.changes) fail(409, 'code_unavailable');
+    if (!result[0].meta.changes || !result[1].meta.changes) {
+      if (wantsJson(req)) fail(409, 'code_unavailable');
+      return view(req, env, url, user, {
+        status: 409,
+        title: 'Code unavailable',
+        main: dialogCard({
+          id: 'link-title',
+          heading: 'Code unavailable',
+          subtitle: 'That code has expired, was already used, or belongs to another account. Request a fresh code in Snapmap+.',
+          body: codeEntryForm()
+        })
+      });
+    }
     return view(req, env, url, user, {
       title: 'PC linked',
       main: dialogCard({
         id: 'link-title',
-        iconName: 'check-circle',
         heading: 'PC linked',
+        subtitle: 'Return to Snapmap+ on this PC. It finishes linking within a few seconds.',
         body:
-          '<p class="acct-lede">Return to Snapmap+ on this PC. It finishes linking on its own within a few seconds.</p>' +
-          '<div class="acct-actions"><a class="st-btn st-btn-primary st-btn-lg" href="/workshop">' +
-          icon('layers') +
-          'Browse the Workshop</a></div>'
+          '<div class="acct-actions-stack">' +
+          '<a class="st-btn st-btn-primary st-btn-lg st-btn-block" href="/workshop">Open Workshop</a>' +
+          '<a class="acct-quiet-link" href="/account#devices">Manage linked PCs</a></div>'
       })
     });
   }
@@ -592,33 +725,51 @@ async function linkPage(req, env, url) {
       title: 'Link this PC',
       main: dialogCard({
         id: 'link-title',
-        iconName: 'monitor',
         heading: 'Link this PC to Snapmap+',
-        body:
-          '<p class="acct-lede">Enter the code that Snapmap+ shows on your PC. Linking lets the app sync your Workshop subscriptions and publish mods under your account.</p>' +
-          '<form class="acct-form" method="get" action="/link"><div class="st-field"><label class="st-label" for="link-code">Device code</label>' +
-          '<input class="st-input acct-code-input" id="link-code" name="code" type="text" maxlength="9" required placeholder="XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false">' +
-          '<span class="st-hint">Eight letters and numbers, for example K7QM-4XHD.</span></div>' +
-          '<button class="st-btn st-btn-primary st-btn-lg st-btn-block" type="submit">Continue</button></form>'
+        subtitle: 'Enter the code shown in Snapmap+ to sync subscriptions and publish mods.',
+        body: codeEntryForm()
       })
     });
   code = normalizeCode(code);
-  if (!/^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(code)) fail(400, 'device_code');
+  if (!/^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(code)) {
+    if (wantsJson(req)) fail(400, 'device_code');
+    return view(req, env, url, account, {
+      status: 400,
+      title: 'Invalid code',
+      main: dialogCard({
+        id: 'link-title',
+        heading: 'Invalid code',
+        subtitle: 'That code does not look right. Check Snapmap+ on your PC and enter the 8-character code below.',
+        body: codeEntryForm()
+      })
+    });
+  }
   const row = await env.DB.prepare('SELECT name,key FROM device_link WHERE user_code=? AND expires>?')
     .bind(code, now())
     .first();
-  if (!row) fail(410, 'device_code_expired');
+  if (!row) {
+    if (wantsJson(req)) fail(410, 'device_code_expired');
+    return view(req, env, url, account, {
+      status: 410,
+      title: 'Code expired',
+      main: dialogCard({
+        id: 'link-title',
+        heading: 'Code expired',
+        subtitle: 'That code has expired or was already used. Request a new code in Snapmap+ and enter it below.',
+        body: codeEntryForm()
+      })
+    });
+  }
   if (!account)
     return view(req, env, url, null, {
       title: 'Link this PC',
       main: dialogCard({
         id: 'link-title',
-        iconName: 'monitor',
         heading: 'Link this PC to Snapmap+',
+        subtitle: 'Check that this code matches Snapmap+ on your screen.',
         body:
-          '<p class="acct-lede">A PC is asking to link to your account. Check that this is the code Snapmap+ shows on your screen.</p>' +
           deviceCode(code) +
-          '<h2 class="acct-sub">Sign in to confirm this PC</h2>' +
+          '<h2 class="acct-sub acct-sub-center">Sign in to confirm this PC</h2>' +
           providerButtons(enabledProviders(env), '/link?code=' + code)
       })
     });
@@ -627,29 +778,32 @@ async function linkPage(req, env, url) {
     title: 'Link this PC',
     main: dialogCard({
       id: 'link-title',
-      iconName: 'monitor',
       heading: 'Link this PC to Snapmap+',
+      subtitle: 'Confirm this code matches Snapmap+ on <strong class="link-device-name">' + e(row.name) + '</strong>.',
       body:
-        '<p class="acct-lede">Confirm that you requested this link for <strong class="link-device-name">' +
-        e(row.name) +
-        '</strong>.</p>' +
         deviceCode(code) +
-        '<details class="acct-key"><summary><span class="st-muted">Public key</span> <code title="' +
+        '<dl class="acct-kv-list">' +
+        '<div class="acct-kv-row"><dt>Device</dt><dd>' +
+        e(row.name) +
+        '</dd></div>' +
+        '<div class="acct-kv-row"><dt>Account</dt><dd class="acct-kv-account">' +
+        avatar(account, 'sm') +
+        '<span>' +
+        e(account.display || account.handle) +
+        '</span></dd></div>' +
+        '<div class="acct-kv-row acct-kv-row-key"><dt>Public key</dt><dd>' +
+        '<details class="acct-key-inline"><summary><code title="' +
         e(key) +
         '">' +
         e(key.slice(0, FINGERPRINT)) +
         '&hellip;</code></summary><code class="acct-key-full">' +
         e(key) +
-        '</code></details>' +
-        '<p class="acct-as">' +
-        avatar(account, 'sm') +
-        '<span>Signed in as <span class="st-strong">' +
-        e(account.display || account.handle) +
-        '</span></span></p>' +
+        '</code></details></dd></div></dl>' +
         '<form class="acct-form" method="post" action="/link"><input name="code" type="hidden" value="' +
         e(code) +
-        '"><div class="acct-actions"><button class="st-btn st-btn-primary st-btn-lg" type="submit">Confirm PC</button>' +
-        '<a class="st-btn st-btn-secondary st-btn-lg" href="/">Cancel</a></div></form>'
+        '"><div class="acct-actions-split">' +
+        '<a class="st-btn st-btn-secondary st-btn-lg" href="/">Cancel</a>' +
+        '<button class="st-btn st-btn-primary st-btn-lg" type="submit">Confirm PC</button></div></form>'
     })
   });
 }
@@ -658,10 +812,19 @@ const CODE = /^[a-z_]{1,40}$/;
 async function accountPage(req, env, url) {
   const account = await optionalSession(req, env);
   if (!account) return go('/auth/signin?return=/account');
-  const [identities, subs, devices] = await Promise.all([
+  const [identities, ownedMods, subs, devices] = await Promise.all([
     env.DB.prepare('SELECT provider,created FROM identity WHERE account=? ORDER BY created,provider').bind(account.id).all(),
     env.DB.prepare(
-      "SELECT m.id,m.slug,m.name,m.summary,m.state FROM subscription s JOIN mod m ON m.id=s.mod WHERE s.account=? AND s.state='subscribed' ORDER BY m.name COLLATE NOCASE LIMIT 200"
+      `SELECT m.id,m.slug,m.name,m.summary,m.state,m.head_seq,m.subscribers,m.updated,
+       (SELECT key FROM mod_media mm WHERE mm.mod=m.id AND mm.kind='image' ORDER BY mm.position,mm.key LIMIT 1) AS cover_key
+       FROM mod m WHERE m.owner=? ORDER BY m.updated DESC,m.name COLLATE NOCASE LIMIT 200`
+    )
+      .bind(account.id)
+      .all(),
+    env.DB.prepare(
+      `SELECT m.id,m.slug,m.name,m.summary,m.state,
+       (SELECT key FROM mod_media mm WHERE mm.mod=m.id AND mm.kind='image' ORDER BY mm.position,mm.key LIMIT 1) AS cover_key
+       FROM subscription s JOIN mod m ON m.id=s.mod WHERE s.account=? AND s.state='subscribed' ORDER BY m.name COLLATE NOCASE LIMIT 200`
     )
       .bind(account.id)
       .all(),
@@ -669,6 +832,7 @@ async function accountPage(req, env, url) {
       .bind(account.id)
       .all()
   ]);
+  const withCover = (list) => list.map((r) => ({ ...r, cover: r.cover_key ? mediaUrl(r.cover_key) || '' : '' }));
   const code = (name) => (CODE.test(url.searchParams.get(name) || '') ? url.searchParams.get(name) : null);
   // The page receives the public profile only; the account id never reaches the template.
   const profile = {
@@ -682,14 +846,15 @@ async function accountPage(req, env, url) {
   };
   return view(req, env, url, profile, {
     title: 'Your account',
-    description: 'Your Snapmap+ profile, Mod Subscriptions, linked PCs, sign-in methods and settings.',
+    description: 'Your Snapmap+ profile, published mods, Mod Subscriptions, linked PCs, sign-in methods and settings.',
     current: 'account',
     scripts: ['/assets/account.js'],
     main: renderAccountPage({
       account: profile,
       identities: identities.results,
       providers: enabledProviders(env),
-      subs: subs.results,
+      mods: withCover(ownedMods.results),
+      subs: withCover(subs.results),
       devices: devices.results,
       notice: code('notice'),
       error: code('error')
@@ -857,10 +1022,12 @@ async function unlinkIdentity(env, user, provider) {
   if (linked) fail(409, 'cannot_unlink_last_provider');
   fail(404, 'not_linked');
 }
+const MAX_SUBSCRIPTIONS = 500;
 async function unsubscribe(env, user, mod) {
   if (!/^[a-z][a-z0-9]{7}$/.test(mod)) fail(400, 'subscription');
+  await checkRate(env, user, 'subscriptions');
   await env.DB.prepare(
-    "INSERT INTO subscription VALUES(?,?,'unsubscribed',?) ON CONFLICT(account,mod) DO UPDATE SET state=excluded.state,changed_at=excluded.changed_at WHERE excluded.changed_at>subscription.changed_at OR (excluded.changed_at=subscription.changed_at AND excluded.state>subscription.state)"
+    "INSERT INTO subscription VALUES(?,?,'unsubscribed',?) ON CONFLICT(account,mod) DO UPDATE SET state='unsubscribed',changed_at=MAX(excluded.changed_at,subscription.changed_at+1)"
   )
     .bind(user.id, mod, Date.now())
     .run();
@@ -875,26 +1042,47 @@ async function unlinkDevice(env, user, key) {
 async function subscriptions(req, env) {
   const user = await principal(req, env);
   if (req.method === 'POST') {
+    await checkRate(env, user, 'subscriptions');
     const { subscriptions } = await readJsonObject(req, MAX_BODY);
     if (!Array.isArray(subscriptions) || subscriptions.length > 256) fail(400, 'subscriptions');
-    const statements = subscriptions.map((item) => {
+    const isBrowser = !req.headers.has('X-Publisher-Key');
+    const nowMs = Date.now();
+    for (const item of subscriptions) {
       if (
         !item ||
         !/^[a-z][a-z0-9]{7}$/.test(item.mod) ||
         !['subscribed', 'unsubscribed'].includes(item.state) ||
         !Number.isSafeInteger(item.changed_at) ||
         item.changed_at < 0 ||
-        item.changed_at > Date.now() + 300000
+        item.changed_at > nowMs + 300000
       )
         fail(400, 'subscription');
-      // Equal timestamps converge to unsubscribed on every device.
-      return env.DB.prepare(
-        'INSERT INTO subscription VALUES(?,?,?,?) ON CONFLICT(account,mod) DO UPDATE SET state=excluded.state,changed_at=excluded.changed_at WHERE excluded.changed_at>subscription.changed_at OR (excluded.changed_at=subscription.changed_at AND excluded.state>subscription.state)'
-      ).bind(user.id, item.mod, item.state, item.changed_at);
-    });
+    }
+    if (subscriptions.length) {
+      const existing = (await env.DB.prepare('SELECT mod FROM subscription WHERE account=?').bind(user.id).all()).results;
+      const known = new Set(existing.map((r) => r.mod));
+      let added = 0;
+      for (const item of subscriptions) {
+        if (!known.has(item.mod)) {
+          known.add(item.mod);
+          added++;
+        }
+      }
+      if (existing.length + added > MAX_SUBSCRIPTIONS) fail(400, 'subscription_limit');
+    }
+    const statements = subscriptions.map((item) =>
+      isBrowser
+        ? env.DB.prepare(
+            'INSERT INTO subscription VALUES(?,?,?,?) ON CONFLICT(account,mod) DO UPDATE SET state=excluded.state,changed_at=MAX(?,excluded.changed_at,subscription.changed_at+1)'
+          ).bind(user.id, item.mod, item.state, Math.max(nowMs, item.changed_at), nowMs)
+        : // Equal timestamps converge to unsubscribed on every linked device.
+          env.DB.prepare(
+            'INSERT INTO subscription VALUES(?,?,?,?) ON CONFLICT(account,mod) DO UPDATE SET state=excluded.state,changed_at=excluded.changed_at WHERE excluded.changed_at>subscription.changed_at OR (excluded.changed_at=subscription.changed_at AND excluded.state>subscription.state)'
+          ).bind(user.id, item.mod, item.state, item.changed_at)
+    );
     if (statements.length) await env.DB.batch(statements);
   }
-  const rows = await env.DB.prepare('SELECT mod,state,changed_at FROM subscription WHERE account=? ORDER BY mod')
+  const rows = await env.DB.prepare('SELECT mod,state,changed_at FROM subscription WHERE account=? ORDER BY mod LIMIT 500')
     .bind(user.id)
     .all();
   return json({ subscriptions: rows.results });
@@ -908,7 +1096,7 @@ export async function cleanAccounts(env) {
 }
 export async function handleAccounts(req, env) {
   const url = new URL(req.url),
-    path = url.pathname;
+    path = url.pathname.replace(/\/+$/, '') || '/';
   const route = /^\/auth\/(login|callback|link)\/(google|github|discord|steam)$/.exec(path);
   if (req.method === 'GET' && route) {
     if (route[1] === 'link') return linkStart(req, env, route[2], url);

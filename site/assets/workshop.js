@@ -40,22 +40,58 @@
     node.hidden = true;
   });
 
-  // Gallery: thumbnails swap the large image. Delegated so dynamic updates keep working.
+  // Gallery: thumbnails, prev/next chevrons, and keyboard arrows swap the active image.
   const galleryEl = document.getElementById('ws-gallery');
+  function selectShot(index) {
+    if (!galleryEl) return;
+    const thumbs = Array.from(galleryEl.querySelectorAll('[data-shot]'));
+    const shot = document.getElementById('ws-shot');
+    if (!shot || !thumbs.length) return;
+    const next = ((index % thumbs.length) + thumbs.length) % thumbs.length;
+    const thumb = thumbs[next];
+    shot.src = thumb.getAttribute('href');
+    const n = thumb.querySelector('img');
+    if (n) shot.alt = n.alt.replace('Show screenshot', 'Screenshot');
+    thumbs.forEach(function (other, i) {
+      if (i === next) other.setAttribute('aria-current', 'true');
+      else other.removeAttribute('aria-current');
+    });
+    const counter = document.getElementById('ws-shot-count');
+    if (counter) counter.textContent = next + 1 + ' / ' + thumbs.length;
+  }
+  function currentShotIndex() {
+    if (!galleryEl) return 0;
+    const thumbs = Array.from(galleryEl.querySelectorAll('[data-shot]'));
+    const idx = thumbs.findIndex((el) => el.getAttribute('aria-current') === 'true');
+    return idx >= 0 ? idx : 0;
+  }
   if (galleryEl) {
     galleryEl.addEventListener('click', function (event) {
+      if (event.target.closest && event.target.closest('[data-shot-prev]')) {
+        event.preventDefault();
+        selectShot(currentShotIndex() - 1);
+        return;
+      }
+      if (event.target.closest && event.target.closest('[data-shot-next]')) {
+        event.preventDefault();
+        selectShot(currentShotIndex() + 1);
+        return;
+      }
       const thumb = event.target.closest ? event.target.closest('[data-shot]') : null;
       if (!thumb || !galleryEl.contains(thumb)) return;
-      const shot = document.getElementById('ws-shot');
-      if (!shot) return;
       event.preventDefault();
-      shot.src = thumb.getAttribute('href');
-      const n = thumb.querySelector('img');
-      if (n) shot.alt = n.alt.replace('Show screenshot', 'Screenshot');
-      galleryEl.querySelectorAll('[data-shot]').forEach(function (other) {
-        if (other === thumb) other.setAttribute('aria-current', 'true');
-        else other.removeAttribute('aria-current');
-      });
+      const thumbs = Array.from(galleryEl.querySelectorAll('[data-shot]'));
+      const idx = thumbs.indexOf(thumb);
+      if (idx >= 0) selectShot(idx);
+    });
+    galleryEl.addEventListener('keydown', function (event) {
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        selectShot(currentShotIndex() - 1);
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        selectShot(currentShotIndex() + 1);
+      }
     });
   }
 
@@ -117,9 +153,9 @@
       return fallback;
     }
 
-    function makeChevron(dir) {
+    function makeSvg(paths, cls) {
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      svg.setAttribute('class', 'ic ic-sm');
+      svg.setAttribute('class', cls || 'ic ic-sm');
       svg.setAttribute('viewBox', '0 0 24 24');
       svg.setAttribute('width', '16');
       svg.setAttribute('height', '16');
@@ -129,10 +165,18 @@
       svg.setAttribute('stroke-linecap', 'round');
       svg.setAttribute('stroke-linejoin', 'round');
       svg.setAttribute('aria-hidden', 'true');
-      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      path.setAttribute('d', dir === 'left' ? 'm15 18-6-6 6-6' : 'm9 18 6-6-6-6');
-      svg.appendChild(path);
+      paths.forEach(function (d) {
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('d', d);
+        svg.appendChild(path);
+      });
       return svg;
+    }
+    function makeChevron(dir) {
+      return makeSvg([dir === 'left' ? 'm15 18-6-6 6-6' : 'm9 18 6-6-6-6'], 'ic ic-sm');
+    }
+    function makeClose() {
+      return makeSvg(['M18 6 6 18', 'm6 6 12 12'], 'ic ic-sm');
     }
 
     function sniffFile(file) {
@@ -185,6 +229,7 @@
       }
       if (countEl) countEl.textContent = items.length + ' / ' + maxMedia;
       if (addLabel) {
+        addLabel.hidden = full;
         addLabel.classList.toggle('is-disabled', busy || full);
         if (busy || full) addLabel.setAttribute('aria-disabled', 'true');
         else addLabel.removeAttribute('aria-disabled');
@@ -209,6 +254,7 @@
       const active = items[activeIndex];
       const shotWrap = document.createElement('div');
       shotWrap.className = 'wk-shot';
+      shotWrap.tabIndex = 0;
       const img = document.createElement('img');
       img.id = 'ws-shot';
       img.src = active.url;
@@ -216,6 +262,30 @@
       img.width = 1280;
       img.height = 720;
       shotWrap.appendChild(img);
+      if (items.length > 1) {
+        const prevBtn = document.createElement('button');
+        prevBtn.type = 'button';
+        prevBtn.className = 'wk-shot-nav wk-shot-prev';
+        prevBtn.setAttribute('data-shot-prev', '');
+        prevBtn.setAttribute('aria-label', 'Previous screenshot');
+        prevBtn.appendChild(makeSvg(['m15 18-6-6 6-6'], 'ic'));
+        shotWrap.appendChild(prevBtn);
+
+        const nextBtn = document.createElement('button');
+        nextBtn.type = 'button';
+        nextBtn.className = 'wk-shot-nav wk-shot-next';
+        nextBtn.setAttribute('data-shot-next', '');
+        nextBtn.setAttribute('aria-label', 'Next screenshot');
+        nextBtn.appendChild(makeSvg(['m9 18 6-6-6-6'], 'ic'));
+        shotWrap.appendChild(nextBtn);
+
+        const counter = document.createElement('span');
+        counter.className = 'wk-shot-count';
+        counter.id = 'ws-shot-count';
+        counter.setAttribute('aria-live', 'polite');
+        counter.textContent = activeIndex + 1 + ' / ' + items.length;
+        shotWrap.appendChild(counter);
+      }
       galleryEl.appendChild(shotWrap);
       if (items.length > 1) {
         const ul = document.createElement('ul');
@@ -225,6 +295,7 @@
           const a = document.createElement('a');
           a.className = 'wk-thumb';
           a.setAttribute('data-shot', '');
+          a.setAttribute('data-shot-index', String(i));
           a.href = item.url;
           a.target = '_blank';
           a.rel = 'noopener';
@@ -265,31 +336,27 @@
         img.width = 160;
         img.height = 90;
         thumb.appendChild(img);
-        if (i === 0) {
-          const badge = document.createElement('span');
-          badge.className = 'st-badge st-badge-accent wk-mgr-cover';
-          badge.textContent = 'Cover';
-          thumb.appendChild(badge);
-        }
-        li.appendChild(thumb);
 
-        const actions = document.createElement('div');
-        actions.className = 'wk-mgr-item-actions';
-        if (i > 0) {
-          const coverBtn = document.createElement('button');
-          coverBtn.type = 'button';
-          coverBtn.className = 'st-btn st-btn-ghost st-btn-sm';
-          coverBtn.setAttribute('data-media-cover', '');
-          coverBtn.textContent = 'Set as cover';
-          coverBtn.disabled = busy;
-          actions.appendChild(coverBtn);
-        }
+        const form = document.createElement('form');
+        form.className = 'wk-mgr-remove-form';
+        form.method = 'post';
+        form.action = '/workshop/mods/' + modId + '/media/' + encodeURIComponent(filename) + '/delete';
+        const removeBtn = document.createElement('button');
+        removeBtn.type = 'submit';
+        removeBtn.className = 'wk-mgr-x';
+        removeBtn.setAttribute('data-media-remove', '');
+        removeBtn.setAttribute('aria-label', 'Remove screenshot ' + index);
+        removeBtn.title = 'Remove';
+        removeBtn.disabled = busy;
+        removeBtn.appendChild(makeClose());
+        form.appendChild(removeBtn);
+        thumb.appendChild(form);
 
         const moveWrap = document.createElement('div');
         moveWrap.className = 'wk-mgr-move';
         const leftBtn = document.createElement('button');
         leftBtn.type = 'button';
-        leftBtn.className = 'st-btn st-btn-ghost st-btn-sm st-icon-btn';
+        leftBtn.className = 'wk-mgr-step';
         leftBtn.setAttribute('data-media-left', '');
         leftBtn.setAttribute('aria-label', 'Move screenshot ' + index + ' left');
         leftBtn.title = 'Move left';
@@ -299,30 +366,34 @@
 
         const rightBtn = document.createElement('button');
         rightBtn.type = 'button';
-        rightBtn.className = 'st-btn st-btn-ghost st-btn-sm st-icon-btn';
+        rightBtn.className = 'wk-mgr-step';
         rightBtn.setAttribute('data-media-right', '');
         rightBtn.setAttribute('aria-label', 'Move screenshot ' + index + ' right');
         rightBtn.title = 'Move right';
         rightBtn.disabled = busy || i === items.length - 1;
         rightBtn.appendChild(makeChevron('right'));
         moveWrap.appendChild(rightBtn);
-        actions.appendChild(moveWrap);
+        thumb.appendChild(moveWrap);
 
-        const form = document.createElement('form');
-        form.className = 'wk-mgr-inline';
-        form.method = 'post';
-        form.action = '/workshop/mods/' + modId + '/media/' + encodeURIComponent(filename) + '/delete';
-        const removeBtn = document.createElement('button');
-        removeBtn.type = 'submit';
-        removeBtn.className = 'st-btn st-btn-danger st-btn-sm';
-        removeBtn.setAttribute('data-media-remove', '');
-        removeBtn.setAttribute('aria-label', 'Remove screenshot ' + index);
-        removeBtn.textContent = 'Remove';
-        removeBtn.disabled = busy;
-        form.appendChild(removeBtn);
-        actions.appendChild(form);
+        li.appendChild(thumb);
 
-        li.appendChild(actions);
+        const foot = document.createElement('div');
+        foot.className = 'wk-mgr-foot';
+        if (i === 0) {
+          const cap = document.createElement('span');
+          cap.className = 'wk-mgr-caption';
+          cap.textContent = 'Cover';
+          foot.appendChild(cap);
+        } else {
+          const coverBtn = document.createElement('button');
+          coverBtn.type = 'button';
+          coverBtn.className = 'wk-mgr-promote';
+          coverBtn.setAttribute('data-media-cover', '');
+          coverBtn.textContent = 'Set as cover';
+          coverBtn.disabled = busy;
+          foot.appendChild(coverBtn);
+        }
+        li.appendChild(foot);
         listEl.appendChild(li);
       });
     }
@@ -485,6 +556,114 @@
     }
   }
 
+  // Owner listing management dialog: Edit details + Visibility / Unpublish backed by PATCH /workshop/mods/:id.
+  const manageDlg = document.getElementById('ws-manage');
+  if (manageDlg) {
+    const editForm = document.getElementById('ws-edit-form');
+    const manageStatus = document.getElementById('ws-manage-status');
+    const manageOpener = document.querySelector('[data-manage-open]');
+    const unpubBtn = manageDlg.querySelector('[data-unpublish]');
+    let unpubArmed = false;
+    let unpubTimer = 0;
+
+    function setManageStatus(text, tone) {
+      if (!manageStatus) return;
+      manageStatus.textContent = text || '';
+      if (tone) manageStatus.setAttribute('data-tone', tone);
+      else manageStatus.removeAttribute('data-tone');
+    }
+    function disarmUnpublish() {
+      unpubArmed = false;
+      window.clearTimeout(unpubTimer);
+      if (unpubBtn) {
+        unpubBtn.removeAttribute('data-armed');
+        unpubBtn.textContent = 'Unpublish mod';
+      }
+    }
+    if (manageOpener) {
+      manageOpener.addEventListener('click', function () {
+        setManageStatus('', '');
+        disarmUnpublish();
+        manageDlg.showModal();
+        if (editForm && editForm.elements.name) editForm.elements.name.focus();
+      });
+    }
+    manageDlg.querySelectorAll('[data-manage-close]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        disarmUnpublish();
+        manageDlg.close();
+      });
+    });
+    manageDlg.addEventListener('click', function (event) {
+      if (event.target === manageDlg) {
+        disarmUnpublish();
+        manageDlg.close();
+      }
+    });
+    manageDlg.addEventListener('close', disarmUnpublish);
+
+    if (editForm) {
+      editForm.addEventListener('submit', async function (event) {
+        event.preventDefault();
+        const modId = editForm.dataset.manageMod;
+        const submit = editForm.querySelector('[type=submit]');
+        const tagsRaw = (editForm.elements.tags ? editForm.elements.tags.value : '')
+          .split(',')
+          .map((t) => t.trim().toLowerCase())
+          .filter(Boolean);
+        const payload = {
+          name: editForm.elements.name.value.trim(),
+          summary: editForm.elements.summary.value.trim(),
+          homepage: editForm.elements.homepage.value.trim(),
+          body_md: editForm.elements.body_md.value,
+          tags: Array.from(new Set(tagsRaw)).slice(0, 12)
+        };
+        if (editForm.elements.state) payload.state = editForm.elements.state.value;
+        submit.disabled = true;
+        setManageStatus('Saving changes...', '');
+        try {
+          const updated = await request('/workshop/mods/' + modId, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify(payload)
+          });
+          setManageStatus('Listing saved.', 'ok');
+          window.location.assign('/workshop/' + encodeURIComponent(updated.slug));
+        } catch (err) {
+          setManageStatus(err.message || 'Could not save listing.', 'error');
+          submit.disabled = false;
+        }
+      });
+    }
+
+    if (unpubBtn && editForm) {
+      unpubBtn.addEventListener('click', async function () {
+        if (!unpubArmed) {
+          unpubArmed = true;
+          unpubBtn.setAttribute('data-armed', '');
+          unpubBtn.textContent = 'Click again to unpublish';
+          setManageStatus('This retires all live releases from the Workshop.', '');
+          unpubTimer = window.setTimeout(disarmUnpublish, 5000);
+          return;
+        }
+        disarmUnpublish();
+        unpubBtn.disabled = true;
+        setManageStatus('Unpublishing...', '');
+        try {
+          const updated = await request('/workshop/mods/' + editForm.dataset.manageMod, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ state: 'unpublished' })
+          });
+          window.location.assign('/workshop/' + encodeURIComponent(updated.slug));
+        } catch (err) {
+          setManageStatus(err.message || 'Could not unpublish mod.', 'error');
+          unpubBtn.disabled = false;
+        }
+      });
+    }
+  }
+
   // Report dialog: opens from the rail, closes on Cancel, the close button, Escape and a backdrop click.
   const dialog = document.getElementById('ws-report');
   if (dialog) {
@@ -523,14 +702,17 @@
     });
   }
 
-  // Subscribe toggle. The label and aria-pressed carry the state; studio.css and workshop.css
-  // draw the pressed look and swap the two pre-rendered icons.
+  // Subscribe toggle. The label and aria-pressed carry the state; advance changed_at past any
+  // clock-skewed linked-PC timestamp and verify the server response before reporting success.
   const subscribe = document.querySelector('[data-subscribe]');
   if (subscribe) {
     const label = subscribe.querySelector('[data-sub-label]') || subscribe;
     let active = false;
+    let lastChangedAt = 0;
     function refresh(subscriptions) {
-      active = subscriptions.some((s) => s.mod === subscribe.dataset.subscribe && s.state === 'subscribed');
+      const row = (subscriptions || []).find((s) => s.mod === subscribe.dataset.subscribe);
+      active = Boolean(row && row.state === 'subscribed');
+      if (row && Number.isFinite(row.changed_at)) lastChangedAt = Math.max(lastChangedAt, row.changed_at);
       label.textContent = active ? 'Unsubscribe' : 'Subscribe';
       subscribe.setAttribute('aria-pressed', String(active));
     }
@@ -544,14 +726,21 @@
     }
     subscribe.addEventListener('click', async function () {
       subscribe.disabled = true;
+      const wantActive = !active;
+      const wantState = wantActive ? 'subscribed' : 'unsubscribed';
       try {
         const result = await post('/account/subscriptions', {
           subscriptions: [
-            { mod: subscribe.dataset.subscribe, state: active ? 'unsubscribed' : 'subscribed', changed_at: Date.now() }
+            {
+              mod: subscribe.dataset.subscribe,
+              state: wantState,
+              changed_at: Math.max(Date.now(), lastChangedAt + 1)
+            }
           ]
         });
         refresh(result.subscriptions);
-        say(active ? 'Subscribed.' : 'Unsubscribed.');
+        if (active === wantActive) say(active ? 'Subscribed.' : 'Unsubscribed.');
+        else say('Could not update subscription right now. Try again.');
       } catch (error) {
         say(error.message);
       } finally {

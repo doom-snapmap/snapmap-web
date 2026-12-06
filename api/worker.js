@@ -2,7 +2,7 @@ import { RequestError } from './request_body.js';
 import { handleMods, purgeMods } from './mods_store.js';
 import { handleAccounts, cleanAccounts } from './accounts.js';
 import { handleWorkshop, reconcileWorkshop } from './workshop.js';
-import { handleCommunity } from './community.js';
+import { handleCommunity, sweepMediaOrphans } from './community.js';
 export { CommunityQuota } from './quota.js';
 export { UnitRegistry, ModChecker } from './mods_registry.js';
 
@@ -10,7 +10,7 @@ const RELEASE_KEY = 'product:releases:1';
 const SITE = 'https://www.snapmapplus.com';
 const API = 'https://api.snapmapplus.com';
 const CSP =
-  "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data:; connect-src 'self' https://api.snapmapplus.com https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com https://www.youtube-nocookie.com https://streamable.com";
+  "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self' https://challenges.cloudflare.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data:; connect-src 'self' https://api.snapmapplus.com https://challenges.cloudflare.com https://cloudflareinsights.com; frame-src https://challenges.cloudflare.com https://www.youtube-nocookie.com https://streamable.com";
 
 export async function refreshReleases(env) {
   const cached = await env.SESSIONS.getWithMetadata(RELEASE_KEY);
@@ -81,6 +81,8 @@ async function route(req, env, ctx) {
     });
   }
   if (/^\/mods(?:\/|$)/.test(path)) return handleMods(req, env, path, ctx);
+  if (path === '/sign-in' && ['GET', 'HEAD'].includes(req.method))
+    return new Response(null, { status: 302, headers: { Location: '/auth/signin' + url.search, 'Cache-Control': 'no-store' } });
   if (/^\/(?:auth|account)(?:\/|$)/.test(path) || path === '/link') return handleAccounts(req, env);
   if (/^\/workshop(?:\/|$)/.test(path)) return handleWorkshop(req, env, ctx);
   if (/^\/(?:community(?:\/|$|\.html$|-(?:post|compose)\.html$)|media\/)/.test(path))
@@ -119,7 +121,24 @@ export default {
     return headersFor(req, env, res);
   },
   async scheduled(event, env, ctx) {
-    if (event.cron === '*/10 * * * *') ctx.waitUntil(Promise.all([refreshReleases(env), reconcileWorkshop(env)]));
-    else ctx.waitUntil(Promise.all([reconcileWorkshop(env), purgeMods(env), cleanAccounts(env)]));
+    const jobs =
+      event.cron === '*/10 * * * *'
+        ? [
+            ['refreshReleases', refreshReleases(env)],
+            ['reconcileWorkshop', reconcileWorkshop(env)]
+          ]
+        : [
+            ['reconcileWorkshop', reconcileWorkshop(env)],
+            ['purgeMods', purgeMods(env)],
+            ['cleanAccounts', cleanAccounts(env)],
+            ['sweepMediaOrphans', sweepMediaOrphans(env)]
+          ];
+    ctx.waitUntil(
+      Promise.allSettled(jobs.map(([, p]) => p)).then((results) => {
+        results.forEach((r, i) => {
+          if (r.status === 'rejected') console.error('Scheduled job failed:', jobs[i][0], r.reason);
+        });
+      })
+    );
   }
 };

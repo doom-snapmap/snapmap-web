@@ -215,16 +215,12 @@ function manageLinks(entry, post, actor, small) {
     size +
     '" href="' +
     e(edit) +
-    '">' +
-    icon('pencil') +
-    'Edit</a><button class="st-btn st-btn-' +
+    '">Edit</a><button class="st-btn st-btn-' +
     (small ? 'ghost cm-danger' : 'danger') +
     size +
     '" type="button" data-delete="' +
     e(endpoint) +
-    '">' +
-    icon('trash') +
-    'Delete</button>'
+    '">Delete</button>'
   );
 }
 
@@ -234,9 +230,7 @@ function commentHtml(c, post, actor) {
     actor && !c.parent
       ? '<a class="st-btn st-btn-ghost st-btn-sm" href="' +
         e(post.url + '?reply=' + encodeURIComponent(c.id)) +
-        '#compose-comment">' +
-        icon('reply') +
-        'Reply</a>'
+        '#compose-comment">Reply</a>'
       : '';
   return (
     '<article class="cm-comment' +
@@ -406,36 +400,24 @@ function showList({ url, list, cats, actor }) {
     })
     .join('');
   const cta = actor
-    ? '<a class="st-btn st-btn-primary" href="/community/new">' + icon('plus') + 'New post</a>'
-    : '<a class="st-btn st-btn-primary" href="/auth/signin?return=/community/new" data-signin-open aria-haspopup="dialog">' +
-      icon('plus') +
-      'Sign in to post</a>';
+    ? '<a class="st-btn st-btn-primary" href="/community/new">New post</a>'
+    : '<a class="st-btn st-btn-primary" href="/auth/signin?return=/community/new" data-signin-open aria-haspopup="dialog">Sign in to post</a>';
   const filtered = Boolean(q || active);
-  const empty =
-    '<div class="st-empty"><span class="st-empty-icon">' +
-    icon(filtered ? 'search' : 'message') +
-    '</span><h2>' +
-    (filtered ? 'No posts match your search' : 'No posts yet') +
-    '</h2><p>' +
-    (filtered
-      ? 'Try a different search or category, or clear your filters to see every post.'
-      : 'Be the first to share a guide, a tip or a question with other SnapMap mappers.') +
-    '</p><div class="st-actions">' +
-    (filtered ? '<a class="st-btn st-btn-secondary" href="/community">Clear filters</a>' : '') +
-    cta +
-    '</div></div>';
+  const unfilteredEmpty = !filtered && !list.discussions.length;
+  const empty = filtered
+    ? '<div class="st-empty"><span class="st-empty-icon">' +
+      icon('search') +
+      '</span><h2>No posts match your search</h2><p>Try a different search or category, or clear your filters to see every post.</p><div class="st-actions"><a class="st-btn st-btn-secondary" href="/community">Clear filters</a></div></div>'
+    : '<div class="st-empty"><span class="st-empty-icon">' +
+      icon('message') +
+      '</span><h2>No posts yet</h2><p>Be the first to share a guide, a tip or a question with other SnapMap mappers.</p><ol class="st-steps"><li>Share a how-to guide or tip for building maps and custom mods.</li><li>Ask a troubleshooting question with screenshots or a short repro.</li><li>Upvote helpful posts and mark accepted answers in Help and questions.</li></ol><div class="st-actions">' +
+      cta +
+      '</div></div>';
   return (
-    '<div class="st-wrap cm-w-feed"><div class="st-page-head"><div><h1 class="st-title">Community</h1><p class="st-subtitle">How-to guides, tips and questions from SnapMap mappers.</p></div><div class="st-actions">' +
-    cta +
-    '</div></div>' +
-    '<nav class="cm-filters" aria-label="Categories"><ul class="st-chips"><li><a class="st-chip" href="' +
-    pageLink(url, 'category', null) +
-    '"' +
-    (active ? '' : ' aria-current="page"') +
-    '>All</a></li>' +
-    chips +
-    '</ul></nav>' +
-    '<form class="st-toolbar" action="/community" method="get" role="search"><div class="st-search">' +
+    '<div class="st-wrap cm-w-feed"><div class="st-page-head"><div><h1 class="st-title">Community</h1><p class="st-subtitle">How-to guides, tips and questions from SnapMap mappers.</p></div>' +
+    (unfilteredEmpty ? '' : '<div class="st-actions">' + cta + '</div>') +
+    '</div>' +
+    '<form class="st-toolbar cm-toolbar" action="/community" method="get" role="search"><div class="st-search">' +
     icon('search') +
     '<input class="st-input" type="search" name="q" aria-label="Search posts" placeholder="Search posts and comments" maxlength="200" value="' +
     e(q) +
@@ -452,9 +434,14 @@ function showList({ url, list, cats, actor }) {
       .join('') +
     '</select>' +
     (active ? '<input type="hidden" name="category" value="' + e(active) + '">' : '') +
-    '<button class="st-btn st-btn-secondary" type="submit">' +
-    icon('search') +
-    'Search</button></form>' +
+    '<button class="st-btn st-btn-secondary" type="submit">Search</button></form>' +
+    '<nav class="cm-filters" aria-label="Categories"><ul class="st-chips"><li><a class="st-chip" href="' +
+    pageLink(url, 'category', null) +
+    '"' +
+    (active ? '' : ' aria-current="page"') +
+    '>All</a></li>' +
+    chips +
+    '</ul></nav>' +
     (list.discussions.length
       ? '<ul class="st-panel cm-list">' + list.discussions.map(row).join('') + '</ul>'
       : empty) +
@@ -478,9 +465,7 @@ function showCompose(data) {
         target: editing ? '/community/discussions/' + editing.number : '/community/discussions',
         method: editing ? 'PATCH' : 'POST'
       }) +
-      '</div><aside class="st-panel st-panel-pad cm-tips" aria-label="Posting tips"><h2 class="st-h3">' +
-      icon('lightbulb') +
-      'Posting tips</h2><ul class="cm-tip-list"><li>Lead with what you built or what went wrong. A specific title gets better answers.</li><li>Say what you tried and what happened. Screenshots help.</li><li>Search first. Your question may already have an answer.</li></ul>' +
+      '</div><aside class="cm-tips" aria-label="Posting tips"><h2 class="st-h3">Posting tips</h2><ul class="cm-tip-list"><li>Lead with what you built or what went wrong. A specific title gets better answers.</li><li>Say what you tried and what happened. Screenshots help.</li><li>Search first. Your question may already have an answer.</li></ul>' +
       '<h3 class="cm-tips-sub">Markdown</h3><ul class="cm-md-list"><li><code>**bold**</code> and <code>*italic*</code></li><li><code>`code`</code> and fenced blocks</li><li><code>- item</code> for lists</li><li><code>&gt; quote</code> and <code>[text](https://...)</code></li></ul>' +
       '<h3 class="cm-tips-sub">Community guidelines</h3><p class="cm-tip-note">Be kind and stay on topic. No spam, no personal attacks, and no pirated content. Moderators may edit or remove posts that break these rules.</p></aside></div>'
     : '<div class="cm-compose-signed-out">' +
