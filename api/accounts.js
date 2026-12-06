@@ -401,12 +401,18 @@ function signinPage(req, env, url, back) {
 function deviceCode(code) {
   return '<div class="acct-code st-inset" role="group" aria-label="Device code"><span class="mono">' + e(code) + '</span></div>';
 }
+function normalizeCode(raw) {
+  const s = String(raw || '').toUpperCase().trim();
+  const compact = s.replace(/[\s-]+/g, '');
+  if (/^[A-Z2-9]{8}$/.test(compact)) return compact.slice(0, 4) + '-' + compact.slice(4);
+  return s;
+}
 async function linkPage(req, env, url) {
   let code = url.searchParams.get('code') || '';
   if (req.method === 'POST') {
     const user = await principal(req, env, { sessionOnly: true });
     const form = new URLSearchParams(new TextDecoder().decode(await readBody(req, 1024)));
-    code = form.get('code') || '';
+    code = normalizeCode(form.get('code'));
     const result = await env.DB.batch([
       env.DB.prepare(
         'UPDATE device_link SET account=? WHERE user_code=? AND expires>? AND (account IS NULL OR account=?) AND NOT EXISTS (SELECT 1 FROM device WHERE device.key=device_link.key AND revoked IS NULL AND device.account<>?)'
@@ -446,7 +452,7 @@ async function linkPage(req, env, url) {
           '<button class="st-btn st-btn-primary st-btn-lg st-btn-block" type="submit">Continue</button></form>'
       })
     });
-  code = code.toUpperCase().trim();
+  code = normalizeCode(code);
   if (!/^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(code)) fail(400, 'device_code');
   const row = await env.DB.prepare('SELECT name,key FROM device_link WHERE user_code=? AND expires>?')
     .bind(code, now())
@@ -595,7 +601,14 @@ async function accountPage(req, env, url) {
       ? '<ul class="st-panel acct-list">' + deviceRows + '</ul>'
       : '<div class="st-empty"><span class="st-empty-icon">' +
         icon('monitor') +
-        '</span><h3>No PCs linked</h3><p>Link a PC to sync subscriptions and publish from Snapmap+.</p><ol class="st-steps"><li>Start linking from the Mods tab in Snapmap+ on your PC.</li><li>Snapmap+ shows a code like ABCD-EFGH and opens this site.</li><li>Confirm the code here while signed in.</li></ol></div>') +
+        '</span><h3>No PCs linked</h3><p>Link a PC to sync subscriptions and publish from Snapmap+.</p><ol class="st-steps"><li>Open the Mods tab in Snapmap+ on your PC and press Link this PC.</li><li>Enter the 8-character code below (or open the page Snapmap+ launches).</li><li>Confirm the PC while signed in.</li></ol></div>') +
+    '<form class="st-panel st-panel-pad acct-link-box" method="get" action="/link">' +
+    '<div class="acct-link-head"><label class="st-label" for="account-link-code">Link a PC with a code</label>' +
+    '<span class="st-hint">Enter the code shown in Snapmap+ (for example K7QM-4XHD).</span></div>' +
+    '<div class="acct-link-row">' +
+    '<input class="st-input acct-code-input acct-code-inline" id="account-link-code" name="code" type="text" maxlength="9" required placeholder="XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false">' +
+    '<button class="st-btn st-btn-primary" type="submit">Continue</button>' +
+    '</div></form>' +
     '<p class="st-status" id="device-status" role="status" aria-live="polite"></p></section></div>';
   return view(req, env, url, account, {
     title: 'Your account',
