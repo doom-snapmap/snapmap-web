@@ -11,11 +11,12 @@ Usage:
   .\scripts\ops.ps1 logs
   .\scripts\ops.ps1 deploy
   .\scripts\ops.ps1 backup
+  .\scripts\ops.ps1 secret <SECRET_NAME>
   .\scripts\ops.ps1 mod <github|discord|steam|google> <subject> [mod|user]
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('status', 'logs', 'deploy', 'backup', 'mod', 'help')]
+    [ValidateSet('status', 'logs', 'deploy', 'backup', 'secret', 'mod', 'help')]
     [string]$Command = 'help',
 
     [Parameter(Position = 1)]
@@ -120,6 +121,38 @@ function Invoke-Backup {
     }
 }
 
+function Invoke-Secret {
+    if ($Arg1 -notmatch '^[A-Z][A-Z0-9_]{1,63}$') {
+        throw "Provide a valid uppercase secret name, e.g.: .\scripts\ops.ps1 secret GOOGLE_CLIENT_SECRET"
+    }
+    $sec = Read-Host -AsSecureString "Paste secret value for $Arg1 and press Enter"
+    $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
+    try {
+        $plain = [System.Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr)
+    } finally {
+        [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+    }
+    if ($null -eq $plain) { $plain = '' }
+    $plain = $plain.Trim()
+    if ($plain.Length -lt 8) {
+        throw "Secret value was empty or too short ($($plain.Length) chars); nothing uploaded."
+    }
+    if ($plain -match '(?i)^\.\\scripts\\|^npx\s+wrangler') {
+        throw "That looks like a shell command rather than a secret; nothing uploaded."
+    }
+    Push-Location $RepoRoot
+    try {
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        $plain | npx wrangler secret put $Arg1 --config $Config
+        $code = $LASTEXITCODE
+        $ErrorActionPreference = $prevEap
+        if ($code -ne 0) { throw "wrangler secret put failed (exit $code)" }
+    } finally {
+        Pop-Location
+    }
+}
+
 function Invoke-Mod {
     if ($Arg1 -notmatch '^(github|discord|steam|google)$') {
         throw "Provider must be github, discord, steam, or google."
@@ -144,6 +177,7 @@ switch ($Command) {
     'logs'   { Invoke-Logs }
     'deploy' { Invoke-Deploy }
     'backup' { Invoke-Backup }
+    'secret' { Invoke-Secret }
     'mod'    { Invoke-Mod }
     default  { Get-Help $PSCommandPath -Detailed }
 }
