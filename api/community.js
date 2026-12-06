@@ -409,12 +409,30 @@ export async function handleCommunity(req, env) {
     if (path.startsWith('/media/')) {
       const key = url.pathname.slice(7);
       if (!key || key.startsWith('avatars/')) fail('Image not found.', 404);
+      let cacheControl = 'public, max-age=31536000, immutable';
+      const ws = key.match(/^workshop\/([a-z][a-z0-9]{7})\//);
+      if (ws) {
+        const mod = await env.DB.prepare('SELECT state,owner FROM mod WHERE id=?').bind(ws[1]).first();
+        if (!mod) fail('Image not found.', 404);
+        if (mod.state === 'removed') {
+          return new Response('Removed.', { status: 451, headers: { 'Cache-Control': 'no-store' } });
+        }
+        if (mod.state === 'unpublished') {
+          const viewer = await optionalSession(req, env);
+          if (!viewer || (viewer.id !== mod.owner && !['mod', 'admin'].includes(viewer.role))) {
+            fail('Image not found.', 404);
+          }
+          cacheControl = 'private, no-store';
+        } else {
+          cacheControl = 'public, max-age=3600';
+        }
+      }
       const obj = await (req.method === 'HEAD' ? env.MEDIA.head(key) : env.MEDIA.get(key));
       if (!obj) fail('Image not found.', 404);
       return new Response(req.method === 'HEAD' ? null : obj.body, {
         headers: {
           'Content-Type': obj.httpMetadata?.contentType || 'application/octet-stream',
-          'Cache-Control': 'public, max-age=31536000, immutable',
+          'Cache-Control': cacheControl,
           ETag: obj.httpEtag,
           'X-Content-Type-Options': 'nosniff',
           'Content-Security-Policy': "default-src 'none'"

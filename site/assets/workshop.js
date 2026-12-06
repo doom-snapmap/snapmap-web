@@ -35,34 +35,454 @@
       node.textContent = 'just now';
     });
 
-  // Gallery: thumbnails swap the large image. Without JS they open the image itself.
-  const shot = document.getElementById('ws-shot');
-  document.querySelectorAll('[data-shot]').forEach(function (thumb) {
-    thumb.addEventListener('click', function (event) {
+  // Hide no-script fallback submit buttons when script runs.
+  document.querySelectorAll('.wk-nojs').forEach(function (node) {
+    node.hidden = true;
+  });
+
+  // Gallery: thumbnails swap the large image. Delegated so dynamic updates keep working.
+  const galleryEl = document.getElementById('ws-gallery');
+  if (galleryEl) {
+    galleryEl.addEventListener('click', function (event) {
+      const thumb = event.target.closest ? event.target.closest('[data-shot]') : null;
+      if (!thumb || !galleryEl.contains(thumb)) return;
+      const shot = document.getElementById('ws-shot');
       if (!shot) return;
       event.preventDefault();
       shot.src = thumb.getAttribute('href');
       const n = thumb.querySelector('img');
       if (n) shot.alt = n.alt.replace('Show screenshot', 'Screenshot');
-      document.querySelectorAll('[data-shot]').forEach(function (other) {
+      galleryEl.querySelectorAll('[data-shot]').forEach(function (other) {
         if (other === thumb) other.setAttribute('aria-current', 'true');
         else other.removeAttribute('aria-current');
       });
     });
-  });
+  }
 
   async function request(url, options = {}) {
     const response = await fetch(url, { credentials: 'same-origin', ...options });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || 'The request failed.');
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const err = new Error(data.error || 'The request failed.');
+      err.status = response.status;
+      err.code = data.error || '';
+      throw err;
+    }
     return data;
   }
   function post(url, value) {
     return request(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(value)
     });
+  }
+
+  // Author Screenshots Manager: upload, reorder, set cover, and delete without page reloads.
+  const mgr = document.getElementById('ws-media-mgr');
+  if (mgr) {
+    const MAX_MEDIA_BYTES = 4 * 1024 * 1024;
+    const modId = mgr.dataset.modId;
+    const modName = mgr.dataset.modName || '';
+    const maxMedia = Number(mgr.dataset.max) || 8;
+    const input = document.getElementById('ws-media-input');
+    const addLabel = document.getElementById('ws-media-add-label');
+    const countEl = document.getElementById('ws-media-count');
+    const statusEl = document.getElementById('ws-media-status');
+    const emptyEl = document.getElementById('ws-media-empty');
+    const listEl = document.getElementById('ws-media-list');
+    const MEDIA_ERRORS = {
+      media_type: 'Screenshots must be PNG, JPEG or WebP images.',
+      media_size: 'That image is too large. Screenshots can be up to 4 MB each.',
+      media_limit: 'Limit of ' + maxMedia + ' screenshots reached. Remove one before adding another.',
+      rate: 'You are doing that too quickly. Wait a moment and try again.'
+    };
+    let busy = false;
+    let items = Array.from(listEl ? listEl.querySelectorAll('[data-media-key]') : []).map(function (el, idx) {
+      return { key: el.dataset.mediaKey, url: el.dataset.mediaUrl, position: idx };
+    });
+
+    function mediaSay(text, tone) {
+      if (!statusEl) return;
+      statusEl.textContent = text || '';
+      if (tone) statusEl.setAttribute('data-tone', tone);
+      else statusEl.removeAttribute('data-tone');
+    }
+
+    function mediaErrorMessage(err, fallback) {
+      if (err && err.code && Object.prototype.hasOwnProperty.call(MEDIA_ERRORS, err.code)) return MEDIA_ERRORS[err.code];
+      if (err && err.status === 401) return 'You were signed out. Sign in again and retry.';
+      if (err && err.status === 403) return 'You do not have permission to manage screenshots for this mod.';
+      if (err && err.status === 429) return MEDIA_ERRORS.rate;
+      return fallback;
+    }
+
+    function makeChevron(dir) {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('class', 'ic ic-sm');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('width', '16');
+      svg.setAttribute('height', '16');
+      svg.setAttribute('fill', 'none');
+      svg.setAttribute('stroke', 'currentColor');
+      svg.setAttribute('stroke-width', '1.8');
+      svg.setAttribute('stroke-linecap', 'round');
+      svg.setAttribute('stroke-linejoin', 'round');
+      svg.setAttribute('aria-hidden', 'true');
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', dir === 'left' ? 'm15 18-6-6 6-6' : 'm9 18 6-6-6-6');
+      svg.appendChild(path);
+      return svg;
+    }
+
+    function sniffFile(file) {
+      return new Promise(function (resolve) {
+        const reader = new FileReader();
+        reader.onload = function () {
+          const b = new Uint8Array(reader.result);
+          let type = '';
+          if (
+            b.length >= 8 &&
+            b[0] === 0x89 &&
+            b[1] === 0x50 &&
+            b[2] === 0x4e &&
+            b[3] === 0x47 &&
+            b[4] === 0x0d &&
+            b[5] === 0x0a &&
+            b[6] === 0x1a &&
+            b[7] === 0x0a
+          )
+            type = 'image/png';
+          else if (file.size >= 4 && b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff)
+            type = 'image/jpeg';
+          else if (
+            file.size >= 16 &&
+            b.length >= 12 &&
+            b[0] === 0x52 &&
+            b[1] === 0x49 &&
+            b[2] === 0x46 &&
+            b[3] === 0x46 &&
+            b[8] === 0x57 &&
+            b[9] === 0x45 &&
+            b[10] === 0x42 &&
+            b[11] === 0x50
+          )
+            type = 'image/webp';
+          resolve(type);
+        };
+        reader.onerror = function () {
+          resolve('');
+        };
+        reader.readAsArrayBuffer(file.slice(0, 12));
+      });
+    }
+
+    function syncControls() {
+      const full = items.length >= maxMedia;
+      if (input) {
+        input.multiple = true;
+        input.disabled = busy || full;
+      }
+      if (countEl) countEl.textContent = items.length + ' / ' + maxMedia;
+      if (addLabel) {
+        addLabel.classList.toggle('is-disabled', busy || full);
+        if (busy || full) addLabel.setAttribute('aria-disabled', 'true');
+        else addLabel.removeAttribute('aria-disabled');
+      }
+      if (listEl) {
+        listEl.querySelectorAll('button').forEach(function (btn) {
+          if (busy) btn.disabled = true;
+        });
+      }
+    }
+
+    function renderGallery(preferredUrl) {
+      if (!galleryEl) return;
+      while (galleryEl.firstChild) galleryEl.removeChild(galleryEl.firstChild);
+      if (!items.length) {
+        galleryEl.hidden = true;
+        return;
+      }
+      galleryEl.hidden = false;
+      let activeIndex = preferredUrl ? items.findIndex((x) => x.url === preferredUrl) : 0;
+      if (activeIndex < 0) activeIndex = 0;
+      const active = items[activeIndex];
+      const shotWrap = document.createElement('div');
+      shotWrap.className = 'wk-shot';
+      const img = document.createElement('img');
+      img.id = 'ws-shot';
+      img.src = active.url;
+      img.alt = 'Screenshot ' + (activeIndex + 1) + ' of ' + modName;
+      img.width = 1280;
+      img.height = 720;
+      shotWrap.appendChild(img);
+      galleryEl.appendChild(shotWrap);
+      if (items.length > 1) {
+        const ul = document.createElement('ul');
+        ul.className = 'wk-thumbs';
+        items.forEach(function (item, i) {
+          const li = document.createElement('li');
+          const a = document.createElement('a');
+          a.className = 'wk-thumb';
+          a.setAttribute('data-shot', '');
+          a.href = item.url;
+          a.target = '_blank';
+          a.rel = 'noopener';
+          if (i === activeIndex) a.setAttribute('aria-current', 'true');
+          const thumbImg = document.createElement('img');
+          thumbImg.src = item.url;
+          thumbImg.alt = 'Show screenshot ' + (i + 1);
+          thumbImg.loading = 'lazy';
+          thumbImg.width = 160;
+          thumbImg.height = 90;
+          a.appendChild(thumbImg);
+          li.appendChild(a);
+          ul.appendChild(li);
+        });
+        galleryEl.appendChild(ul);
+      }
+    }
+
+    function renderManagerList() {
+      if (!listEl) return;
+      while (listEl.firstChild) listEl.removeChild(listEl.firstChild);
+      if (emptyEl) emptyEl.hidden = items.length > 0;
+      listEl.hidden = items.length === 0;
+      items.forEach(function (item, i) {
+        const index = i + 1;
+        const filename = item.key.split('/').pop();
+        const li = document.createElement('li');
+        li.className = 'wk-mgr-item';
+        li.dataset.mediaKey = item.key;
+        li.dataset.mediaUrl = item.url;
+
+        const thumb = document.createElement('div');
+        thumb.className = 'wk-mgr-thumb';
+        const img = document.createElement('img');
+        img.src = item.url;
+        img.alt = 'Screenshot ' + index;
+        img.loading = 'lazy';
+        img.width = 160;
+        img.height = 90;
+        thumb.appendChild(img);
+        if (i === 0) {
+          const badge = document.createElement('span');
+          badge.className = 'st-badge st-badge-accent wk-mgr-cover';
+          badge.textContent = 'Cover';
+          thumb.appendChild(badge);
+        }
+        li.appendChild(thumb);
+
+        const actions = document.createElement('div');
+        actions.className = 'wk-mgr-item-actions';
+        if (i > 0) {
+          const coverBtn = document.createElement('button');
+          coverBtn.type = 'button';
+          coverBtn.className = 'st-btn st-btn-ghost st-btn-sm';
+          coverBtn.setAttribute('data-media-cover', '');
+          coverBtn.textContent = 'Set as cover';
+          coverBtn.disabled = busy;
+          actions.appendChild(coverBtn);
+        }
+
+        const moveWrap = document.createElement('div');
+        moveWrap.className = 'wk-mgr-move';
+        const leftBtn = document.createElement('button');
+        leftBtn.type = 'button';
+        leftBtn.className = 'st-btn st-btn-ghost st-btn-sm st-icon-btn';
+        leftBtn.setAttribute('data-media-left', '');
+        leftBtn.setAttribute('aria-label', 'Move screenshot ' + index + ' left');
+        leftBtn.title = 'Move left';
+        leftBtn.disabled = busy || i === 0;
+        leftBtn.appendChild(makeChevron('left'));
+        moveWrap.appendChild(leftBtn);
+
+        const rightBtn = document.createElement('button');
+        rightBtn.type = 'button';
+        rightBtn.className = 'st-btn st-btn-ghost st-btn-sm st-icon-btn';
+        rightBtn.setAttribute('data-media-right', '');
+        rightBtn.setAttribute('aria-label', 'Move screenshot ' + index + ' right');
+        rightBtn.title = 'Move right';
+        rightBtn.disabled = busy || i === items.length - 1;
+        rightBtn.appendChild(makeChevron('right'));
+        moveWrap.appendChild(rightBtn);
+        actions.appendChild(moveWrap);
+
+        const form = document.createElement('form');
+        form.className = 'wk-mgr-inline';
+        form.method = 'post';
+        form.action = '/workshop/mods/' + modId + '/media/' + encodeURIComponent(filename) + '/delete';
+        const removeBtn = document.createElement('button');
+        removeBtn.type = 'submit';
+        removeBtn.className = 'st-btn st-btn-danger st-btn-sm';
+        removeBtn.setAttribute('data-media-remove', '');
+        removeBtn.setAttribute('aria-label', 'Remove screenshot ' + index);
+        removeBtn.textContent = 'Remove';
+        removeBtn.disabled = busy;
+        form.appendChild(removeBtn);
+        actions.appendChild(form);
+
+        li.appendChild(actions);
+        listEl.appendChild(li);
+      });
+    }
+
+    function applyMedia(nextMedia, preferredUrl) {
+      items = Array.isArray(nextMedia) ? nextMedia : [];
+      renderManagerList();
+      renderGallery(preferredUrl);
+      syncControls();
+    }
+
+    async function saveOrder(keys, message, preferredUrl) {
+      if (busy) return;
+      busy = true;
+      syncControls();
+      mediaSay('Saving order...', '');
+      try {
+        const result = await request('/workshop/mods/' + modId + '/media/order', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ keys })
+        });
+        busy = false;
+        applyMedia(result.media, preferredUrl);
+        mediaSay(message, 'ok');
+      } catch (err) {
+        busy = false;
+        renderManagerList();
+        syncControls();
+        mediaSay(mediaErrorMessage(err, 'Could not update screenshot order.'), 'error');
+      }
+    }
+
+    async function removeItem(key) {
+      if (busy) return;
+      const filename = key.split('/').pop();
+      const currentShot = document.getElementById('ws-shot');
+      const currentUrl = currentShot ? currentShot.getAttribute('src') : '';
+      busy = true;
+      syncControls();
+      mediaSay('Removing screenshot...', '');
+      try {
+        const result = await request('/workshop/mods/' + modId + '/media/' + encodeURIComponent(filename), {
+          method: 'DELETE',
+          headers: { Accept: 'application/json' }
+        });
+        busy = false;
+        applyMedia(result.media, currentUrl);
+        mediaSay('Screenshot removed.', 'ok');
+      } catch (err) {
+        busy = false;
+        renderManagerList();
+        syncControls();
+        mediaSay(mediaErrorMessage(err, 'Could not remove screenshot.'), 'error');
+      }
+    }
+
+    if (listEl) {
+      listEl.addEventListener('click', function (event) {
+        const target = event.target.closest ? event.target.closest('button') : null;
+        if (!target || !listEl.contains(target) || busy) return;
+        const row = target.closest('[data-media-key]');
+        if (!row) return;
+        const key = row.dataset.mediaKey;
+        const idx = items.findIndex((x) => x.key === key);
+        if (idx < 0) return;
+        if (target.hasAttribute('data-media-cover')) {
+          if (idx === 0) return;
+          const next = items.map((x) => x.key);
+          next.splice(idx, 1);
+          next.unshift(key);
+          saveOrder(next, 'Cover updated.', items[idx].url);
+        } else if (target.hasAttribute('data-media-left')) {
+          if (idx <= 0) return;
+          const next = items.map((x) => x.key);
+          const tmp = next[idx - 1];
+          next[idx - 1] = next[idx];
+          next[idx] = tmp;
+          saveOrder(next, 'Order updated.', items[idx].url);
+        } else if (target.hasAttribute('data-media-right')) {
+          if (idx >= items.length - 1) return;
+          const next = items.map((x) => x.key);
+          const tmp = next[idx + 1];
+          next[idx + 1] = next[idx];
+          next[idx] = tmp;
+          saveOrder(next, 'Order updated.', items[idx].url);
+        } else if (target.hasAttribute('data-media-remove')) {
+          event.preventDefault();
+          removeItem(key);
+        }
+      });
+      listEl.addEventListener('submit', function (event) {
+        const row = event.target.closest ? event.target.closest('[data-media-key]') : null;
+        if (!row) return;
+        event.preventDefault();
+        removeItem(row.dataset.mediaKey);
+      });
+    }
+
+    if (input) {
+      input.addEventListener('change', async function () {
+        const chosen = Array.from(input.files || []);
+        input.value = '';
+        if (!chosen.length || busy) return;
+        const remaining = maxMedia - items.length;
+        if (remaining <= 0) {
+          mediaSay(MEDIA_ERRORS.media_limit, 'error');
+          return;
+        }
+        const batch = chosen.slice(0, remaining);
+        const skippedCount = chosen.length - batch.length;
+        busy = true;
+        syncControls();
+        let added = 0;
+        let lastUrl = '';
+        let lastError = '';
+        try {
+          for (let i = 0; i < batch.length; i++) {
+            const file = batch[i];
+            if (file.size > MAX_MEDIA_BYTES) {
+              lastError = MEDIA_ERRORS.media_size;
+              continue;
+            }
+            const detected = await sniffFile(file);
+            if (!detected) {
+              lastError = MEDIA_ERRORS.media_type;
+              continue;
+            }
+            mediaSay('Uploading ' + (i + 1) + ' of ' + batch.length + '...', '');
+            const result = await request('/workshop/mods/' + modId + '/media', {
+              method: 'POST',
+              headers: { 'Content-Type': detected, Accept: 'application/json' },
+              body: file
+            });
+            added++;
+            lastUrl = result.url;
+            items = Array.isArray(result.media) ? result.media : items;
+            renderManagerList();
+            renderGallery(lastUrl);
+            syncControls();
+          }
+        } catch (err) {
+          lastError = mediaErrorMessage(err, 'Could not upload screenshot.');
+        } finally {
+          busy = false;
+          renderManagerList();
+          syncControls();
+        }
+        if (added && !lastError) {
+          const note =
+            (added === 1 ? 'Screenshot added.' : added + ' screenshots added.') +
+            (skippedCount ? ' ' + skippedCount + ' skipped (limit ' + maxMedia + ').' : '');
+          mediaSay(note, 'ok');
+        } else if (added && lastError) {
+          mediaSay((added === 1 ? '1 screenshot added. ' : added + ' screenshots added. ') + lastError, 'error');
+        } else if (lastError) {
+          mediaSay(lastError, 'error');
+        }
+      });
+    }
   }
 
   // Report dialog: opens from the rail, closes on Cancel, the close button, Escape and a backdrop click.
@@ -106,36 +526,37 @@
   // Subscribe toggle. The label and aria-pressed carry the state; studio.css and workshop.css
   // draw the pressed look and swap the two pre-rendered icons.
   const subscribe = document.querySelector('[data-subscribe]');
-  if (!subscribe) return;
-  const label = subscribe.querySelector('[data-sub-label]') || subscribe;
-  let active = false;
-  function refresh(subscriptions) {
-    active = subscriptions.some((s) => s.mod === subscribe.dataset.subscribe && s.state === 'subscribed');
-    label.textContent = active ? 'Unsubscribe' : 'Subscribe';
-    subscribe.setAttribute('aria-pressed', String(active));
-  }
-  subscribe.disabled = true;
-  try {
-    refresh((await request('/account/subscriptions')).subscriptions);
-  } catch (error) {
-    say(error.message);
-  } finally {
-    subscribe.disabled = false;
-  }
-  subscribe.addEventListener('click', async function () {
+  if (subscribe) {
+    const label = subscribe.querySelector('[data-sub-label]') || subscribe;
+    let active = false;
+    function refresh(subscriptions) {
+      active = subscriptions.some((s) => s.mod === subscribe.dataset.subscribe && s.state === 'subscribed');
+      label.textContent = active ? 'Unsubscribe' : 'Subscribe';
+      subscribe.setAttribute('aria-pressed', String(active));
+    }
     subscribe.disabled = true;
     try {
-      const result = await post('/account/subscriptions', {
-        subscriptions: [
-          { mod: subscribe.dataset.subscribe, state: active ? 'unsubscribed' : 'subscribed', changed_at: Date.now() }
-        ]
-      });
-      refresh(result.subscriptions);
-      say(active ? 'Subscribed.' : 'Unsubscribed.');
+      refresh((await request('/account/subscriptions')).subscriptions);
     } catch (error) {
       say(error.message);
     } finally {
       subscribe.disabled = false;
     }
-  });
+    subscribe.addEventListener('click', async function () {
+      subscribe.disabled = true;
+      try {
+        const result = await post('/account/subscriptions', {
+          subscriptions: [
+            { mod: subscribe.dataset.subscribe, state: active ? 'unsubscribed' : 'subscribed', changed_at: Date.now() }
+          ]
+        });
+        refresh(result.subscriptions);
+        say(active ? 'Subscribed.' : 'Unsubscribed.');
+      } catch (error) {
+        say(error.message);
+      } finally {
+        subscribe.disabled = false;
+      }
+    });
+  }
 })();

@@ -85,16 +85,20 @@ Persist the pending journal entry before native publish. Wait for the pending cl
 
 | Route | Input | Output |
 |---|---|---|
-| GET /workshop/mods | q, tag, sort=updated/newest/subscribers, opaque cursor (URL-encode it) | {"mods":[listing...],"cursor":string or null} |
-| GET /workshop/mods/<id> | Public | Listing, author (public handle, display name and avatar; never the account id), body_md, body_html, homepage and releases in descending seq |
+| GET /workshop/mods | q, tag, sort=updated/newest/subscribers, opaque cursor (URL-encode it) | {"mods":[listing...],"cursor":string or null}. Each listing includes cover ("/media/..." or "") and media_count |
+| GET /workshop/mods/<id> | Public | Listing, author (public handle, display name and avatar; never the account id), body_md, body_html, homepage, media ([{key,url,position}]) and releases in descending seq |
 | POST /workshop/heads | {"mods":["liftpack"]}, up to 256 | {"liftpack":{"seq":2,"unit":"<hex64>","bytes":123,"name":"Foundry Lift","state":"listed","removed_roots":[],"changed_roots":[],"product_min":"1.0.0"}}. Missing id gives {"state":"missing"}. Removed/unpublished heads have null unit. A removal can supply reason. |
 | POST /workshop/mods/<id>/releases | Linked signed key, {"unit":"<hex64>","label":"v2","notes":"New lift","product_min":"1.0.0"}. Only unit required. | 201 with seq/unit/bytes and computed changes; 200 for retained duplicate |
 | PATCH /workshop/mods/<id> | Owner cookie or key, fields name, slug, summary, body_md, homepage, tags, state | Updated listing; state listed/unlisted/unpublished |
+| GET /workshop/mods/<id>/media | Public (451 if removed) | {"media":[{"key":"workshop/<id>/<32hex>.<ext>","url":"/media/workshop/<id>/<32hex>.<ext>","position":0}]} ordered by position, key |
+| POST /workshop/mods/<id>/media | Owner/mod cookie or linked signed key; raw PNG/JPEG/WebP (image/png, image/jpeg, image/webp, application/octet-stream) or multipart/form-data ("image" field); max 4 MiB, max 8 per mod, magic-byte verified | 201 {"ok":true,"key","url","position","media"} (or 303 to /workshop/<slug>?notice=media_added for no-JS multipart form without Accept: application/json); 415 media_type, 413 media_size, 400 media_limit |
+| PUT /workshop/mods/<id>/media/order | Owner/mod cookie or linked signed key, {"keys":[...]} containing the exact set of existing keys (index 0 is cover) | 200 {"ok":true,"media"} |
+| DELETE /workshop/mods/<id>/media/<filename> | Owner/mod cookie or linked signed key; filename matches [0-9a-f]{32}.(png\|jpg\|webp) | 200 {"ok":true,"media"}; removes DB row, repacks positions 0..N-1, deletes R2 object. POST .../delete provides a no-JS form fallback |
 | GET /workshop/mods/<id>/download | Public | 302 to /mods/unit/<head>/archive?release=<id>; ZIP contains a synthesized root mod.json and original carried file paths |
 | POST /workshop/mods/<id>/report | Browser session, {"reason":"..."} | Report acknowledgment |
 | POST /workshop/admin/delist, /takedown, /restore | Moderator or admin, {"id":"liftpack","reason":"...","report_id":1}. Report id optional. | {id,action,state}; audit record |
 
-Listing fields include id, slug, name, summary, tags[], state, head_seq, subscribers, created and updated. Release records include seq, unit, label, notes_md, bytes, changed_bytes, roots[], removed_roots[], changed_roots[], requires, product_min, state, and created. Workshop times use Unix milliseconds. After restore, a release whose bytes have already been purged needs a fresh publish. A published map's independent claim can retain its own slice throughout author unpublish.
+Listing fields include id, slug, name, summary, tags[], state, head_seq, subscribers, created, updated, plus cover and media_count on browse and media[] on detail. Release records include seq, unit, label, notes_md, bytes, changed_bytes, roots[], removed_roots[], changed_roots[], requires, product_min, state, and created. Workshop times use Unix milliseconds. After restore, a release whose bytes have already been purged needs a fresh publish. A published map's independent claim can retain its own slice throughout author unpublish.
 
 ## Status handling
 

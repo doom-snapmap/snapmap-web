@@ -1,14 +1,25 @@
 import { principal, optionalSession } from './accounts.js';
 import { renderMarkdown } from './markdown.js';
-import { readJsonObject, RequestError } from './request_body.js';
+import { readBody, readJsonObject, RequestError } from './request_body.js';
+import { authOf, verifyBody } from './mods_publisher.js';
+import { checkRate } from './rate.js';
 import { readWorkshopManifest, replaceWorkshopClaim, setWorkshopBlockedBlobs } from './mods_store.js';
-import { workshopPage } from './workshop_pages.js';
+import { workshopPage, mediaUrl } from './workshop_pages.js';
 
 const ID = /^[a-z][a-z0-9]{7}$/;
 const SHA = /^[a-f0-9]{64}$/;
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const GIB = 1024 ** 3;
 const CAPS = { release: 4 * GIB, mod: 10 * GIB, account: 50 * GIB };
+const MAX_MEDIA = 8;
+const MAX_MEDIA_BYTES = 4 * 1024 * 1024;
+const MEDIA_FILE = /^[0-9a-f]{32}\.(png|jpg|webp)$/;
+const MEDIA_TYPES = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp' };
+const RAW_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'application/octet-stream']);
+const MEDIA_REDIRECT_ERRORS = new Set(['media_type', 'media_size', 'media_limit', 'rate']);
+const NOTICE_CODE = /^[a-z_]{1,40}$/;
+const hex = (bytes) => [...crypto.getRandomValues(new Uint8Array(bytes))].map((n) => n.toString(16).padStart(2, '0')).join('');
+const go = (location) => new Response(null, { status: 303, headers: { Location: location, 'Cache-Control': 'no-store' } });
 const body = (req) => readJsonObject(req, 96 * 1024);
 const stmt = (db, sql, ...args) => db.prepare(sql).bind(...args);
 const first = (db, sql, ...args) => stmt(db, sql, ...args).first();
@@ -135,9 +146,30 @@ async function browse(db, url) {
   }
   const found = await rows(db, query + ' ORDER BY ' + column + ' DESC,m.id LIMIT 25', ...args);
   const page = found.slice(0, 24);
+  const ids = page.map((m) => m.id);
+  const mediaRows = ids.length
+    ? await rows(
+        db,
+        "SELECT mod,key FROM mod_media WHERE kind='image' AND mod IN (SELECT value FROM json_each(?)) ORDER BY position,key",
+        JSON.stringify(ids)
+      )
+    : [];
+  const covers = new Map();
+  const counts = new Map();
+  for (const r of mediaRows) {
+    counts.set(r.mod, (counts.get(r.mod) || 0) + 1);
+    if (!covers.has(r.mod)) {
+      const u = mediaUrl(r.key);
+      if (u) covers.set(r.mod, u);
+    }
+  }
   const last = page.at(-1);
   return {
-    mods: page.map(summarize),
+    mods: page.map((r) => ({
+      ...summarize(r),
+      cover: covers.get(r.id) || '',
+      media_count: counts.get(r.id) || 0
+    })),
     cursor: found.length === 25 ? btoa(JSON.stringify([sort, last[sorts[sort]], last.id])) : null
   };
 }
@@ -146,15 +178,20 @@ async function detail(db, token) {
   const m = await first(db, 'SELECT * FROM mod WHERE id=? OR slug=? ORDER BY id=? DESC LIMIT 1', token, token, token);
   if (!m) fail('Mod not found.', 404);
   if (m.state === 'removed')
-    return { ...summarize(m), summary: '', body_md: '', body_html: '', homepage: '', tags: [], releases: [] };
-  const history = await rows(db, 'SELECT * FROM release WHERE mod=? ORDER BY seq DESC', m.id);
+    return { ...summarize(m), summary: '', body_md: '', body_html: '', homepage: '', tags: [], media: [], releases: [] };
+  const [history, media] = await Promise.all([
+    rows(db, 'SELECT * FROM release WHERE mod=? ORDER BY seq DESC', m.id),
+    listMedia(db, m.id)
+  ]);
   await loadSections(db, history);
   return {
     ...summarize(m),
     owner: m.owner,
+    moderated: Boolean(m.moderated),
     body_md: m.body_md,
     body_html: m.body_html,
     homepage: m.homepage,
+    media,
     releases: history.map(releaseRow)
   };
 }
@@ -660,26 +697,249 @@ export async function reconcileWorkshop(env) {
     }
   }
 }
+// ---------- Workshop mod screenshots (R2 MEDIA, workshop/<mod_id>/<32 hex>.<ext>) ----------
+function sniffImage(bytes) {
+  if (!(bytes instanceof Uint8Array)) return null;
+  const ascii = (from, to) => String.fromCharCode(...bytes.subarray(from, to));
+  if (bytes.length >= 8 && [137, 80, 78, 71, 13, 10, 26, 10].every((b, i) => bytes[i] === b)) return 'png';
+  if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'jpg';
+  if (bytes.length >= 16 && ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'webp';
+  return null;
+}
+const bumpRevision = (db) => stmt(db, 'UPDATE workshop_revision SET revision=revision+1');
+async function listMedia(db, id) {
+  const items = await rows(
+    db,
+    "SELECT key,position FROM mod_media WHERE mod=? AND kind='image' ORDER BY position,key",
+    id
+  );
+  return items.map((r) => ({ key: r.key, url: mediaUrl(r.key), position: r.position }));
+}
+async function modForMediaWrite(db, id, actor) {
+  const m = await first(db, 'SELECT id,owner,slug,state,moderated FROM mod WHERE id=?', id);
+  if (!m) fail('Mod not found.', 404);
+  if (m.state === 'removed') fail('removed', 451);
+  const isMod = ['mod', 'admin'].includes(actor.role);
+  if (m.owner !== actor.id && !isMod)
+    fail('This account cannot manage media for this listing.', 403);
+  if (m.moderated && !isMod) fail('This listing is under moderation.', 403);
+  return m;
+}
+async function readMediaWire(req, maxBytes) {
+  try {
+    return await readBody(req, maxBytes);
+  } catch (err) {
+    if (err instanceof RequestError && err.status === 413) fail('media_size', 413);
+    throw err;
+  }
+}
+// Signed linked-PC uploads can carry up to 4 MiB, larger than accounts.js's JSON body cap.
+async function authenticateMediaUpload(req, env, wireLimit) {
+  if (req.headers.has('X-Publisher-Key')) {
+    const url = new URL(req.url);
+    const auth = authOf(req, url.pathname + url.search);
+    auth.timestamp = req.headers.get('X-SP-Timestamp') || '';
+    if (!/^[A-Za-z0-9_-]{86}[AEIMQUYcgkosw048]$/.test(auth.key)) fail('key', 401);
+    if (
+      !/^[1-9][0-9]{0,11}$/.test(auth.timestamp) ||
+      Math.abs(Math.floor(Date.now() / 1000) - Number(auth.timestamp)) > 300
+    )
+      fail('The signed request timestamp is outside the five-minute window.', 401);
+    if (!auth.signature) fail('This request must be signed with a publishing key.', 401);
+    const rawBody = await readMediaWire(req, wireLimit);
+    const checked = await verifyBody(auth, rawBody);
+    if (checked.refusal) fail(checked.refusal, 401);
+    const actor = await first(
+      env.DB,
+      "SELECT a.* FROM device d JOIN account a ON a.id=d.account WHERE d.key=? AND d.revoked IS NULL AND a.state='active'",
+      checked.key
+    );
+    if (!actor) fail('link_required', 403);
+    return { actor, rawBody };
+  }
+  return { actor: await principal(req, env, { sessionOnly: true }), rawBody: null };
+}
+async function extractMediaBytes(req, rawBody, contentType, ct, isMultipart) {
+  const wire = rawBody ?? (await readMediaWire(req, isMultipart ? MAX_MEDIA_BYTES + 16384 : MAX_MEDIA_BYTES));
+  if (!isMultipart) {
+    if (wire.byteLength > MAX_MEDIA_BYTES) fail('media_size', 413);
+    if (ct && !RAW_MEDIA_TYPES.has(ct)) fail('media_type', 415);
+    return wire;
+  }
+  const form = await new Request('https://form.invalid/', {
+    method: 'POST',
+    headers: { 'Content-Type': contentType },
+    body: wire
+  })
+    .formData()
+    .catch(() => null);
+  const file = form?.get('image');
+  if (!file || typeof file === 'string') fail('media_type', 415);
+  if (file.size > MAX_MEDIA_BYTES) fail('media_size', 413);
+  return new Uint8Array(await file.arrayBuffer());
+}
+async function getModMedia(req, env, id) {
+  const m = await first(env.DB, 'SELECT state,owner FROM mod WHERE id=?', id);
+  if (!m) fail('Mod not found.', 404);
+  if (m.state === 'removed') fail('removed', 451);
+  if (m.state === 'unpublished') {
+    const viewer = await optionalSession(req, env);
+    if (!viewer || (viewer.id !== m.owner && !['mod', 'admin'].includes(viewer.role))) fail('Mod not found.', 404);
+  }
+  return json({ media: await listMedia(env.DB, id) });
+}
+async function uploadModMedia(req, env, id) {
+  const contentType = req.headers.get('Content-Type') || '';
+  const ct = contentType.split(';')[0].trim().toLowerCase();
+  const isMultipart = ct === 'multipart/form-data';
+  const wantsRedirect =
+    isMultipart &&
+    !req.headers.has('X-Publisher-Key') &&
+    !(req.headers.get('Accept') || '').includes('application/json');
+  const wireLimit = isMultipart ? MAX_MEDIA_BYTES + 16384 : MAX_MEDIA_BYTES;
+  const { actor, rawBody } = await authenticateMediaUpload(req, env, wireLimit);
+  const db = env.DB;
+  const m = await modForMediaWrite(db, id, actor);
+  const run = async () => {
+    await checkRate(env, actor, 'workshop_media');
+    const bytes = await extractMediaBytes(req, rawBody, contentType, ct, isMultipart);
+    if (bytes.byteLength > MAX_MEDIA_BYTES) fail('media_size', 413);
+    const ext = sniffImage(bytes);
+    if (!ext) fail('media_type', 415);
+    const current = await first(db, "SELECT COUNT(*) AS n FROM mod_media WHERE mod=? AND kind='image'", id);
+    if ((current?.n || 0) >= MAX_MEDIA) fail('media_limit', 400, { limit: MAX_MEDIA });
+    const key = 'workshop/' + id + '/' + hex(16) + '.' + ext;
+    await env.MEDIA.put(key, bytes, {
+      httpMetadata: { contentType: MEDIA_TYPES[ext], cacheControl: 'public, max-age=31536000, immutable' }
+    });
+    const isMod = ['mod', 'admin'].includes(actor.role) ? 1 : 0;
+    let inserted = null;
+    try {
+      inserted = await first(
+        db,
+        `INSERT INTO mod_media(mod,key,kind,position)
+         SELECT ?,?,'image',COALESCE((SELECT MAX(position)+1 FROM mod_media WHERE mod=? AND kind='image'),0)
+         WHERE (SELECT COUNT(*) FROM mod_media WHERE mod=? AND kind='image')<?
+           AND EXISTS(SELECT 1 FROM mod WHERE id=? AND state<>'removed' AND (moderated=0 OR ?=1))
+         RETURNING position`,
+        id,
+        key,
+        id,
+        id,
+        MAX_MEDIA,
+        id,
+        isMod
+      );
+      if (!inserted) {
+        const latest = await first(db, 'SELECT state,moderated FROM mod WHERE id=?', id);
+        if (!latest) fail('Mod not found.', 404);
+        if (latest.state === 'removed') fail('removed', 451);
+        if (latest.moderated && !isMod) fail('This listing is under moderation.', 403);
+        fail('media_limit', 400, { limit: MAX_MEDIA });
+      }
+      await bumpRevision(db).run();
+    } catch (err) {
+      if (!inserted) await env.MEDIA.delete(key).catch(() => {});
+      throw err;
+    }
+    return { key, url: mediaUrl(key), position: inserted.position, media: await listMedia(db, id) };
+  };
+  if (wantsRedirect) {
+    try {
+      await run();
+      return go('/workshop/' + m.slug + '?notice=media_added');
+    } catch (err) {
+      let code = null;
+      if (err instanceof Response) code = err.status === 429 ? 'rate' : (await err.clone().json().catch(() => ({}))).error;
+      else if (err instanceof RequestError && err.status === 413) code = 'media_size';
+      if (code && MEDIA_REDIRECT_ERRORS.has(code)) return go('/workshop/' + m.slug + '?error=' + code);
+      throw err;
+    }
+  }
+  const result = await run();
+  return json({ ok: true, ...result }, 201);
+}
+async function deleteModMedia(req, env, id, filename, isFormFallback = false) {
+  const actor = await principal(req, env);
+  if (!MEDIA_FILE.test(filename || '')) fail('Invalid media filename.', 400);
+  const db = env.DB;
+  const m = await modForMediaWrite(db, id, actor);
+  const wantsRedirect =
+    isFormFallback &&
+    !req.headers.has('X-Publisher-Key') &&
+    !(req.headers.get('Accept') || '').includes('application/json');
+  const run = async () => {
+    await checkRate(env, actor, 'workshop_media');
+    const key = 'workshop/' + id + '/' + filename;
+    const deleted = await first(
+      db,
+      "DELETE FROM mod_media WHERE mod=? AND key=? AND kind='image' RETURNING key",
+      id,
+      key
+    );
+    if (!deleted) fail('Media not found.', 404);
+    const remaining = await rows(
+      db,
+      "SELECT key FROM mod_media WHERE mod=? AND kind='image' ORDER BY position,key",
+      id
+    );
+    const ops = remaining.map((r, idx) =>
+      stmt(db, "UPDATE mod_media SET position=? WHERE mod=? AND key=? AND kind='image'", idx, id, r.key)
+    );
+    ops.push(bumpRevision(db));
+    await db.batch(ops);
+    await env.MEDIA.delete(key).catch(() => {});
+  };
+  if (wantsRedirect) {
+    try {
+      await run();
+      return go('/workshop/' + m.slug + '?notice=media_removed');
+    } catch (err) {
+      if (err instanceof Response && err.status === 429) return go('/workshop/' + m.slug + '?error=rate');
+      throw err;
+    }
+  }
+  await run();
+  return json({ ok: true, media: await listMedia(db, id) });
+}
+async function reorderModMedia(req, env, id) {
+  const actor = await principal(req, env);
+  const db = env.DB;
+  await modForMediaWrite(db, id, actor);
+  await checkRate(env, actor, 'workshop_media');
+  const input = await body(req);
+  if (!Array.isArray(input.keys) || input.keys.length > MAX_MEDIA || input.keys.some((k) => typeof k !== 'string'))
+    fail('Expected an array of existing media keys.', 400);
+  const current = await rows(
+    db,
+    "SELECT key FROM mod_media WHERE mod=? AND kind='image' ORDER BY position,key",
+    id
+  );
+  const existingSet = new Set(current.map((r) => r.key));
+  const uniqueInput = new Set(input.keys);
+  if (
+    uniqueInput.size !== input.keys.length ||
+    uniqueInput.size !== existingSet.size ||
+    input.keys.some((k) => !existingSet.has(k))
+  )
+    fail('Order must contain the exact set of existing media keys.', 400);
+  const ops = input.keys.map((key, idx) =>
+    stmt(db, "UPDATE mod_media SET position=? WHERE mod=? AND key=? AND kind='image'", idx, id, key)
+  );
+  ops.push(bumpRevision(db));
+  await db.batch(ops);
+  return json({ ok: true, media: await listMedia(db, id) });
+}
+
 // Display-only data for the HTML pages (author, media, popular tags). Loaded after a
 // cache miss with separate queries so the JSON API shapes stay unchanged.
 async function pageExtras(db, slug, data) {
   if (slug) {
     if (data.state === 'removed') return {};
-    const [author, media] = await Promise.all([
-      first(db, 'SELECT id,display,handle,avatar,role FROM account WHERE id=?', data.owner),
-      rows(db, 'SELECT key,kind,position FROM mod_media WHERE mod=? ORDER BY position,key', data.id)
-    ]);
-    return { author: author || null, media };
+    const author = await first(db, 'SELECT id,display,handle,avatar,role FROM account WHERE id=?', data.owner);
+    return { author: author || null, media: data.media || [] };
   }
-  const ids = data.mods.map((m) => m.id);
-  const [covers, totals, topTags] = await Promise.all([
-    ids.length
-      ? rows(
-          db,
-          "SELECT mod,key FROM mod_media WHERE kind='image' AND mod IN (SELECT value FROM json_each(?)) ORDER BY position,key",
-          JSON.stringify(ids)
-        )
-      : [],
+  const [totals, topTags] = await Promise.all([
     first(db, "SELECT COUNT(*) AS n,COALESCE(SUM(subscribers),0) AS subscriptions FROM mod WHERE state='listed'"),
     rows(
       db,
@@ -687,7 +947,7 @@ async function pageExtras(db, slug, data) {
     )
   ]);
   const cover = {};
-  for (const c of covers) if (!Object.hasOwn(cover, c.mod)) cover[c.mod] = c.key;
+  for (const m of data.mods) if (m.cover) cover[m.id] = m.cover;
   return { cover, total: totals?.n || 0, subscriptions: totals?.subscriptions || 0, topTags };
 }
 async function publicHtml(req, env, ctx, slug) {
@@ -699,6 +959,12 @@ async function publicHtml(req, env, ctx, slug) {
     }
   }
   const account = await optionalSession(req, env);
+  if (slug && account) {
+    for (const field of ['notice', 'error']) {
+      const value = source.searchParams.get(field);
+      if (value && NOTICE_CODE.test(value)) url.searchParams.set(field, value);
+    }
+  }
   let cache, key;
   if (!account && typeof caches !== 'undefined' && ctx?.waitUntil) {
     const { revision } = await first(env.DB, 'SELECT revision FROM workshop_revision');
@@ -719,7 +985,7 @@ export async function handleWorkshop(req, env, ctx) {
     const url = new URL(req.url),
       path = url.pathname.replace(/\/$/, '');
     const route = path.split('/').slice(2),
-      [area, id, action] = route;
+      [area, id, action, target, subaction] = route;
     const read = req.method === 'GET' || req.method === 'HEAD';
     if (!area && read) return await publicHtml(req, env, ctx, null);
     if (area === 'heads' && !id && req.method === 'POST') return json(await heads(req, env.DB));
@@ -727,10 +993,23 @@ export async function handleWorkshop(req, env, ctx) {
     if (area === 'mods') {
       if (!id && read) return json(await browse(env.DB, url));
       requiredId(id);
+      if (action === 'media') {
+        if (route.length === 3 && read) return await getModMedia(req, env, id);
+        if (route.length === 3 && req.method === 'POST') return await uploadModMedia(req, env, id);
+        if (route.length === 4 && target === 'order' && req.method === 'PUT') return await reorderModMedia(req, env, id);
+        if (route.length === 4 && req.method === 'DELETE') return await deleteModMedia(req, env, id, target, false);
+        if (route.length === 5 && subaction === 'delete' && req.method === 'POST')
+          return await deleteModMedia(req, env, id, target, true);
+        fail('Unknown Workshop route.', 404);
+      }
       if (route.length > 3) fail('Unknown Workshop route.', 404);
       if (!action && read) {
         // The owner's account id names a sign-in provider; the public reply names the author by profile.
-        const { owner, ...mod } = await detail(env.DB, id);
+        const { owner, moderated: _moderated, ...mod } = await detail(env.DB, id);
+        if (mod.state === 'unpublished') {
+          const viewer = await optionalSession(req, env);
+          if (!viewer || (viewer.id !== owner && !['mod', 'admin'].includes(viewer.role))) mod.media = [];
+        }
         const author = owner ? await first(env.DB, 'SELECT handle,display,avatar FROM account WHERE id=?', owner) : null;
         if (author) mod.author = { handle: author.handle, display: author.display || author.handle, avatar: author.avatar };
         return json(mod, mod.state === 'removed' ? 451 : 200);

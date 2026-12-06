@@ -16,8 +16,29 @@ const SORTS = [
 // Media keys live in the MEDIA bucket and are served by /media/*. Render only conservative
 // keys: no empty, dot-leading or odd segments.
 const MEDIA_KEY = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}(?:\/[A-Za-z0-9_][A-Za-z0-9._-]{0,127}){0,5}$/;
+const MAX_MEDIA = 8;
+const MEDIA_NOTICES = {
+  media_added: 'Screenshot added.',
+  media_removed: 'Screenshot removed.'
+};
+const MEDIA_ERRORS = {
+  media_type: 'Screenshots must be PNG, JPEG or WebP images.',
+  media_size: 'That image is too large. Screenshots can be up to 4 MB each.',
+  media_limit: 'A mod can have at most 8 screenshots. Remove one before adding another.',
+  rate: 'You are doing that too quickly. Wait a moment and try again.'
+};
+const has = (table, key) => typeof key === 'string' && Object.prototype.hasOwnProperty.call(table, key);
 export function mediaUrl(key) {
   return typeof key === 'string' && MEDIA_KEY.test(key) ? '/media/' + key.split('/').map(encodeURIComponent).join('/') : null;
+}
+function coverSrc(value) {
+  if (typeof value !== 'string' || !value) return null;
+  return value.startsWith('/media/') ? mediaUrl(value.slice(7)) : mediaUrl(value);
+}
+function galleryItems(media) {
+  return (media || [])
+    .filter((m) => (m.kind === undefined || m.kind === 'image') && mediaUrl(m.key))
+    .map((m) => ({ key: m.key, url: mediaUrl(m.key) }));
 }
 
 function href(url, params) {
@@ -85,7 +106,7 @@ function placeholder(m) {
   );
 }
 function card(m, cover) {
-  const src = mediaUrl(cover);
+  const src = coverSrc(cover || m.cover);
   const media = src
     ? '<img src="' + e(src) + '" alt="" loading="lazy" decoding="async" width="640" height="360">'
     : placeholder(m);
@@ -277,37 +298,154 @@ function history(releases, head) {
     })
     .join('');
 }
-function gallery(media, name) {
-  const urls = media
-    .filter((m) => m.kind === 'image')
-    .map((m) => mediaUrl(m.key))
-    .filter(Boolean);
-  if (!urls.length) return '';
+function gallery(items, name, alwaysRender = false) {
+  if (!items.length && !alwaysRender) return '';
   return (
-    '<section class="wk-gallery" aria-label="Screenshots"><div class="wk-shot"><img id="ws-shot" src="' +
-    e(urls[0]) +
-    '" alt="Screenshot 1 of ' +
+    '<section class="wk-gallery" id="ws-gallery" aria-label="Screenshots" data-mod-name="' +
     e(name) +
-    '" width="1280" height="720"></div>' +
-    (urls.length > 1
-      ? '<ul class="wk-thumbs">' +
-        urls
-          .map(
-            (u, i) =>
-              '<li><a class="wk-thumb" data-shot href="' +
-              e(u) +
-              '" target="_blank" rel="noopener"' +
-              (i ? '' : ' aria-current="true"') +
-              '><img src="' +
-              e(u) +
-              '" alt="Show screenshot ' +
-              (i + 1) +
-              '" loading="lazy" width="160" height="90"></a></li>'
-          )
-          .join('') +
-        '</ul>'
+    '"' +
+    (items.length ? '' : ' hidden') +
+    '>' +
+    (items.length
+      ? '<div class="wk-shot"><img id="ws-shot" src="' +
+        e(items[0].url) +
+        '" alt="Screenshot 1 of ' +
+        e(name) +
+        '" width="1280" height="720"></div>' +
+        (items.length > 1
+          ? '<ul class="wk-thumbs">' +
+            items
+              .map(
+                (item, i) =>
+                  '<li><a class="wk-thumb" data-shot href="' +
+                  e(item.url) +
+                  '" target="_blank" rel="noopener"' +
+                  (i ? '' : ' aria-current="true"') +
+                  '><img src="' +
+                  e(item.url) +
+                  '" alt="Show screenshot ' +
+                  (i + 1) +
+                  '" loading="lazy" width="160" height="90"></a></li>'
+              )
+              .join('') +
+            '</ul>'
+          : '')
       : '') +
     '</section>'
+  );
+}
+function mediaBanner(url) {
+  const notice = url?.searchParams?.get('notice') || '';
+  const error = url?.searchParams?.get('error') || '';
+  if (has(MEDIA_ERRORS, error))
+    return (
+      '<div class="st-banner st-banner-danger wk-mgr-banner" data-error="' +
+      e(error) +
+      '" role="alert">' +
+      icon('alert') +
+      '<span>' +
+      e(MEDIA_ERRORS[error]) +
+      '</span></div>'
+    );
+  if (has(MEDIA_NOTICES, notice))
+    return (
+      '<div class="st-banner wk-mgr-banner wk-mgr-banner-ok" data-notice="' +
+      e(notice) +
+      '" role="status">' +
+      icon('check-circle') +
+      '<span>' +
+      e(MEDIA_NOTICES[notice]) +
+      '</span></div>'
+    );
+  return '';
+}
+function mediaManager(data, items, url) {
+  const noticeHtml = mediaBanner(url);
+  const full = items.length >= MAX_MEDIA;
+  const rows = items
+    .map((item, i) => {
+      const filename = item.key.split('/').pop();
+      const index = i + 1;
+      return (
+        '<li class="wk-mgr-item" data-media-key="' +
+        e(item.key) +
+        '" data-media-url="' +
+        e(item.url) +
+        '"><div class="wk-mgr-thumb"><img src="' +
+        e(item.url) +
+        '" alt="Screenshot ' +
+        index +
+        '" loading="lazy" width="160" height="90">' +
+        (i === 0 ? '<span class="st-badge st-badge-accent wk-mgr-cover">Cover</span>' : '') +
+        '</div><div class="wk-mgr-item-actions">' +
+        (i > 0
+          ? '<button type="button" class="st-btn st-btn-ghost st-btn-sm" data-media-cover>Set as cover</button>'
+          : '') +
+        '<div class="wk-mgr-move"><button type="button" class="st-btn st-btn-ghost st-btn-sm st-icon-btn" data-media-left aria-label="Move screenshot ' +
+        index +
+        ' left" title="Move left"' +
+        (i === 0 ? ' disabled' : '') +
+        '>' +
+        icon('chevron-left', 'ic-sm') +
+        '</button><button type="button" class="st-btn st-btn-ghost st-btn-sm st-icon-btn" data-media-right aria-label="Move screenshot ' +
+        index +
+        ' right" title="Move right"' +
+        (i === items.length - 1 ? ' disabled' : '') +
+        '>' +
+        icon('chevron-right', 'ic-sm') +
+        '</button></div><form class="wk-mgr-inline" method="post" action="/workshop/mods/' +
+        e(data.id) +
+        '/media/' +
+        e(filename) +
+        '/delete"><button type="submit" class="st-btn st-btn-danger st-btn-sm" data-media-remove aria-label="Remove screenshot ' +
+        index +
+        '">Remove</button></form></div></li>'
+      );
+    })
+    .join('');
+  return (
+    '<details class="st-panel wk-media-mgr" id="ws-media-mgr" data-mod-id="' +
+    e(data.id) +
+    '" data-mod-name="' +
+    e(data.name) +
+    '" data-max="' +
+    MAX_MEDIA +
+    '"' +
+    (noticeHtml ? ' open' : '') +
+    '><summary class="wk-mgr-head"><span class="wk-mgr-head-left">' +
+    icon('image', 'ic-sm') +
+    '<span class="wk-mgr-title">Manage screenshots</span></span><span class="wk-mgr-head-right"><span class="st-count" id="ws-media-count">' +
+    items.length +
+    ' / ' +
+    MAX_MEDIA +
+    '</span>' +
+    icon('chevron-down', 'wk-mgr-caret') +
+    '</span></summary><div class="wk-mgr-body">' +
+    noticeHtml +
+    '<form class="wk-mgr-upload" id="ws-media-form" method="post" action="/workshop/mods/' +
+    e(data.id) +
+    '/media" enctype="multipart/form-data"><input class="wk-mgr-file" type="file" id="ws-media-input" name="image" accept="image/png,image/jpeg,image/webp"' +
+    (full ? ' disabled' : '') +
+    '><label class="st-btn st-btn-secondary st-btn-sm wk-mgr-add' +
+    (full ? ' is-disabled' : '') +
+    '" for="ws-media-input" id="ws-media-add-label"' +
+    (full ? ' aria-disabled="true"' : '') +
+    '>' +
+    icon('upload', 'ic-sm') +
+    'Add screenshots</label><button class="st-btn st-btn-primary st-btn-sm wk-nojs" type="submit"' +
+    (full ? ' disabled' : '') +
+    '>Upload</button><span class="st-hint wk-mgr-hint">PNG, JPEG or WebP, up to 4 MB each. First screenshot is the cover.</span></form>' +
+    '<p class="st-status wk-mgr-status" id="ws-media-status" role="status" aria-live="polite"></p>' +
+    '<p class="st-hint wk-mgr-empty" id="ws-media-empty"' +
+    (items.length ? ' hidden' : '') +
+    '>No screenshots yet. Add up to ' +
+    MAX_MEDIA +
+    ' images to show on the catalog card and mod page.</p>' +
+    '<ol class="wk-mgr-list" id="ws-media-list"' +
+    (items.length ? '' : ' hidden') +
+    '>' +
+    rows +
+    '</ol></div></details>'
   );
 }
 function railActions(data, account, url, available, headRelease) {
@@ -390,6 +528,11 @@ function reportDialog(data) {
 }
 function listing(data, account, url, extra) {
   const available = data.state === 'listed' || data.state === 'unlisted';
+  const isMod = Boolean(account && ['mod', 'admin'].includes(account.role));
+  const canManageMedia = Boolean(
+    account && data.state !== 'removed' && (isMod || (account.id === data.owner && !data.moderated))
+  );
+  const items = galleryItems(extra.media);
   const head = data.releases.find((r) => r.seq === data.head_seq) || data.releases[0] || null;
   const author = extra.author;
   const banner =
@@ -457,7 +600,8 @@ function listing(data, account, url, extra) {
     '</div>' +
     railActions(data, account, url, available, head) +
     '<div class="wk-content">' +
-    (available ? gallery(extra.media || [], data.name) : '') +
+    (available || canManageMedia ? gallery(items, data.name, canManageMedia) : '') +
+    (canManageMedia ? mediaManager(data, items, url) : '') +
     readme +
     releases +
     '</div></div></div>' +
@@ -473,13 +617,13 @@ export function workshopPage(url, slug, data, account, env = {}, extra = {}) {
       : data.summary || data.name
     : 'Browse and download mods for DOOM (2016) SnapMap.';
   const canonical = SITE + '/workshop' + (slug ? '/' + data.slug : '');
-  const cover = slug && data.state !== 'removed' ? (extra.media || []).find((m) => m.kind === 'image' && mediaUrl(m.key)) : null;
+  const cover = slug && (data.state === 'listed' || data.state === 'unlisted') ? galleryItems(extra.media)[0] || null : null;
   const html = renderPage({
     title,
     description,
     canonical,
     ogType: slug ? 'article' : 'website',
-    ...(cover ? { image: SITE + mediaUrl(cover.key) } : {}),
+    ...(cover ? { image: SITE + cover.url } : {}),
     styles: ['/assets/workshop.css'],
     scripts: ['/assets/workshop.js'],
     bodyClass: 'page-workshop',
