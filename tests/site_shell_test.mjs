@@ -58,4 +58,13 @@ test('enabled providers follow configured client pairs', () => {
     enabledProviders({ GOOGLE_CLIENT_ID: 'id', GOOGLE_CLIENT_SECRET: 's', GITHUB_CLIENT_ID: 'id' }),
     ['google', 'steam']
   );
+  assert.deepEqual(
+    enabledProviders({ GOOGLE_CLIENT_ID: 'id', GOOGLE_CLIENT_SECRET: '\uFEFF  \r\n' }),
+    ['steam'],
+    'BOM-only or whitespace-only secrets do not enable a provider'
+  );
+  assert.deepEqual(
+    enabledProviders({ GOOGLE_CLIENT_ID: ' id ', GOOGLE_CLIENT_SECRET: '\uFEFFsecret\r\n' }),
+    ['google', 'steam']
+  );
 });

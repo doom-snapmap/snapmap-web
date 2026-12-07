@@ -169,6 +169,11 @@ async function simulatedProviders() {
         auth = codes.get(code);
       codes.delete(code);
       const provider = tokenHosts[address];
+      if (params.get('client_id') !== 'local' || params.get('client_secret') !== 'local')
+        return RuntimeResponse.json(
+          { error: 'invalid_client', error_description: 'The provided client secret is invalid.' },
+          { status: 401 }
+        );
       if (
         !auth ||
         provider !== auth.provider ||
@@ -243,7 +248,8 @@ async function simulatedProviders() {
 export async function startLocalStack({
   port = 8787,
   stateDir = path.join(root, 'build/standby'),
-  mockIdentity = false
+  mockIdentity = false,
+  bindings = {}
 } = {}) {
   const buildRoot = path.join(root, 'build') + path.sep;
   stateDir = path.resolve(stateDir);
@@ -300,7 +306,8 @@ export async function startLocalStack({
               TURNSTILE_SECRET: 'local-turnstile',
               TURNSTILE_SITE_KEY: '1x00000000000000000000AA'
             }
-          : {})
+          : {}),
+        ...bindings
       },
       outboundService: emulator?.outbound || (() => new RuntimeResponse('Outbound disabled', { status: 503 }))
     });

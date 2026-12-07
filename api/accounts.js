@@ -6,6 +6,7 @@ import {
   htmlResponse,
   providerButtons,
   enabledProviders,
+  cleanCredential,
   avatar,
   LOGO
 } from './site_shell.js';
@@ -137,8 +138,8 @@ export async function principal(req, env, { signedOnly = false, sessionOnly = fa
 function config(provider, env) {
   if (provider === 'github')
     return {
-      id: env.GITHUB_CLIENT_ID,
-      secret: env.GITHUB_CLIENT_SECRET,
+      id: cleanCredential(env.GITHUB_CLIENT_ID),
+      secret: cleanCredential(env.GITHUB_CLIENT_SECRET),
       authorize: 'https://github.com/login/oauth/authorize',
       token: 'https://github.com/login/oauth/access_token',
       profile: 'https://api.github.com/user',
@@ -146,8 +147,8 @@ function config(provider, env) {
     };
   if (provider === 'google')
     return {
-      id: env.GOOGLE_CLIENT_ID,
-      secret: env.GOOGLE_CLIENT_SECRET,
+      id: cleanCredential(env.GOOGLE_CLIENT_ID),
+      secret: cleanCredential(env.GOOGLE_CLIENT_SECRET),
       authorize: 'https://accounts.google.com/o/oauth2/v2/auth',
       token: 'https://oauth2.googleapis.com/token',
       profile: 'https://openidconnect.googleapis.com/v1/userinfo',
@@ -155,8 +156,8 @@ function config(provider, env) {
     };
   if (provider === 'discord')
     return {
-      id: env.DISCORD_CLIENT_ID,
-      secret: env.DISCORD_CLIENT_SECRET,
+      id: cleanCredential(env.DISCORD_CLIENT_ID),
+      secret: cleanCredential(env.DISCORD_CLIENT_SECRET),
       authorize: 'https://discord.com/oauth2/authorize',
       token: 'https://discord.com/api/oauth2/token',
       profile: 'https://discord.com/api/users/@me',
@@ -262,7 +263,7 @@ async function oauthProfile(cfg, provider, code, redirect, attempt) {
   const response = await fetch(cfg.token, {
     method: 'POST',
     redirect: 'manual',
-    headers: { Accept: 'application/json' },
+    headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
       client_id: cfg.id,
       client_secret: cfg.secret,
@@ -272,15 +273,25 @@ async function oauthProfile(cfg, provider, code, redirect, attempt) {
       code_verifier: attempt.verifier
     })
   });
-  if (!response.ok) fail(401, 'authorization_code');
   const tokenBody = await response.json().catch(() => null);
+  const oauthErr = typeof tokenBody?.error === 'string' ? tokenBody.error : '';
+  if (!response.ok) {
+    console.error('OAuth token exchange failed', provider, response.status, oauthErr);
+    fail(401, 'authorization_code');
+  }
   const token = tokenBody?.access_token;
-  if (typeof token !== 'string' || !token) fail(401, 'authorization_code');
+  if (typeof token !== 'string' || !token) {
+    console.error('OAuth token response missing access_token', provider, oauthErr);
+    fail(401, 'authorization_code');
+  }
   const profile = await fetch(cfg.profile, {
     redirect: 'manual',
     headers: { Authorization: 'Bearer ' + token, 'User-Agent': 'Snapmap-Website', Accept: 'application/json' }
   });
-  if (!profile.ok) fail(401, 'provider_identity');
+  if (!profile.ok) {
+    console.error('OAuth profile fetch failed', provider, profile.status);
+    fail(401, 'provider_identity');
+  }
   const user = await profile.json().catch(() => null);
   if (!user || typeof user !== 'object') fail(401, 'provider_identity');
   if (provider === 'google') return googleProfile(user);

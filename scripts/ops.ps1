@@ -133,20 +133,35 @@ function Invoke-Secret {
         [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
     }
     if ($null -eq $plain) { $plain = '' }
-    $plain = $plain.Trim()
+    $plain = $plain -replace '^[\s\uFEFF]+|[\s\uFEFF]+$', ''
     if ($plain.Length -lt 8) {
         throw "Secret value was empty or too short ($($plain.Length) chars); nothing uploaded."
+    }
+    if ($plain -match '[\x00-\x1F\x7F\uFEFF]') {
+        throw "Secret value contains control characters or a BOM; nothing uploaded."
     }
     if ($plain -match '(?i)^\.\\scripts\\|^npx\s+wrangler') {
         throw "That looks like a shell command rather than a secret; nothing uploaded."
     }
     Push-Location $RepoRoot
     try {
+        # PowerShell 5.1 under UTF-8 (chcp 65001) uses a BOM-emitting Console.InputEncoding for
+        # native-command stdin pipes, and wrangler secret put only trims trailing whitespace.
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        $prevIn = [Console]::InputEncoding
+        $prevOut = $OutputEncoding
         $prevEap = $ErrorActionPreference
-        $ErrorActionPreference = 'Continue'
-        $plain | npx wrangler secret put $Arg1 --config $Config
-        $code = $LASTEXITCODE
-        $ErrorActionPreference = $prevEap
+        try {
+            [Console]::InputEncoding = $utf8NoBom
+            $OutputEncoding = $utf8NoBom
+            $ErrorActionPreference = 'Continue'
+            $plain | npx wrangler secret put $Arg1 --config $Config
+            $code = $LASTEXITCODE
+        } finally {
+            [Console]::InputEncoding = $prevIn
+            $OutputEncoding = $prevOut
+            $ErrorActionPreference = $prevEap
+        }
         if ($code -ne 0) { throw "wrangler secret put failed (exit $code)" }
     } finally {
         Pop-Location

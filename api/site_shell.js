@@ -117,11 +117,15 @@ export const PROVIDERS = [
   ['discord', 'Discord', 'DISCORD'],
   ['github', 'GitHub', 'GITHUB']
 ];
+// Strip accidental UTF-8 BOM or surrounding whitespace from piped secrets and vars.
+export function cleanCredential(value) {
+  return typeof value === 'string' ? value.replace(/^\uFEFF+/, '').trim() : '';
+}
 // Steam OpenID needs no client registration. OAuth providers need both halves of their client.
 export function enabledProviders(env = {}) {
-  return PROVIDERS.filter(([, , key]) => !key || Boolean(env[key + '_CLIENT_ID'] && env[key + '_CLIENT_SECRET'])).map(
-    ([id]) => id
-  );
+  return PROVIDERS.filter(
+    ([, , key]) => !key || Boolean(cleanCredential(env[key + '_CLIENT_ID']) && cleanCredential(env[key + '_CLIENT_SECRET']))
+  ).map(([id]) => id);
 }
 
 const NAV = [

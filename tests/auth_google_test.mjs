@@ -325,3 +325,136 @@ test('Google sign-in, provider list, Sign in page, form sign-out, account and li
     for (const dir of dirs) if (path.dirname(dir) === parent) rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Google sign-up and account linking tolerate BOM/whitespace secrets and fail cleanly on invalid client secrets', async (t) => {
+  const parent = path.join(root, 'build', 'auth-google-bom');
+  mkdirSync(parent, { recursive: true });
+  const dirs = [
+    mkdtempSync(path.join(parent, 'bom-')),
+    mkdtempSync(path.join(parent, 'bad-')),
+    mkdtempSync(path.join(parent, 'empty-'))
+  ];
+  let bomStack, badStack, emptyStack;
+  try {
+    bomStack = await startLocalStack({
+      port: 0,
+      stateDir: dirs[0],
+      mockIdentity: true,
+      bindings: {
+        GOOGLE_CLIENT_ID: ' local ',
+        GOOGLE_CLIENT_SECRET: '\uFEFFlocal\r\n'
+      }
+    });
+    badStack = await startLocalStack({
+      port: 0,
+      stateDir: dirs[1],
+      mockIdentity: true,
+      bindings: {
+        GOOGLE_CLIENT_SECRET: 'wrong-secret'
+      }
+    });
+    emptyStack = await startLocalStack({
+      port: 0,
+      stateDir: dirs[2],
+      mockIdentity: true,
+      bindings: {
+        GOOGLE_CLIENT_SECRET: '\uFEFF\r\n'
+      }
+    });
+
+    const addGoogleCallbackParams = (href) => {
+      const cb = new URL(href);
+      cb.searchParams.set('scope', 'profile https://www.googleapis.com/auth/userinfo.profile openid');
+      cb.searchParams.set('authuser', '0');
+      cb.searchParams.set('prompt', 'consent');
+      cb.searchParams.set('iss', 'https://accounts.google.com');
+      return cb.href;
+    };
+
+    const runOAuth = async (stack, startPath, subject, sessionCookie = '', extraGoogleParams = false) => {
+      const headers = {};
+      if (sessionCookie) headers.Cookie = sessionCookie;
+      if (startPath.startsWith('/auth/link/')) headers['Sec-Fetch-Site'] = 'same-origin';
+      const start = await fetch(stack.url + startPath, { redirect: 'manual', headers });
+      assert.equal(start.status, 303, startPath);
+      const target = new URL(start.headers.get('location'));
+      const binder = start.headers.getSetCookie().find((s) => s.startsWith('sp_login=')).split(';')[0];
+      const consent = await fetch(target, {
+        method: 'POST',
+        redirect: 'manual',
+        body: new URLSearchParams({ subject })
+      });
+      assert.equal(consent.status, 303);
+      let callback = consent.headers.get('location');
+      if (extraGoogleParams) callback = addGoogleCallbackParams(callback);
+      const jar = [binder, sessionCookie].filter(Boolean).join('; ');
+      return {
+        target,
+        done: await fetch(callback, { redirect: 'manual', headers: { Cookie: jar } })
+      };
+    };
+
+    await t.test('BOM-prefixed GOOGLE_CLIENT_SECRET succeeds for both new Google sign-up and account linking', async () => {
+      // New Google sign-up with realistic Google OIDC callback params.
+      const { target, done: signedUp } = await runOAuth(bomStack, '/auth/login/google?return=%2Fworkshop', '108880001112223334445', '', true);
+      assert.equal(target.searchParams.get('client_id'), 'local');
+      assert.equal(signedUp.status, 303, await signedUp.clone().text());
+      assert.equal(signedUp.headers.get('location'), bomStack.url + '/workshop');
+      const gSession = signedUp.headers.getSetCookie().find((s) => s.startsWith('sp_session=')).split(';')[0];
+      assert.equal((await fetch(bomStack.url + '/auth/me', { headers: { Cookie: gSession } })).status, 200);
+      const gIdent = await bomStack.db
+        .prepare("SELECT account FROM identity WHERE provider='google' AND subject='108880001112223334445'")
+        .first();
+      assert.equal(gIdent.account, 'google:108880001112223334445');
+
+      // Existing GitHub account linking Google with BOM-prefixed GOOGLE_CLIENT_SECRET.
+      const { done: ghDone } = await runOAuth(bomStack, '/auth/login/github?return=%2Faccount', '7701');
+      assert.equal(ghDone.status, 303);
+      const ghSession = ghDone.headers.getSetCookie().find((s) => s.startsWith('sp_session=')).split(';')[0];
+      const { done: linked } = await runOAuth(bomStack, '/auth/link/google', '108880001112223334446', ghSession, true);
+      assert.equal(linked.status, 303);
+      assert.equal(linked.headers.get('location'), bomStack.url + '/account?notice=provider_linked#sign-in');
+      const linkedIdent = await bomStack.db
+        .prepare("SELECT account FROM identity WHERE provider='google' AND subject='108880001112223334446'")
+        .first();
+      assert.equal(linkedIdent.account, 'github:7701');
+    });
+
+    await t.test('invalid GOOGLE_CLIENT_SECRET fails cleanly for both sign-up and account linking', async () => {
+      // Sign-up returns 401 authorization_code without creating an account or session.
+      const { done: badSignUp } = await runOAuth(badStack, '/auth/login/google?return=%2Fworkshop', '108880001112223334447', '', true);
+      assert.equal(badSignUp.status, 401);
+      assert.deepEqual(await badSignUp.json(), { error: 'authorization_code' });
+      assert.ok(!badSignUp.headers.getSetCookie().some((s) => s.startsWith('sp_session=') && !s.includes('Max-Age=0')));
+      assert.equal(
+        await badStack.db.prepare("SELECT 1 FROM identity WHERE provider='google' AND subject='108880001112223334447'").first(),
+        null
+      );
+
+      // Account linking returns to /account?error=link_failed#sign-in without modifying identities.
+      const { done: ghDone } = await runOAuth(badStack, '/auth/login/github?return=%2Faccount', '7702');
+      assert.equal(ghDone.status, 303);
+      const ghSession = ghDone.headers.getSetCookie().find((s) => s.startsWith('sp_session=')).split(';')[0];
+      const { done: badLink } = await runOAuth(badStack, '/auth/link/google', '108880001112223334448', ghSession, true);
+      assert.equal(badLink.status, 303);
+      assert.equal(badLink.headers.get('location'), badStack.url + '/account?error=link_failed#sign-in');
+      assert.equal(
+        await badStack.db.prepare("SELECT 1 FROM identity WHERE provider='google' AND subject='108880001112223334448'").first(),
+        null
+      );
+    });
+
+    await t.test('BOM-only GOOGLE_CLIENT_SECRET disables Google instead of failing mid-flow', async () => {
+      const providers = await (await fetch(emptyStack.url + '/auth/providers')).json();
+      assert.deepEqual(providers.providers, ['steam', 'discord', 'github']);
+      const loginRes = await fetch(emptyStack.url + '/auth/login/google?return=%2Fworkshop', { redirect: 'manual' });
+      assert.equal(loginRes.status, 503);
+      assert.deepEqual(await loginRes.json(), { error: 'provider_unconfigured' });
+    });
+  } finally {
+    await bomStack?.close();
+    await badStack?.close();
+    await emptyStack?.close();
+    for (const dir of dirs) if (path.dirname(dir) === parent) rmSync(dir, { recursive: true, force: true });
+  }
+});
