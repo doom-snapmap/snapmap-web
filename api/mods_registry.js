@@ -1,6 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
-  initializeRegistry, unitStatus, unitRow, unitServed, beginUnit, unitBlobs, commitUnitArchive, completeUnit, blobWanted,
+  initializeRegistry, unitStatus, unitManifests, unitRow, unitServed, beginUnit, beginUnits, unitBlobs, commitUnitArchive, completeUnit, blobWanted,
   commitBlob, blobLocation, markBroken, purgeUnits, claimUnits, releaseClaim, releaseRef, releaseByKey,
   publisherSeen, forgetKey, blockUnit, unblockUnit, uploadSession, openUpload, recordPart,
   touchUpload, failUpload, inspectClaim, workshopClaim, workshopBlocks,
@@ -21,9 +21,11 @@ export class UnitRegistry extends DurableObject {
   /* Every call's storage, counted (sql_meter.js): what the calls before it spent is settled first. */
   get s() { this.metered.settle(); return this.metered.storage; }
   unitStatus(hashes) { return unitStatus(this.s, hashes, Date.now()); }
+  unitManifests(hashes) { return unitManifests(this.s, hashes, Date.now()); }
   unitRow(hash) { return unitRow(this.s, hash); }
   unitServed(hash, withBlobs) { return unitServed(this.s, hash, withBlobs, Date.now()); }
   beginUnit(u) { return beginUnit(this.s, u, Date.now()); }
+  beginUnits(request) { return beginUnits(this.s, request, Date.now()); }
   unitBlobs(hash) { return unitBlobs(this.s, hash); }
   commitUnitArchive(hash, object, size, blobs) { return commitUnitArchive(this.s, hash, object, size, blobs, Date.now()); }
   completeUnit(hash) { return completeUnit(this.s, hash, Date.now()); }

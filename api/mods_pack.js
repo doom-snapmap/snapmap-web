@@ -181,10 +181,57 @@ export function unitArchive(manifest, files, blobs, descriptor = 'unit.json', ex
 
 /* ---------------- serving plans ---------------- */
 
-/* Bytes [from, to) of a plan, as a stream of known length: written bytes from `raw`, pack ranges
- * piped (the runtime moves those bytes itself), reading `window` ranges ahead. onMissing(object) is
- * called, and the stream fails, when a pack is gone. */
-export function planStream(env, plan, raw, from, to, onMissing, window = 3) {
+export const COALESCE_GAP_BYTES = 256 * 1024;  // merge adjacent same-object spans separated by at most this gap
+export const PACK_MAX_RANGES = 16;             // maximum R2 range reads per monotonic run of one pack
+export const PLAN_MAX_RANGES = 128;            // maximum total R2 range reads across one planStream
+const MAX_REPEAT_CACHE = 4 * 1024 * 1024;      // in-stream buffer cap when replaying duplicate blobs from one pass
+const DEFAULT_WINDOW = 6;                      // R2 range reads prefetched ahead
+
+/* Reduces sorted non-overlapping range groups to at most `maxRanges` by merging the smallest gaps
+ * first (keeping the `maxRanges - 1` largest gaps as split boundaries). */
+function mergeGroupsByGap(groups, maxRanges) {
+  if (groups.length <= maxRanges) return groups;
+  const gaps = [];
+  for (let i = 0; i < groups.length - 1; i++) {
+    gaps.push({ i, gap: groups[i + 1].start - groups[i].end });
+  }
+  gaps.sort((a, b) => b.gap - a.gap || a.i - b.i);
+  const splits = new Set(gaps.slice(0, Math.max(0, maxRanges - 1)).map(g => g.i));
+  const merged = [groups[0]];
+  for (let i = 0; i < groups.length - 1; i++) {
+    const next = groups[i + 1];
+    if (splits.has(i)) {
+      merged.push(next);
+    } else {
+      const cur = merged[merged.length - 1];
+      cur.end = next.end;
+      for (const s of next.spans) cur.spans.push(s);
+    }
+  }
+  return merged;
+}
+
+function coalesceChunk(object, spans, maxGap, maxRanges) {
+  const groups = [];
+  for (const span of spans) {
+    const prev = groups[groups.length - 1];
+    if (prev && span.start - prev.end <= maxGap) {
+      prev.end = span.end;
+      prev.spans.push(span);
+    } else {
+      groups.push({ kind: 'range', object, start: span.start, end: span.end, spans: [span] });
+    }
+  }
+  return mergeGroupsByGap(groups, maxRanges);
+}
+
+/* Turns [from, to) of `plan` into an ordered list of inline raw ops and coalesced R2 range ops so
+ * fragmented subsets of a pack never exhaust the Worker subrequest limit. */
+export function buildPlanOps(plan, from, to, {
+  maxGap = COALESCE_GAP_BYTES,
+  packMaxRanges = PACK_MAX_RANGES,
+  planMaxRanges = PLAN_MAX_RANGES,
+} = {}) {
   const parts = [];
   let pos = 0;
   for (const [object, at, length] of plan) {
@@ -192,33 +239,206 @@ export function planStream(env, plan, raw, from, to, onMissing, window = 3) {
     if (a < b) parts.push({ object, at: at + (a - pos), length: b - a });
     pos += length;
   }
+  const sequence = [];
+  let i = 0;
+  while (i < parts.length) {
+    if (parts[i].object === null) {
+      sequence.push({ kind: 'raw', at: parts[i].at, length: parts[i].length });
+      i++;
+      continue;
+    }
+    const object = parts[i].object;
+    let runEnd = i;
+    let lastObj = i;
+    while (runEnd < parts.length && (parts[runEnd].object === object || parts[runEnd].object === null)) {
+      if (parts[runEnd].object === object) lastObj = runEnd;
+      runEnd++;
+    }
+    let spans = [];
+    let pendingRaw = [];
+    const flushChunk = () => {
+      if (spans.length) {
+        sequence.push({ kind: 'chunk', object, ranges: coalesceChunk(object, spans, maxGap, packMaxRanges) });
+        spans = [];
+      }
+    };
+    for (let k = i; k <= lastObj; k++) {
+      const p = parts[k];
+      if (p.object === null) {
+        pendingRaw.push({ at: p.at, length: p.length });
+        continue;
+      }
+      const spanStart = p.at, spanEnd = p.at + p.length;
+      const prev = spans[spans.length - 1];
+      if (!prev) {
+        for (const r of pendingRaw) sequence.push({ kind: 'raw', at: r.at, length: r.length });
+        pendingRaw = [];
+        spans.push({ start: spanStart, end: spanEnd, beforeRaw: [], captureStart: Infinity, captureEnd: 0, after: [] });
+        continue;
+      }
+      if (spanStart >= prev.end) {
+        spans.push({ start: spanStart, end: spanEnd, beforeRaw: pendingRaw, captureStart: Infinity, captureEnd: 0, after: [] });
+        pendingRaw = [];
+        continue;
+      }
+      const nextCapStart = Math.min(prev.captureStart, spanStart);
+      const nextCapEnd = Math.max(prev.captureEnd, spanEnd);
+      if (spanStart >= prev.start && spanEnd <= prev.end && nextCapEnd - nextCapStart <= MAX_REPEAT_CACHE) {
+        for (const r of pendingRaw) prev.after.push({ kind: 'raw', at: r.at, length: r.length });
+        pendingRaw = [];
+        prev.after.push({ kind: 'repeat', start: spanStart, end: spanEnd });
+        prev.captureStart = nextCapStart;
+        prev.captureEnd = nextCapEnd;
+        continue;
+      }
+      flushChunk();
+      for (const r of pendingRaw) sequence.push({ kind: 'raw', at: r.at, length: r.length });
+      pendingRaw = [];
+      spans.push({ start: spanStart, end: spanEnd, beforeRaw: [], captureStart: Infinity, captureEnd: 0, after: [] });
+    }
+    flushChunk();
+    i = lastObj + 1;
+  }
+  let totalRanges = 0;
+  for (const item of sequence) if (item.kind === 'chunk') totalRanges += item.ranges.length;
+  if (totalRanges > planMaxRanges) {
+    const gaps = [];
+    for (let ci = 0; ci < sequence.length; ci++) {
+      const item = sequence[ci];
+      if (item.kind !== 'chunk' || item.ranges.length <= 1) continue;
+      for (let ri = 0; ri < item.ranges.length - 1; ri++) {
+        gaps.push({ ci, ri, gap: item.ranges[ri + 1].start - item.ranges[ri].end });
+      }
+    }
+    gaps.sort((a, b) => a.gap - b.gap || a.ci - b.ci || a.ri - b.ri);
+    const mergeCount = Math.min(gaps.length, totalRanges - planMaxRanges);
+    const toMerge = new Map();
+    for (let m = 0; m < mergeCount; m++) {
+      const { ci, ri } = gaps[m];
+      if (!toMerge.has(ci)) toMerge.set(ci, new Set());
+      toMerge.get(ci).add(ri);
+    }
+    for (const [ci, mergeSet] of toMerge) {
+      const ranges = sequence[ci].ranges;
+      const merged = [ranges[0]];
+      for (let ri = 0; ri < ranges.length - 1; ri++) {
+        const next = ranges[ri + 1];
+        if (mergeSet.has(ri)) {
+          const cur = merged[merged.length - 1];
+          cur.end = next.end;
+          for (const s of next.spans) cur.spans.push(s);
+        } else {
+          merged.push(next);
+        }
+      }
+      sequence[ci].ranges = merged;
+    }
+  }
+  const ops = [];
+  for (const item of sequence) {
+    if (item.kind === 'raw') ops.push(item);
+    else for (const r of item.ranges) ops.push(r);
+  }
+  return ops;
+}
+
+async function streamGroup(body, op, raw, writable) {
+  const writer = writable.getWriter();
+  const reader = body.getReader();
+  let done = false;
+  try {
+    let pos = op.start;
+    let idx = 0;
+    let beforeEmitted = false;
+    let capture = null;
+    const spans = op.spans;
+    for (;;) {
+      const step = await reader.read();
+      if (step.done) { done = true; break; }
+      const chunk = step.value;
+      const chunkEnd = pos + chunk.byteLength;
+      while (idx < spans.length) {
+        const span = spans[idx];
+        if (span.end <= pos) { idx++; beforeEmitted = false; capture = null; continue; }
+        if (span.start >= chunkEnd) break;
+        if (!beforeEmitted) {
+          for (const r of span.beforeRaw) await writer.write(raw.subarray(r.at, r.at + r.length));
+          beforeEmitted = true;
+          if (span.captureEnd > span.captureStart) capture = new Uint8Array(span.captureEnd - span.captureStart);
+        }
+        const absStart = Math.max(pos, span.start);
+        const absEnd = Math.min(chunkEnd, span.end);
+        if (absEnd > absStart) {
+          if (capture) {
+            const capA = Math.max(absStart, span.captureStart);
+            const capB = Math.min(absEnd, span.captureEnd);
+            if (capB > capA) capture.set(chunk.subarray(capA - pos, capB - pos), capA - span.captureStart);
+          }
+          await writer.write(chunk.subarray(absStart - pos, absEnd - pos));
+        }
+        if (span.end <= chunkEnd) {
+          for (const item of span.after) {
+            if (item.kind === 'raw') await writer.write(raw.subarray(item.at, item.at + item.length));
+            else await writer.write(capture.subarray(item.start - span.captureStart, item.end - span.captureStart));
+          }
+          idx++;
+          beforeEmitted = false;
+          capture = null;
+        } else {
+          break;
+        }
+      }
+      pos = chunkEnd;
+      if (idx >= spans.length) break;
+    }
+    if (idx < spans.length) throw new Error('a stored pack ended early');
+  } finally {
+    writer.releaseLock();
+    if (!done) { try { await reader.cancel(); } catch { /* Already closed or errored. */ } }
+    reader.releaseLock();
+  }
+}
+
+/* Bytes [from, to) of a plan, as a stream of known length: written bytes from `raw`, pack ranges
+ * coalesced across small gaps and bounded in subrequest count, reading `window` ranges ahead.
+ * onMissing(object) is called, and the stream fails, when a pack is gone. */
+export function planStream(env, plan, raw, from, to, onMissing, window = DEFAULT_WINDOW) {
+  const ops = buildPlanOps(plan, from, to);
   const { readable, writable } = new FixedLengthStream(to - from);
-  const fetchPart = p => p.object === null ? Promise.resolve(raw.subarray(p.at, p.at + p.length))
-    : env.MODS.get(p.object, { range: { offset: p.at, length: p.length } }).then(obj => obj || { missing: p.object });
+  const fetchOp = op => op.kind === 'raw'
+    ? Promise.resolve({ op, bytes: raw.subarray(op.at, op.at + op.length) })
+    : env.MODS.get(op.object, { range: { offset: op.start, length: op.end - op.start } })
+      .then(obj => ({ op, obj: obj || { missing: op.object } }));
   (async () => {
     const ahead = [];
     let next = 0;
-    const fill = () => { while (ahead.length < window && next < parts.length) { const f = fetchPart(parts[next++]); f.catch(() => {}); ahead.push(f); } };
+    const fill = () => { while (ahead.length < window && next < ops.length) { const f = fetchOp(ops[next++]); f.catch(() => {}); ahead.push(f); } };
     try {
       fill();
       while (ahead.length) {
         const got = await ahead.shift();
         fill();
-        if (got instanceof Uint8Array) {
+        if (got.bytes) {
           const w = writable.getWriter();
-          await w.write(got);
-          w.releaseLock();
-        } else if (got.missing) {
-          await onMissing(got.missing);
+          try { await w.write(got.bytes); } finally { w.releaseLock(); }
+        } else if (got.obj.missing) {
+          await onMissing(got.obj.missing);
           throw new Error('a stored pack is missing');
+        } else if (got.op.spans.length === 1 && !got.op.spans[0].after.length) {
+          const before = got.op.spans[0].beforeRaw;
+          if (before.length) {
+            const w = writable.getWriter();
+            try { for (const r of before) await w.write(raw.subarray(r.at, r.at + r.length)); } finally { w.releaseLock(); }
+          }
+          await got.obj.body.pipeTo(writable, { preventClose: true });
         } else {
-          await got.body.pipeTo(writable, { preventClose: true });
+          await streamGroup(got.obj.body, got.op, raw, writable);
         }
       }
       await writable.close();
     } catch (error) {
       try { await writable.abort(error); } catch { /* The reader has gone. */ }
-      for (const f of ahead) f.then(o => o && o.body && o.body.cancel().catch(() => {}), () => {});
+      for (const f of ahead) f.then(r => r && r.obj && r.obj.body && r.obj.body.cancel().catch(() => {}), () => {});
     }
   })();
   return readable;

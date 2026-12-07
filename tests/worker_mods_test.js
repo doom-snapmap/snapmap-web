@@ -201,8 +201,8 @@ async function modsEnv(extra = {}) {
   const maxKeyClaimed = r.keyClaimedBytesMax(extra);
   /* The methods of mods_registry.js UnitRegistry, on the same functions, with the test's clock. */
   const methods = {
-    unitStatus: h => r.unitStatus(s, h, now()), unitRow: h => r.unitRow(s, h), unitServed: (h, b) => r.unitServed(s, h, b, now()),
-    beginUnit: u => r.beginUnit(s, u, now()), unitBlobs: h => r.unitBlobs(s, h),
+    unitStatus: h => r.unitStatus(s, h, now()), unitManifests: h => r.unitManifests(s, h, now()), unitRow: h => r.unitRow(s, h), unitServed: (h, b) => r.unitServed(s, h, b, now()),
+    beginUnit: u => r.beginUnit(s, u, now()), beginUnits: q => r.beginUnits(s, q, now()), unitBlobs: h => r.unitBlobs(s, h),
     commitUnitArchive: (h, o, n, b) => r.commitUnitArchive(s, h, o, n, b, now()), completeUnit: h => r.completeUnit(s, h, now()),
     blobWanted: (sha, n) => r.blobWanted(s, sha, n), commitBlob: (sha, n, c, o) => r.commitBlob(s, sha, n, c, o, now()),
     blobLocation: sha => r.blobLocation(s, sha), markBroken: o => r.markBroken(s, o, now()), purgeUnits: l => r.purgeUnits(s, now(), l),
@@ -1429,4 +1429,636 @@ test('orphaned legacy upload cannot mark a committed live object for deletion',a
   assert.deepEqual(reg.abandonUploads(env.storage,DAY+1,10),[]);
   assert.deepEqual(reg.commitBlob(env.storage,sha,size,0,loc.object,DAY+1),{held:[],discard:[]});
   assert.ok(await env.MODS.head(loc.object));
+});
+
+test('POST /mods/units/manifests and GET /mods/unit/<hash>/manifest serve exact canonical manifests without MOD_CHECKER', async () => {
+  const env = await modsEnv();
+  const key = makeKey();
+  const inlineUnit = makeUnit(
+    { 'entities/hero.decl': 'entityDef hero {}', 'images/hero.bimage': Buffer.alloc(1024, 7) },
+    { name: 'entities/hero', mod: { title: 'Caf\u00e9 \u2014 Mod' } },
+  );
+  const externalUnit = makeUnit(
+    { 'entities/big.decl': 'big' },
+    { kind: 'support', name: 'support/big', mod: { body: 'x'.repeat(MIB + 32) } },
+  );
+  const removedUnit = makeUnit({ 'entities/bad.decl': 'bad' }, { name: 'entities/bad' });
+  const pendingUnit = makeUnit({ 'entities/pend.decl': 'pend' }, { name: 'entities/pend' });
+  const missingHash = '9'.repeat(64);
+
+  await publishUnit(env, key, inlineUnit);
+  await publishUnit(env, key, externalUnit);
+  await publishUnit(env, key, removedUnit);
+  assert.equal((await fetchWorker(env, signedCall(key, 'POST', '/mods/unit/' + pendingUnit.hash + '/begin', pendingUnit.manifest))).status, 200);
+  assert.equal((await admin(env, 'block', { unit: removedUnit.hash, reason: 'policy' })).status, 200);
+
+  // Attach a throwing MOD_CHECKER to prove manifest reads never invoke MOD_CHECKER.plan.
+  const noCheckerEnv = {
+    ...env,
+    MOD_CHECKER: {
+      idFromName() { throw new Error('MOD_CHECKER must not be called for manifest reads'); },
+      get() { throw new Error('MOD_CHECKER must not be called for manifest reads'); },
+    },
+  };
+
+  // Batch endpoint: inline held, external R2-backed held, pending (missing), unknown (missing), removed.
+  const batchRes = await fetchWorker(noCheckerEnv, call('POST', '/mods/units/manifests', {
+    body: JSON.stringify({ units: [inlineUnit.hash, externalUnit.hash, pendingUnit.hash, missingHash, removedUnit.hash, inlineUnit.hash] }),
+  }));
+  assert.equal(batchRes.status, 200);
+  const { manifests } = await batchRes.json();
+  assert.deepEqual(Object.keys(manifests).sort(), [inlineUnit.hash, externalUnit.hash, pendingUnit.hash, missingHash, removedUnit.hash].sort());
+  assert.equal(manifests[inlineUnit.hash].state, 'held');
+  assert.equal(manifests[inlineUnit.hash].manifest, inlineUnit.manifest.toString('utf8'));
+  assert.equal(sha(Buffer.from(manifests[inlineUnit.hash].manifest, 'utf8')), inlineUnit.hash);
+  assert.equal('manifestObject' in manifests[inlineUnit.hash], false);
+  assert.equal(manifests[externalUnit.hash].state, 'held');
+  assert.equal(manifests[externalUnit.hash].manifest, externalUnit.manifest.toString('utf8'));
+  assert.equal(sha(Buffer.from(manifests[externalUnit.hash].manifest, 'utf8')), externalUnit.hash);
+  assert.equal('manifestObject' in manifests[externalUnit.hash], false);
+  assert.deepEqual(manifests[pendingUnit.hash], { state: 'missing' });
+  assert.deepEqual(manifests[missingHash], { state: 'missing' });
+  assert.deepEqual(manifests[removedUnit.hash], { state: 'removed' });
+
+  // Empty batch returns empty manifests map.
+  const emptyRes = await fetchWorker(noCheckerEnv, call('POST', '/mods/units/manifests', { body: '{"units":[]}' }));
+  assert.equal(emptyRes.status, 200);
+  assert.deepEqual(await emptyRes.json(), { manifests: {} });
+
+  // Validation and batch cap (128).
+  const { MANIFESTS_MAX } = await modsModule;
+  assert.equal(MANIFESTS_MAX, 128);
+  for (const req of [
+    call('POST', '/mods/units/manifests', { body: 'not json' }),
+    call('POST', '/mods/units/manifests', { body: '{}' }),
+    call('POST', '/mods/units/manifests', { body: '{"units":"bad"}' }),
+    call('POST', '/mods/units/manifests', { body: JSON.stringify({ units: ['not-a-hash'] }) }),
+    call('POST', '/mods/units/manifests', { body: JSON.stringify({ units: [inlineUnit.hash.toUpperCase()] }) }),
+    call('POST', '/mods/units/manifests', { body: JSON.stringify({ units: Array(MANIFESTS_MAX + 1).fill(missingHash) }) }),
+  ]) {
+    const r = await fetchWorker(noCheckerEnv, req);
+    assert.equal(r.status, 400);
+    assertSentence((await r.json()).error, 'bad manifests request');
+  }
+  const wrongMethod = await fetchWorker(noCheckerEnv, call('GET', '/mods/units/manifests'));
+  assert.equal(wrongMethod.status, 405);
+  assertSentence((await wrongMethod.json()).error, 'wrong method on /mods/units/manifests');
+
+  // Single-unit direct manifest route: inline, external, HEAD, Range (206 & 416), 404, 451, 405.
+  for (const u of [inlineUnit, externalUnit]) {
+    const res = await fetchWorker(noCheckerEnv, call('GET', '/mods/unit/' + u.hash + '/manifest'));
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('Content-Type'), 'application/json');
+    assert.equal(res.headers.get('ETag'), '"' + u.hash + '.json"');
+    const bytes = Buffer.from(await res.arrayBuffer());
+    assert.deepEqual(bytes, u.manifest);
+    assert.equal(sha(bytes), u.hash);
+  }
+  const headRes = await fetchWorker(noCheckerEnv, call('HEAD', '/mods/unit/' + inlineUnit.hash + '/manifest'));
+  assert.equal(headRes.status, 200);
+  assert.equal(Number(headRes.headers.get('Content-Length')), inlineUnit.manifest.length);
+  const rangeRes = await fetchWorker(noCheckerEnv, call('GET', '/mods/unit/' + inlineUnit.hash + '/manifest', { headers: { Range: 'bytes=5-24' } }));
+  assert.equal(rangeRes.status, 206);
+  assert.deepEqual(Buffer.from(await rangeRes.arrayBuffer()), inlineUnit.manifest.subarray(5, 25));
+  assert.equal((await fetchWorker(noCheckerEnv, call('GET', '/mods/unit/' + inlineUnit.hash + '/manifest', { headers: { Range: 'bytes=999999-' } }))).status, 416);
+  assert.equal((await fetchWorker(noCheckerEnv, call('GET', '/mods/unit/' + missingHash + '/manifest'))).status, 404);
+  assert.equal((await fetchWorker(noCheckerEnv, call('GET', '/mods/unit/' + pendingUnit.hash + '/manifest'))).status, 404);
+  const removedRes = await fetchWorker(noCheckerEnv, call('GET', '/mods/unit/' + removedUnit.hash + '/manifest'));
+  assert.equal(removedRes.status, 451);
+  assert.deepEqual((await removedRes.json()).removed, [removedUnit.hash]);
+  assert.equal((await fetchWorker(noCheckerEnv, call('POST', '/mods/unit/' + inlineUnit.hash + '/manifest', { body: '{}' }))).status, 405);
+
+  // Missing external R2 manifest object reports missing cleanly instead of crashing or leaking key.
+  const extKey = env.storage.sql.exec('SELECT manifest_object FROM unit WHERE hash = ?', externalUnit.hash).toArray()[0].manifest_object;
+  await env.MODS.delete(extKey);
+  const afterDel = await (await fetchWorker(noCheckerEnv, call('POST', '/mods/units/manifests', { body: JSON.stringify({ units: [externalUnit.hash] }) }))).json();
+  assert.deepEqual(afterDel.manifests[externalUnit.hash], { state: 'missing' });
+  assert.equal((await fetchWorker(noCheckerEnv, call('GET', '/mods/unit/' + externalUnit.hash + '/manifest'))).status, 404);
+});
+
+test('planStream coalesces 200+ discontiguous spans of a monolithic pack with small and large gaps, preserving exact ZIP bytes and ranges', async () => {
+  const { ArchiveWalker } = await modsModule;
+  const { PACK_MAX_RANGES, PLAN_MAX_RANGES, buildPlanOps, planStream } = await packModule;
+
+  // Case 1: 220 discontiguous kept spans interleaved with dead files (small gaps <= 256 KiB) in one monolithic pack.
+  {
+    const env = await modsEnv();
+    const key = makeKey();
+    const allFiles = {};
+    const subFiles = {};
+    for (let i = 0; i < 220; i++) {
+      const pad = String(i).padStart(3, '0');
+      const kept = Buffer.alloc(130 + (i % 53), (i * 7 + 3) & 255);
+      const skipped = Buffer.alloc(400 + (i % 41), (i * 11 + 5) & 255);
+      allFiles['images/s' + pad + '_a.bimage'] = kept;
+      allFiles['images/s' + pad + '_b.bimage'] = skipped;
+      subFiles['images/s' + pad + '_a.bimage'] = kept;
+    }
+    const mono = makeUnit(allFiles, { name: 'entities/mono_small_gaps' });
+    const sub = makeUnit(subFiles, { name: 'entities/sub_small_gaps' });
+    await publishUnit(env, key, mono);
+    assert.deepEqual(await publishUnit(env, key, sub), { held: true });
+
+    const getsBefore = env.MODS.log.filter(l => l[0] === 'get').length;
+    const res = await fetchWorker(env, call('GET', '/mods/unit/' + sub.hash + '/archive'));
+    assert.equal(res.status, 200);
+    const whole = Buffer.from(await res.arrayBuffer());
+    const getsUsed = env.MODS.log.filter(l => l[0] === 'get').length - getsBefore;
+    assert.equal(getsUsed, 1, '220 small-gap spans coalesce into 1 R2 read (used ' + getsUsed + ')');
+    assert.equal(Number(res.headers.get('Content-Length')), whole.length);
+
+    const entries = unzip(whole);
+    assert.equal(entries.length, 221);
+    assert.deepEqual(entries[0].data, sub.manifest);
+    for (const f of sub.files) assert.equal(sha(entries.find(e => e.name === f.path).data), f.sha256);
+    const w = new ArchiveWalker(whole.length, { hash: false });
+    w.push(new Uint8Array(whole)); w.finish();
+    assert.equal(w.error, null);
+
+    // HTTP 206 range slices across header, coalesced middle spans, and central directory match byte-for-byte.
+    for (const [start, end] of [[0, 38], [39, 12000], [10000, 30000], [whole.length - 5000, whole.length - 1]]) {
+      const rGetsBefore = env.MODS.log.filter(l => l[0] === 'get').length;
+      const part = await fetchWorker(env, call('GET', '/mods/unit/' + sub.hash + '/archive', { headers: { Range: 'bytes=' + start + '-' + end } }));
+      assert.equal(part.status, 206);
+      assert.deepEqual(Buffer.from(await part.arrayBuffer()), whole.subarray(start, end + 1));
+      assert.ok(env.MODS.log.filter(l => l[0] === 'get').length - rGetsBefore <= 1);
+    }
+  }
+
+  // Case 2: 40 discontiguous spans in one pack with EVERY gap > 256 KiB (300 KiB dead blobs) -> bounded by PACK_MAX_RANGES (16).
+  {
+    const env = await modsEnv();
+    const key = makeKey();
+    const allFiles = {};
+    const subFiles = {};
+    for (let i = 0; i < 40; i++) {
+      const pad = String(i).padStart(3, '0');
+      const kept = Buffer.alloc(1024 + i, (i * 13 + 1) & 255);
+      const dead = Buffer.alloc(300 * 1024, (i * 17 + 9) & 255);
+      allFiles['images/g' + pad + '_0keep.bimage'] = kept;
+      allFiles['images/g' + pad + '_1dead.bimage'] = dead;
+      subFiles['images/g' + pad + '_0keep.bimage'] = kept;
+    }
+    const mono = makeUnit(allFiles, { name: 'entities/mono_large_gaps' });
+    const sub = makeUnit(subFiles, { name: 'entities/sub_large_gaps' });
+    await publishUnit(env, key, mono);
+    assert.deepEqual(await publishUnit(env, key, sub), { held: true });
+
+    const getsBefore = env.MODS.log.filter(l => l[0] === 'get').length;
+    const res = await fetchWorker(env, call('GET', '/mods/unit/' + sub.hash + '/archive'));
+    assert.equal(res.status, 200);
+    const whole = Buffer.from(await res.arrayBuffer());
+    const getsUsed = env.MODS.log.filter(l => l[0] === 'get').length - getsBefore;
+    assert.ok(getsUsed <= PACK_MAX_RANGES, 'large-gap spans bounded by PACK_MAX_RANGES: ' + getsUsed);
+
+    const entries = unzip(whole);
+    assert.equal(entries.length, 41);
+    for (const f of sub.files) assert.equal(sha(entries.find(e => e.name === f.path).data), f.sha256);
+    const w = new ArchiveWalker(whole.length, { hash: false });
+    w.push(new Uint8Array(whole)); w.finish();
+    assert.equal(w.error, null);
+
+    const midStart = Math.floor(whole.length / 3);
+    const midEnd = Math.floor((whole.length * 2) / 3);
+    const part = await fetchWorker(env, call('GET', '/mods/unit/' + sub.hash + '/archive', { headers: { Range: 'bytes=' + midStart + '-' + midEnd } }));
+    assert.equal(part.status, 206);
+    assert.deepEqual(Buffer.from(await part.arrayBuffer()), whole.subarray(midStart, midEnd + 1));
+  }
+
+  // Case 3: Renamed paths (interleaved inline local headers) + duplicate blobs in one unit + mid-duplicate Range slice.
+  {
+    const env = await modsEnv();
+    const key = makeKey();
+    const origFiles = {};
+    const remixedFiles = {};
+    for (let i = 0; i < 80; i++) {
+      const pad = String(i).padStart(3, '0');
+      const data = Buffer.alloc(300 + i * 3, (i * 29 + 11) & 255);
+      const skip = Buffer.alloc(250, (i + 50) & 255);
+      origFiles['images/o' + pad + '_a.bimage'] = data;
+      origFiles['images/o' + pad + '_b.bimage'] = skip;
+      // Rename forces synthesized local headers ([null, ...]) between pack spans; add duplicate path sharing the same blob.
+      remixedFiles['images/r' + pad + '_1.bimage'] = data;
+      remixedFiles['images/r' + pad + '_2.bimage'] = data;
+    }
+    const orig = makeUnit(origFiles, { name: 'entities/orig_dup' });
+    const remixed = makeUnit(remixedFiles, { name: 'entities/remixed_dup' });
+    await publishUnit(env, key, orig);
+    assert.deepEqual(await publishUnit(env, key, remixed), { held: true });
+
+    const getsBefore = env.MODS.log.filter(l => l[0] === 'get').length;
+    const res = await fetchWorker(env, call('GET', '/mods/unit/' + remixed.hash + '/archive'));
+    assert.equal(res.status, 200);
+    const whole = Buffer.from(await res.arrayBuffer());
+    const getsUsed = env.MODS.log.filter(l => l[0] === 'get').length - getsBefore;
+    assert.equal(getsUsed, 1, 'interleaved headers and duplicate blobs served in 1 R2 read (used ' + getsUsed + ')');
+
+    const entries = unzip(whole);
+    assert.equal(entries.length, 161);
+    for (const f of remixed.files) assert.equal(sha(entries.find(e => e.name === f.path).data), f.sha256);
+    const w = new ArchiveWalker(whole.length, { hash: false });
+    w.push(new Uint8Array(whole)); w.finish();
+    assert.equal(w.error, null);
+
+    // Slice starting in the middle of the first copy of a duplicated blob (forces clean split + exact output).
+    const firstEntryStart = 30 + 'unit.json'.length + remixed.manifest.length + 30 + 'images/r000_1.bimage'.length;
+    const midFirstDup = firstEntryStart + 100;
+    const part = await fetchWorker(env, call('GET', '/mods/unit/' + remixed.hash + '/archive', {
+      headers: { Range: 'bytes=' + midFirstDup + '-' + (midFirstDup + 2000) },
+    }));
+    assert.equal(part.status, 206);
+    assert.deepEqual(Buffer.from(await part.arrayBuffer()), whole.subarray(midFirstDup, midFirstDup + 2001));
+  }
+
+  // Case 4: Global PLAN_MAX_RANGES cap across 20 packs x 10 large-gap spans = 200 spans.
+  {
+    const bucket = memoryBucket();
+    const plan = [];
+    const expectedParts = [];
+    const raw = Buffer.from('HDR!');
+    for (let p = 0; p < 20; p++) {
+      const objKey = 'pack/' + String(p).padStart(64, '0') + '/' + 'a'.repeat(32);
+      // 10 spans of 64 bytes each, separated by 300 KiB gaps (> 256 KiB).
+      const stride = 64 + 300 * 1024;
+      const objBytes = Buffer.alloc(10 * stride);
+      for (let s = 0; s < 10; s++) {
+        const at = s * stride;
+        const val = Buffer.alloc(64, (p * 11 + s) & 255);
+        val.copy(objBytes, at);
+        plan.push([null, 0, raw.length]);
+        expectedParts.push(raw);
+        plan.push([objKey, at, 64]);
+        expectedParts.push(val);
+      }
+      await bucket.put(objKey, objBytes);
+    }
+    const expected = Buffer.concat(expectedParts);
+    const ops = buildPlanOps(plan, 0, expected.length);
+    const rangeOps = ops.filter(o => o.kind === 'range').length;
+    assert.ok(rangeOps <= PLAN_MAX_RANGES, 'global range ops bounded by PLAN_MAX_RANGES: ' + rangeOps);
+
+    bucket.log.length = 0;
+    const stream = planStream({ MODS: bucket }, plan, raw, 0, expected.length, () => { throw new Error('unexpected missing'); });
+    const actual = Buffer.from(await new Response(stream).arrayBuffer());
+    const getsUsed = bucket.log.filter(l => l[0] === 'get').length;
+    assert.equal(getsUsed, rangeOps);
+    assert.ok(getsUsed <= PLAN_MAX_RANGES);
+    assert.deepEqual(actual, expected);
+  }
+});
+
+test('POST /mods/units/begin handles a 54-unit batch in 1 registry RPC, supports bounded gzip, and enforces auth and 64-unit cap', async () => {
+  const env = await modsEnv();
+  const key = makeKey();
+  const otherKey = makeKey();
+  const reg = await registryModule;
+  const { BEGIN_UNITS_MAX, RETIRED } = await modsModule;
+  assert.equal(BEGIN_UNITS_MAX, 64);
+
+  // Pre-seed shared blobs, held units, a blocked unit, and a blocked blob (>150 distinct blobs total across the 54 units).
+  const sharedBlob = Buffer.from('shared-across-many-units');
+  const sharedSha = sha(sharedBlob);
+  const conflictBlob = Buffer.from('exact-five-bytes');
+  const conflictSha = sha(conflictBlob);
+  const blockedBlobBytes = Buffer.from('sanctioned-payload');
+  const blockedBlobSha = sha(blockedBlobBytes);
+
+  const heldUnits = [];
+  for (let i = 0; i < 16; i++) {
+    const u = makeUnit({
+      ['entities/held_' + i + '.decl']: 'held-' + i,
+      'images/shared.bimage': sharedBlob,
+      ...(i === 0 ? { 'images/conflict.bimage': conflictBlob } : {}),
+    }, { name: 'entities/held_' + i });
+    await publishUnit(env, key, u);
+    heldUnits.push(u);
+  }
+
+  // 4 brand-new units whose blobs are ALL already held in the store -> immediately promoted to held in beginUnits!
+  const instantHeldUnits = [];
+  for (let i = 0; i < 4; i++) {
+    instantHeldUnits.push(makeUnit({
+      ['entities/instant_' + i + '.decl']: 'held-' + i,
+      'images/shared.bimage': sharedBlob,
+    }, { name: 'entities/instant_' + i }));
+  }
+
+  // 28 pending units with 5 unique missing blobs each (140 new distinct blobs > 100 SQLite parameter limit) + 1 shared held blob.
+  const pendingUnits = [];
+  for (let i = 0; i < 28; i++) {
+    const files = { 'images/shared.bimage': sharedBlob };
+    for (let j = 0; j < 5; j++) {
+      files['images/p' + i + '_' + j + '.bimage'] = Buffer.from('pending-blob-' + i + '-' + j);
+    }
+    pendingUnits.push(makeUnit(files, { name: 'entities/pend_' + i }));
+  }
+
+  // 2 removed units: 1 blocked unit hash, 1 unit referencing a blocked_blob.
+  const blockedUnit = makeUnit({ 'entities/removed_u.decl': 'removed-unit' }, { name: 'entities/removed_u' });
+  await publishUnit(env, key, blockedUnit);
+  assert.equal((await admin(env, 'block', { unit: blockedUnit.hash, reason: 'policy' })).status, 200);
+  reg.workshopBlocks(env.storage, 'waw2016p', [blockedBlobSha], 'dmca', true, 1, env.clock.now());
+  const blockedBlobUnit = makeUnit({ 'entities/has_blocked_blob.decl': 'ok', 'images/bad.bimage': blockedBlobBytes }, { name: 'entities/has_blocked_blob' });
+
+  // 4 refused units: bad SHA-256 hash, bad script path (uppercase), bad script path (climbing), and blob size conflict.
+  const goodForBadHash = makeUnit({ 'entities/mismatch.decl': 'mismatch' }, { name: 'entities/mismatch' });
+  const badHash = '0'.repeat(63) + (goodForBadHash.hash.endsWith('0') ? '1' : '0');
+  const makeRawEntry = doc => {
+    const text = canonical(doc);
+    return { hash: sha(Buffer.from(text, 'utf8')), manifest: text };
+  };
+  const badScriptUpper = makeRawEntry({
+    files: [{ path: 'Scripts/BadUpper.lua', sha256: 'a'.repeat(64), size: 12 }],
+    format: 2, game: [], mod: {}, root: { kind: 'entity', name: 'entities/bad_script_1' },
+  });
+  const badScriptClimb = makeRawEntry({
+    files: [{ path: 'scripts/../escape.lua', sha256: 'b'.repeat(64), size: 12 }],
+    format: 2, game: [], mod: {}, root: { kind: 'entity', name: 'entities/bad_script_2' },
+  });
+  const sizeConflictEntry = makeRawEntry({
+    files: [{ path: 'images/conflict.bimage', sha256: conflictSha, size: conflictBlob.length + 99 }],
+    format: 2, game: [], mod: {}, root: { kind: 'entity', name: 'entities/bad_conflict' },
+  });
+
+  const batchItems = [
+    ...heldUnits.map(u => ({ hash: u.hash, manifest: u.manifest.toString('utf8') })),
+    ...instantHeldUnits.map(u => ({ hash: u.hash, manifest: u.manifest.toString('utf8') })),
+    ...pendingUnits.map(u => ({ hash: u.hash, manifest: u.manifest.toString('utf8') })),
+    { hash: blockedUnit.hash, manifest: blockedUnit.manifest.toString('utf8') },
+    { hash: blockedBlobUnit.hash, manifest: blockedBlobUnit.manifest.toString('utf8') },
+    { hash: badHash, manifest: goodForBadHash.manifest.toString('utf8') },
+    badScriptUpper,
+    badScriptClimb,
+    sizeConflictEntry,
+  ];
+  assert.equal(batchItems.length, 54);
+
+  // Instrument UNIT_REGISTRY RPCs and attach a throwing MOD_CHECKER to prove 1 DO RPC and 0 MOD_CHECKER calls.
+  const registryCalls = [];
+  const baseStub = env.UNIT_REGISTRY.get();
+  const countedStub = Object.fromEntries(Object.entries(baseStub).map(([method, fn]) => [
+    method,
+    async (...args) => { registryCalls.push(method); return fn(...args); },
+  ]));
+  const instrumentedEnv = {
+    ...env,
+    UNIT_REGISTRY: { idFromName: name => env.UNIT_REGISTRY.idFromName(name), get: () => countedStub },
+    MOD_CHECKER: {
+      idFromName() { throw new Error('MOD_CHECKER must not be called for batch begin'); },
+      get() { throw new Error('MOD_CHECKER must not be called for batch begin'); },
+    },
+  };
+
+  const res = await fetchWorker(instrumentedEnv, signedJson(key, '/mods/units/begin', { units: batchItems }, { name: 'BatchAuthor' }));
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.deepEqual(registryCalls, ['beginUnits'], 'entire 54-unit batch executes in 1 single UNIT_REGISTRY RPC');
+  assert.equal(
+    env.storage.sql.exec('SELECT display FROM publisher_name WHERE key = ?', key.pub).toArray()[0]?.display,
+    'BatchAuthor',
+    'publisherSeen bound inline in the same transaction',
+  );
+
+  const body = await res.json();
+  assert.equal(Object.keys(body.units).length, 54);
+  for (const u of [...heldUnits, ...instantHeldUnits]) {
+    assert.deepEqual(body.units[u.hash], { held: true, missing: [] });
+  }
+  assert.deepEqual(
+    await status(env, instantHeldUnits.map(u => u.hash)),
+    Object.fromEntries(instantHeldUnits.map(u => [u.hash, 'held'])),
+  );
+  for (const u of pendingUnits) {
+    const entry = body.units[u.hash];
+    assert.equal(entry.held, false);
+    const expectedMissing = u.files.map(f => f.sha256).filter(s => s !== sharedSha).sort();
+    assert.deepEqual(entry.missing, expectedMissing);
+  }
+  for (const h of [blockedUnit.hash, blockedBlobUnit.hash]) {
+    assert.equal(body.units[h].removed, true);
+    assertSentence(body.units[h].why, 'removed why');
+  }
+  for (const h of [badHash, badScriptUpper.hash, badScriptClimb.hash, sizeConflictEntry.hash]) {
+    assert.equal(body.units[h].refused, true);
+    assertSentence(body.units[h].why, 'refused why');
+  }
+
+  // Content-Encoding: gzip (signed over compressed wire body, AND signed over plain JSON body before compression).
+  const gzUnitA = makeUnit({ 'entities/gz_a.decl': 'gzip-unit-a' }, { name: 'entities/gz_a' });
+  const gzUnitB = makeUnit({ 'entities/gz_b.decl': 'gzip-unit-b' }, { name: 'entities/gz_b' });
+  const gzPayload = JSON.stringify({
+    units: [
+      { hash: gzUnitA.hash, manifest: gzUnitA.manifest.toString('utf8') },
+      { hash: gzUnitB.hash, manifest: gzUnitB.manifest.toString('utf8') },
+    ],
+  });
+  const compressed = zlib.gzipSync(Buffer.from(gzPayload, 'utf8'));
+
+  registryCalls.length = 0;
+  const gzRes1 = await fetchWorker(instrumentedEnv, signedCall(key, 'POST', '/mods/units/begin', compressed, {
+    headers: { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' },
+  }));
+  assert.equal(gzRes1.status, 200, await gzRes1.clone().text());
+  assert.deepEqual(registryCalls, ['beginUnits']);
+  const gzBody1 = await gzRes1.json();
+  assert.deepEqual(gzBody1.units[gzUnitA.hash], { held: false, missing: [gzUnitA.files[0].sha256] });
+  assert.deepEqual(gzBody1.units[gzUnitB.hash], { held: false, missing: [gzUnitB.files[0].sha256] });
+
+  const plainSigHeaders = signed(key, 'POST', '/mods/units/begin', Buffer.from(gzPayload, 'utf8'));
+  const gzRes2 = await fetchWorker(instrumentedEnv, call('POST', '/mods/units/begin', {
+    body: compressed,
+    headers: { ...plainSigHeaders, 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' },
+  }));
+  assert.equal(gzRes2.status, 200);
+
+  // Oversized >16 MiB gzip bomb cancels cleanly with 413; corrupt gzip returns 400; unsupported encoding returns 415.
+  const bomb = zlib.gzipSync(Buffer.alloc(16 * MIB + 4096, 0x61));
+  assert.ok(bomb.length < 128 * 1024, 'gzip bomb is tiny on the wire');
+  const bombRes = await fetchWorker(instrumentedEnv, signedCall(key, 'POST', '/mods/units/begin', bomb, {
+    headers: { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' },
+  }));
+  assert.equal(bombRes.status, 413);
+  assertSentence((await bombRes.json()).error, 'gzip bomb refused with 413');
+
+  const corruptGz = await fetchWorker(instrumentedEnv, signedCall(key, 'POST', '/mods/units/begin', Buffer.from('not-a-gzip-stream'), {
+    headers: { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' },
+  }));
+  assert.equal(corruptGz.status, 400);
+  assertSentence((await corruptGz.json()).error, 'corrupt gzip refused with 400');
+
+  const brRes = await fetchWorker(instrumentedEnv, signedCall(key, 'POST', '/mods/units/begin', Buffer.from('{}'), {
+    headers: { 'Content-Type': 'application/json', 'Content-Encoding': 'br' },
+  }));
+  assert.equal(brRes.status, 415);
+  assertSentence((await brRes.json()).error, 'unsupported content-encoding');
+
+  // Auth signature checks: unsigned, wrong key signature, forged gzip signature.
+  assert.equal((await fetchWorker(instrumentedEnv, call('POST', '/mods/units/begin', { body: '{"units":[]}' }))).status, 403);
+  const forgedHeaders = { ...signed(otherKey, 'POST', '/mods/units/begin', Buffer.from('{"units":[]}')), 'X-Publisher-Key': key.pub };
+  assert.equal((await fetchWorker(instrumentedEnv, call('POST', '/mods/units/begin', { body: '{"units":[]}', headers: forgedHeaders }))).status, 403);
+  assert.equal((await fetchWorker(instrumentedEnv, call('POST', '/mods/units/begin', {
+    body: bomb,
+    headers: { ...forgedHeaders, 'Content-Encoding': 'gzip' },
+  }))).status, 403);
+
+  // >64 cap check, malformed inputs, wrong method, and retired format-1 manifest.
+  const tooMany = Array.from({ length: BEGIN_UNITS_MAX + 1 }, (_, i) => ({
+    hash: String(i).padStart(64, '0'),
+    manifest: '{}',
+  }));
+  const capRes = await fetchWorker(instrumentedEnv, signedJson(key, '/mods/units/begin', { units: tooMany }));
+  assert.equal(capRes.status, 400);
+  assertSentence((await capRes.json()).error, 'over 64 cap');
+
+  for (const badBody of ['{}', '{"units":"nope"}', JSON.stringify({ units: [{ hash: 'not-hex', manifest: '{}' }] }), JSON.stringify({ units: [{ hash: 'a'.repeat(64), manifest: 123 }] })]) {
+    const r = await fetchWorker(instrumentedEnv, signedCall(key, 'POST', '/mods/units/begin', badBody, { headers: { 'Content-Type': 'application/json' } }));
+    assert.equal(r.status, 400);
+    assertSentence((await r.json()).error, 'malformed batch begin');
+  }
+  assert.equal((await fetchWorker(instrumentedEnv, call('GET', '/mods/units/begin'))).status, 405);
+
+  const retiredEntry = makeRawEntry({
+    files: [], format: 1, game: [], mod: {}, root: { kind: 'entity', name: 'entities/old' },
+  });
+  const retRes = await fetchWorker(instrumentedEnv, signedJson(key, '/mods/units/begin', { units: [retiredEntry] }));
+  assert.equal(retRes.status, 410);
+  assert.equal((await retRes.json()).error, RETIRED);
+});
+
+test('single-pass streaming putUnitArchive performs zero r2.get() reads, cleans up R2 on refusal, and commits 4 concurrent parallel packs', async () => {
+  const env = await modsEnv();
+  const key = makeKey();
+
+  // Attach throwing MOD_CHECKER and count UNIT_REGISTRY calls to verify single-pass Worker execution and 1-RPC getUnitArchive.
+  const registryCalls = [];
+  const baseStub = env.UNIT_REGISTRY.get();
+  const countedStub = Object.fromEntries(Object.entries(baseStub).map(([method, fn]) => [
+    method,
+    async (...args) => { registryCalls.push(method); return fn(...args); },
+  ]));
+  const fastEnv = {
+    ...env,
+    UNIT_REGISTRY: { idFromName: name => env.UNIT_REGISTRY.idFromName(name), get: () => countedStub },
+    MOD_CHECKER: {
+      idFromName() { throw new Error('MOD_CHECKER must not be called for streaming archive upload or single-RPC archive read'); },
+      get() { throw new Error('MOD_CHECKER must not be called for streaming archive upload or single-RPC archive read'); },
+    },
+  };
+
+  // 1. Single-pass upload makes 0 r2.get() and 0 r2.head() calls, and cleans up pack objects on every refusal.
+  const checkUnit = makeUnit({
+    'entities/stream.decl': 'entityDef stream {}',
+    'images/tex.bimage': Buffer.alloc(140000, 0x5a),
+    'scripts/logic.lua': 'return "clean utf-8 script"\n',
+  }, { name: 'entities/stream' });
+  const begun = await (await fetchWorker(env, signedCall(key, 'POST', '/mods/unit/' + checkUnit.hash + '/begin', checkUnit.manifest))).json();
+  assert.equal(begun.missing.length, 3);
+
+  const sendArchive = (unit, archiveBytes, method = 'PUT', extraHeaders = {}, overrideSig = null) => {
+    const route = '/mods/unit/' + unit.hash + '/archive';
+    const sigHeaders = overrideSig || signed(key, method, route, archiveBytes);
+    return fetchWorker(fastEnv, call(method, route, {
+      body: archiveBytes,
+      headers: { ...sigHeaders, 'Content-Type': 'application/zip', 'Content-Length': String(archiveBytes.length), ...extraHeaders },
+    }));
+  };
+
+  env.MODS.log.length = 0;
+  // Bad CRC-32
+  const badCrc = unitZip(checkUnit, begun.missing, e => e.name === 'images/tex.bimage' ? { ...e, crc: (zlib.crc32(e.data) ^ 0xffffffff) >>> 0 } : e);
+  let res = await sendArchive(checkUnit, badCrc);
+  assert.equal(res.status, 422);
+  assertSentence((await res.json()).error, 'bad CRC refusal');
+
+  // Bad SHA-256 (content differs from manifest)
+  const badSha = unitZip(checkUnit, begun.missing, e => e.name === 'images/tex.bimage' ? { ...e, data: Buffer.alloc(140000, 0x5b) } : e);
+  res = await sendArchive(checkUnit, badSha);
+  assert.equal(res.status, 422);
+  assertSentence((await res.json()).error, 'bad SHA refusal');
+
+  // Script safety refusals (compiled bytecode, NUL byte, invalid UTF-8)
+  for (const [label, badScriptBytes] of [
+    ['lua bytecode', Buffer.from([0x1b, 0x4c, 0x75, 0x61, 0x54, 0x00])],
+    ['lua nul byte', Buffer.from('local x = 1\0return x')],
+    ['lua bad utf8', Buffer.from([0x2d, 0x2d, 0xff, 0xfe])],
+  ]) {
+    const su = makeUnit({ 'scripts/bad.lua': badScriptBytes }, { name: 'entities/' + label.replace(/ /g, '_') });
+    const sb = await (await fetchWorker(env, signedCall(key, 'POST', '/mods/unit/' + su.hash + '/begin', su.manifest))).json();
+    const sz = unitZip(su, sb.missing);
+    const sr = await sendArchive(su, sz);
+    assert.equal(sr.status, 422, label);
+    assertSentence((await sr.json()).error, label);
+  }
+
+  // Bad signature and truncated/overflow stream refusals
+  const goodZip = unitZip(checkUnit, begun.missing);
+  const wrongSig = signed(key, 'PUT', '/mods/unit/' + checkUnit.hash + '/archive', Buffer.from('tampered'));
+  assert.equal((await sendArchive(checkUnit, goodZip, 'PUT', {}, wrongSig)).status, 403);
+  assert.equal((await fetchWorker(fastEnv, call('PUT', '/mods/unit/' + checkUnit.hash + '/archive', {
+    body: goodZip.subarray(0, goodZip.length - 10),
+    headers: { ...signed(key, 'PUT', '/mods/unit/' + checkUnit.hash + '/archive', goodZip), 'Content-Type': 'application/zip', 'Content-Length': String(goodZip.length) },
+  }))).status, 400);
+  assert.equal((await fetchWorker(fastEnv, call('PUT', '/mods/unit/' + checkUnit.hash + '/archive', {
+    body: Buffer.concat([goodZip, Buffer.from('extra')]),
+    headers: { ...signed(key, 'PUT', '/mods/unit/' + checkUnit.hash + '/archive', goodZip), 'Content-Type': 'application/zip', 'Content-Length': String(goodZip.length) },
+  }))).status, 400);
+
+  // Every refused upload cleaned up its R2 pack object and performed 0 r2.get() reads!
+  assert.equal([...env.MODS.objects.keys()].filter(k => k.startsWith('pack/')).length, 0, 'all refused pack objects deleted from R2');
+  assert.equal(env.MODS.log.filter(([op]) => op === 'get').length, 0, 'zero r2.get() calls across all refused uploads');
+
+  // Valid single-pass upload: 0 r2.get() calls, 0 r2.head() calls, 201 held!
+  env.MODS.log.length = 0;
+  res = await sendArchive(checkUnit, goodZip);
+  assert.equal(res.status, 201, await res.clone().text());
+  assert.deepEqual(await res.json(), { held: true });
+  assert.equal(env.MODS.log.filter(([op]) => op === 'get').length, 0, 'zero r2.get() calls during valid streaming archive PUT');
+  assert.equal(env.MODS.log.filter(([op]) => op === 'head').length, 0, 'zero r2.head() calls during valid streaming archive PUT');
+
+  // 2. Concurrent 4-way parallel multi-pack uploads for one pending unit (mixing PUT and POST).
+  const multiFiles = {};
+  for (let i = 0; i < 40; i++) {
+    const pad = String(i).padStart(2, '0');
+    multiFiles['images/chunk_' + pad + '.bimage'] = Buffer.alloc(4096 + i * 37, (i * 19 + 3) & 255);
+  }
+  const multiUnit = makeUnit(multiFiles, { name: 'entities/parallel_4pack' });
+  const batchBeginRes = await fetchWorker(fastEnv, signedJson(key, '/mods/units/begin', {
+    units: [{ hash: multiUnit.hash, manifest: multiUnit.manifest.toString('utf8') }],
+  }));
+  assert.equal(batchBeginRes.status, 200);
+  const allMissing = (await batchBeginRes.json()).units[multiUnit.hash].missing;
+  assert.equal(allMissing.length, 40);
+
+  const slices = [0, 1, 2, 3].map(k => allMissing.slice(k * 10, (k + 1) * 10));
+  env.MODS.log.length = 0;
+  const packResponses = await Promise.all(slices.map((slice, idx) =>
+    sendArchive(multiUnit, unitZip(multiUnit, slice), idx % 2 === 0 ? 'PUT' : 'POST')));
+  const statuses = packResponses.map(r => r.status).sort();
+  assert.deepEqual(statuses, [200, 200, 200, 201], '3 partial packs return 200 and the completing 4th pack promotes unit with 201');
+  assert.equal(env.MODS.log.filter(([op]) => op === 'get').length, 0, 'zero r2.get() calls across 4 concurrent pack uploads');
+
+  const bodies = await Promise.all(packResponses.map(r => r.json()));
+  assert.equal(bodies.filter(b => b.held === true).length, 1);
+  assert.equal(bodies.filter(b => b.held === false && Array.isArray(b.missing) && b.missing.length > 0).length, 3);
+  assert.deepEqual(await status(env, [multiUnit.hash]), { [multiUnit.hash]: 'held' });
+
+  // 3. Single-RPC getUnitArchive verification (1 UNIT_REGISTRY RPC: unitServed, 0 unitStatus, 0 MOD_CHECKER).
+  registryCalls.length = 0;
+  const dlRes = await fetchWorker(fastEnv, call('GET', '/mods/unit/' + multiUnit.hash + '/archive'));
+  assert.equal(dlRes.status, 200);
+  const dlBytes = Buffer.from(await dlRes.arrayBuffer());
+  assert.deepEqual(registryCalls, ['unitServed'], 'GET /mods/unit/<hash>/archive makes 1 single DO lookup (unitServed)');
+  const unzipped = unzip(dlBytes);
+  assert.equal(unzipped.length, 41);
+  assert.deepEqual(unzipped[0].data, multiUnit.manifest);
+  for (const f of multiUnit.files) assert.equal(sha(unzipped.find(e => e.name === f.path).data), f.sha256);
+
+  // Missing and removed archives also execute in 1 single unitServed DO RPC.
+  registryCalls.length = 0;
+  assert.equal((await fetchWorker(fastEnv, call('GET', '/mods/unit/' + 'f'.repeat(64) + '/archive'))).status, 404);
+  assert.deepEqual(registryCalls, ['unitServed']);
+
+  assert.equal((await admin(env, 'block', { unit: checkUnit.hash, reason: 'test' })).status, 200);
+  registryCalls.length = 0;
+  assert.equal((await fetchWorker(fastEnv, call('GET', '/mods/unit/' + checkUnit.hash + '/archive'))).status, 451);
+  assert.deepEqual(registryCalls, ['unitServed']);
 });

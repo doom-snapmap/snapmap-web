@@ -30,6 +30,9 @@ import { authOf, verifySigned, verifyBody, claimedKey, foldedName } from './mods
 export const ONE_REQUEST_MAX = 95 * 1024 * 1024;
 export const PART_SIZE = 16 * 1024 * 1024;
 export const UNITS_MAX = 4096;                 // units one status request names (SPEC 10.2)
+export const MANIFESTS_MAX = 128;              // units one batch manifest request names
+export const BEGIN_UNITS_MAX = 64;             // units one batch begin request names
+export const BEGIN_UNITS_BODY_MAX = 16 * 1024 * 1024;
 export const MANIFEST_INLINE = 1024 * 1024;    // a manifest larger than this is an R2 object of its own
 const CLIENT_REVALIDATE = 'private, max-age=0, must-revalidate';
 const PURGE_BATCH = 500;
@@ -84,6 +87,42 @@ async function modsBody(req, maxBytes) {
     if (error instanceof RequestError && error.status === 413) throw new RequestError(BODY_TOO_LARGE, 413);
     if (error instanceof RequestError && error.status === 400) throw new RequestError(BODY_BROKEN, 400);
     throw error;
+  }
+}
+
+/* Decompresses a gzip request body with a strict decompressed byte ceiling (`maxBytes`),
+ * cancelling immediately on an oversized stream so a gzip bomb never allocates unbounded memory. */
+async function gunzipBounded(wireBytes, maxBytes) {
+  const ds = new DecompressionStream('gzip');
+  const writer = ds.writable.getWriter();
+  const writeDone = writer.write(wireBytes).then(() => writer.close()).catch(() => {});
+  const reader = ds.readable.getReader();
+  let buffer = new Uint8Array(Math.min(65536, maxBytes));
+  let length = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!(value instanceof Uint8Array)) throw new RequestError(BODY_BROKEN, 400);
+      if (value.byteLength > maxBytes - length) throw new RequestError(BODY_TOO_LARGE, 413);
+      if (length + value.byteLength > buffer.length) {
+        const larger = new Uint8Array(Math.min(maxBytes, Math.max(buffer.length * 2, length + value.byteLength)));
+        larger.set(buffer.subarray(0, length));
+        buffer = larger;
+      }
+      buffer.set(value, length);
+      length += value.byteLength;
+    }
+    await writeDone;
+    return buffer.subarray(0, length);
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    await writer.abort().catch(() => {});
+    await writeDone;
+    if (error instanceof RequestError) throw error;
+    throw new RequestError('The compressed request body could not be read; send it again.', 400);
+  } finally {
+    reader.releaseLock();
   }
 }
 
@@ -820,7 +859,10 @@ async function walkStream(stream, length, options = {}) {
   const whole = options.wholeHash ? new StreamHash() : null;
   let reader, byob = true;
   try { reader = stream.getReader({ mode: 'byob' }); } catch { byob = false; reader = stream.getReader(); }
+  let seen = 0;
   const feed = async bytes => {
+    seen += bytes.byteLength;
+    if (seen > length) throw new Error('stream longer than declared');
     if (whole) whole.write(bytes);
     walker.push(bytes);
     await walker.settled();
@@ -839,35 +881,31 @@ async function walkStream(stream, length, options = {}) {
         if (r.done) { done = true; if (r.value) buf = new Uint8Array(r.value.buffer); break; }
         buf = new Uint8Array(r.value.buffer);
         filled += r.value.byteLength;
+        if (seen + filled > length) throw new Error('stream longer than declared');
       }
       if (filled) await feed(buf.subarray(0, filled));
       if (done) break;
     }
-  } catch { return null; }
+  } catch {
+    try { await reader.cancel(); } catch { /* Stream already errored or closed. */ }
+    if (whole) whole.end();
+    if (walker.current?.hash) walker.current.hash.end();
+    return null;
+  }
   finally { reader.releaseLock(); }
   walker.finish();
   if (whole) walker.wholeSha = await whole.end();
   return walker;
 }
 
-/* The check of an uploaded unit archive stored as `object` (SPEC 3.7 upload checks 3 and 4): read
- * back once, every entry hashed and its CRC-32 computed; unit.json must be the unit's begun manifest,
- * every other entry a file that manifest lists, at its path, with its SHA-256 and size, and nothing
- * else. The signature covers the archive's SHA-256, computed in the same pass. A passing archive is
- * kept as a pack; a refused one is deleted. Returns { status, body }. */
-export async function checkUnitArchiveIn(env, hash, object, size, auth) {
-  const refuseWith = async (status, error, extra = {}) => { await deleteObjects(env, [object]); return { status, body: { error, ...extra } }; };
-  const head = await env.MODS.head(object);
-  if (!head || head.size !== size) return refuseWith(400, 'The upload ended before the whole archive arrived; try again.');
-  const row = await registry(env, 'unitRow', hash);
-  if (!row) return refuseWith(409, 'The mod store has no upload of this unit begun; begin it again.');
-  const mbytes = await manifestBytes(env, row);
-  if (!mbytes) return refuseWith(503, UNAVAILABLE);
-  const verdict = unitVerdict(mbytes);
-  if (verdict.error) return refuseWith(503, UNAVAILABLE);
-  const listed = new Map(verdict.files.map(f => [f.path, f]));
-  const obj = await env.MODS.get(object);
-  const walker = obj ? await walkStream(obj.body, size, { crc: true, wholeHash: true, capture: UNIT_JSON }) : null;
+/* Verifies an already-walked unit archive stored at `object` (`size` bytes) against `row` and `auth`,
+ * charges the verified publishing key's byte quota, and commits the pack in UNIT_REGISTRY. Deletes
+ * `object` before returning any refusal. */
+async function verifyWalkedUnitArchive(env, hash, object, size, auth, row, walker) {
+  const refuseWith = async (status, error, extra = {}, headers = undefined) => {
+    await deleteObjects(env, [object]);
+    return { status, body: { error, ...extra }, ...(headers ? { headers } : {}) };
+  };
   if (!walker) return refuseWith(503, UNAVAILABLE);
   if (walker.error) return refuseWith(422, walker.error);
   await walker.digests();
@@ -879,14 +917,22 @@ export async function checkUnitArchiveIn(env, hash, object, size, auth) {
     try { keyLimit = await admitKey(env, [['mod_bytes', size]], signed.key); }
     catch { return refuseWith(503, UNAVAILABLE); }
     if (!keyLimit.allowed) {
-      await deleteObjects(env, [object]);
-      return {
-        status: 429,
-        body: { error: 'Too many mod store requests came from this computer or publishing key this hour; try again later.' },
-        headers: { 'Retry-After': retryAfterHour() }
-      };
+      return refuseWith(
+        429,
+        'Too many mod store requests came from this computer or publishing key this hour; try again later.',
+        {},
+        { 'Retry-After': retryAfterHour() },
+      );
     }
   }
+  const unitEntry = walker.entries.find(e => e.name === UNIT_JSON);
+  const mbytes = row.manifest !== null && row.manifest !== undefined
+    ? new TextEncoder().encode(row.manifest)
+    : (unitEntry && unitEntry.sha === hash && walker.captured ? walker.captured : await manifestBytes(env, row));
+  if (!mbytes) return refuseWith(503, UNAVAILABLE);
+  const verdict = unitVerdict(mbytes);
+  if (verdict.error) return refuseWith(503, UNAVAILABLE);
+  const listed = new Map(verdict.files.map(f => [f.path, f]));
   let manifestSeen = false;
   const blobs = [];
   for (const e of walker.entries) {
@@ -910,6 +956,22 @@ export async function checkUnitArchiveIn(env, hash, object, size, auth) {
   if (result.gone) return { status: 409, body: { error: 'The mod store has no upload of this unit begun; begin it again.' } };
   if (result.held) return { status: 201, body: { held: true } };
   return { status: 200, body: { held: false, missing: result.missing } };
+}
+
+/* The check of an uploaded unit archive stored as `object` (SPEC 3.7 upload checks 3 and 4): read
+ * back once, every entry hashed and its CRC-32 computed; unit.json must be the unit's begun manifest,
+ * every other entry a file that manifest lists, at its path, with its SHA-256 and size, and nothing
+ * else. The signature covers the archive's SHA-256, computed in the same pass. A passing archive is
+ * kept as a pack; a refused one is deleted. Returns { status, body }. */
+export async function checkUnitArchiveIn(env, hash, object, size, auth) {
+  const refuseWith = async (status, error, extra = {}) => { await deleteObjects(env, [object]); return { status, body: { error, ...extra } }; };
+  const head = await env.MODS.head(object);
+  if (!head || head.size !== size) return refuseWith(400, 'The upload ended before the whole archive arrived; try again.');
+  const row = await registry(env, 'unitRow', hash);
+  if (!row) return refuseWith(409, 'The mod store has no upload of this unit begun; begin it again.');
+  const obj = await env.MODS.get(object);
+  const walker = obj ? await walkStream(obj.body, size, { crc: true, wholeHash: true, capture: UNIT_JSON }) : null;
+  return verifyWalkedUnitArchive(env, hash, object, size, auth, row, walker);
 }
 
 /* The check of one blob uploaded in parts, stored as `object`: its SHA-256, size and CRC-32. */
@@ -951,9 +1013,9 @@ export function wantedFiles(files, want) {
 
 /* The serving plan of a unit's archive: unit.json and every file, or (`want`) the files a mask names, so a player who
  * holds most of a unit's files already still gets the rest in one request. */
-export async function archivePlanIn(env, hash, want = null, release = null) {
-  const served = await registry(env, 'unitServed', hash, true);
-  if (!served) return null;
+export async function archivePlanIn(env, hash, want = null, release = null, preloaded = null) {
+  const served = preloaded || await registry(env, 'unitServed', hash, true);
+  if (!served || served.state !== 'held') return null;
   const mbytes = await manifestBytes(env, served);
   const verdict = mbytes ? unitVerdict(mbytes) : null;
   if (!verdict || verdict.error) return null;
@@ -1002,11 +1064,8 @@ export async function archivePlanIn(env, hash, want = null, release = null) {
 // Workshop accesses storage only through these operations. Manifest reads require a held unit.
 export async function readWorkshopManifest(env, hash) {
   const row = await registry(env, 'unitServed', hash, false);
-  if (!row) {
-    const state = await registry(env, 'unitStatus', [hash]);
-    if (state[hash] === 'removed') throw refuse(REMOVED, 451, { removed: [hash] });
-    return null;
-  }
+  if (row?.state === 'removed') throw refuse(REMOVED, 451, { removed: [hash] });
+  if (row?.state !== 'held') return null;
   const bytes = await manifestBytes(env, row);
   return bytes ? JSON.parse(new TextDecoder().decode(bytes)) : null;
 }
@@ -1114,6 +1173,63 @@ async function postUnits(req, env) {
   return reply(await registry(env, 'unitStatus', body.units));
 }
 
+/* POST /mods/units/manifests {"units": [hash...]}: state and raw canonical unit.json UTF-8 string
+ * for each unit (at most MANIFESTS_MAX), read directly from UNIT_REGISTRY and R2 without invoking
+ * MOD_CHECKER's archive planner. */
+async function postUnitManifests(req, env) {
+  const limit = await admit(req, env, [['mod_get', 1]], true);
+  if (!limit.allowed) { await discard(req); return rateLimited(limit); }
+  const body = await readRequestJson(req);
+  if (!Array.isArray(body.units) || !body.units.every(h => typeof h === 'string' && HEX64.test(h))) return refuse('The request does not list units by hash.', 400);
+  if (body.units.length > MANIFESTS_MAX) return refuse('The request names more than ' + MANIFESTS_MAX + ' units; ask in several requests.', 400);
+  const rows = await registry(env, 'unitManifests', body.units);
+  const manifests = {};
+  const external = [];
+  for (const [hash, entry] of Object.entries(rows)) {
+    if (entry.state !== 'held') manifests[hash] = { state: entry.state };
+    else if (typeof entry.manifest === 'string') manifests[hash] = { state: 'held', manifest: entry.manifest };
+    else if (entry.manifestObject) external.push([hash, entry.manifestObject]);
+    else manifests[hash] = { state: 'missing' };
+  }
+  if (external.length) {
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+    let next = 0;
+    const workers = Array.from({ length: Math.min(6, external.length) }, async () => {
+      while (next < external.length) {
+        const [hash, object] = external[next++];
+        const obj = await env.MODS.get(object);
+        if (!obj) { manifests[hash] = { state: 'missing' }; continue; }
+        manifests[hash] = { state: 'held', manifest: decoder.decode(await obj.arrayBuffer()) };
+      }
+    });
+    await Promise.all(workers);
+  }
+  return reply({ manifests });
+}
+
+/* GET /mods/unit/<hash>/manifest: the unit's exact canonical unit.json UTF-8 bytes, read directly
+ * from UNIT_REGISTRY and R2 without running MOD_CHECKER's archive planner. */
+async function getUnitManifest(req, env, hash, ctx) {
+  const limit = await admit(req, env, [['mod_get', 1]], true);
+  if (!limit.allowed) return rateLimited(limit);
+  const found = (await registry(env, 'unitManifests', [hash]))[hash];
+  if (found?.state === 'removed') return refuse(REMOVED, 451, { removed: [hash] });
+  if (found?.state !== 'held') return refuse(NO_UNIT, 404);
+  const key = edgeKey(req, null, ctx);
+  const cached = await edgeHit(key);
+  if (cached) return cached;
+  const bytes = await manifestBytes(env, found);
+  if (!bytes) return refuse(NO_UNIT, 404);
+  const tag = hash + '.json';
+  const range = req.method === 'GET' ? wantedRange(req, bytes.byteLength, tag) : null;
+  if (range === 'unsatisfiable') return unsatisfiable(bytes.byteLength);
+  const start = range ? range.start : 0, end = range ? range.end : bytes.byteLength;
+  const headers = objectHeaders('application/json', end - start, tag);
+  if (range) headers.set('Content-Range', 'bytes ' + start + '-' + (end - 1) + '/' + bytes.byteLength);
+  if (req.method === 'HEAD') return new Response(null, { status: range ? 206 : 200, headers });
+  return fillEdge(key, new Response(bytes.subarray(start, end), { status: range ? 206 : 200, headers }), ctx);
+}
+
 // Consult the registry before every cache lookup. Clients revalidate so takedowns apply immediately.
 function edgeKey(req, release, ctx) {
   if (!ctx?.waitUntil || !globalThis.caches?.default || req.method !== 'GET' || req.headers.has('Range')) return null;
@@ -1151,13 +1267,19 @@ async function getUnitArchive(req, env, hash, ctx) {
   if (!limit.allowed) return rateLimited(limit);
   const params = new URL(req.url).searchParams;
   const want = params.get('want'), release = params.get('release');
-  const status = await registry(env, 'unitStatus', [hash]);
-  if (status[hash] === 'removed') return refuse(REMOVED, 451, { removed: [hash] });
-  if (status[hash] !== 'held') return refuse(NO_UNIT, 404);
   const key = want === null ? edgeKey(req, release, ctx) : null;
   const cached = await edgeHit(key);
+  const served = await registry(env, 'unitServed', hash, !cached);
+  if (served?.state === 'removed') {
+    try { await cached?.body?.cancel(); } catch { /* Unused cached stream. */ }
+    return refuse(REMOVED, 451, { removed: [hash] });
+  }
+  if (served?.state !== 'held') {
+    try { await cached?.body?.cancel(); } catch { /* Unused cached stream. */ }
+    return refuse(NO_UNIT, 404);
+  }
   if (cached) return cached;
-  const made = await checker(env, 'unit:' + hash, 'plan', hash, want, release);
+  const made = await archivePlanIn(env, hash, want, release, served);
   if (!made) return refuse(NO_UNIT, 404);
   if (made.bad) return refuse('The request names the unit\'s files with a mask that does not fit it.', 400);
   const tag = hash + (release === null ? '' : '.' + release) + (want === null ? '' : '.' + want) + '.zip';
@@ -1224,12 +1346,123 @@ async function postBegin(req, env, hash, path) {
   return answer(await checker(env, 'unit:' + hash, 'begin', hash, bytes, auth));
 }
 
+/* POST /mods/units/begin {"units": [{"hash", "manifest"}, ...]}: begins up to BEGIN_UNITS_MAX units
+ * in one signed request (accepting Content-Encoding: gzip up to BEGIN_UNITS_BODY_MAX decompressed),
+ * validating every manifest in-process and executing UNIT_REGISTRY.beginUnits in one transaction. */
+async function postBeginUnits(req, env, path) {
+  const auth = authOf(req, path);
+  const { refusal } = writerKey(auth);
+  if (refusal) { await discard(req); return refusal; }
+  const encoding = (req.headers.get('Content-Encoding') || '').trim().toLowerCase();
+  const isGzip = encoding === 'gzip' || encoding === 'x-gzip';
+  if (encoding && encoding !== 'identity' && !isGzip) {
+    await discard(req);
+    return refuse('The mod store supports only uncompressed or gzip request bodies.', 415);
+  }
+  const wireBytes = await modsBody(req, BEGIN_UNITS_BODY_MAX);
+  let signed = await verifyBody(auth, wireBytes);
+  let plainBytes = wireBytes;
+  if (isGzip) {
+    if (signed.refusal) {
+      try {
+        plainBytes = await gunzipBounded(wireBytes, BEGIN_UNITS_BODY_MAX);
+        const alt = await verifyBody(auth, plainBytes);
+        if (!alt.refusal) signed = alt;
+      } catch {
+        return refuse(signed.refusal, 403);
+      }
+    } else {
+      plainBytes = await gunzipBounded(wireBytes, BEGIN_UNITS_BODY_MAX);
+    }
+  }
+  if (signed.refusal) return refuse(signed.refusal, 403);
+  const limit = await admit(req, env, [['mod_build_put', 1]], false, signed.key);
+  if (!limit.allowed) return rateLimited(limit);
+
+  let body;
+  try { body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plainBytes)); }
+  catch { body = null; }
+  if (!plainObject(body)) return refuse('The request body is not a JSON object.', 400);
+  if (!Array.isArray(body.units)) return refuse('The request does not list units to begin.', 400);
+  if (body.units.length > BEGIN_UNITS_MAX) {
+    return refuse('The request names more than ' + BEGIN_UNITS_MAX + ' units; begin them in several requests.', 400);
+  }
+  for (const item of body.units) {
+    if (!plainObject(item) || typeof item.hash !== 'string' || !HEX64.test(item.hash) || typeof item.manifest !== 'string') {
+      return refuse('The request does not list each unit with its lowercase hex hash and manifest.', 400);
+    }
+  }
+
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+  const out = {};
+  const toPrepare = [];
+  const seenHashes = new Set();
+
+  for (const item of body.units) {
+    if (seenHashes.has(item.hash) && out[item.hash] === undefined) continue;
+    const bytes = encoder.encode(item.manifest);
+    if ((await sha256Hex(bytes)) !== item.hash) {
+      if (!seenHashes.has(item.hash)) out[item.hash] = { refused: true, why: 'The unit\'s manifest does not have the SHA-256 its entry names.' };
+      continue;
+    }
+    const verdict = unitVerdict(bytes);
+    if (verdict.error) {
+      if (verdict.status === 410) return refuse(verdict.error, 410);
+      if (!seenHashes.has(item.hash)) out[item.hash] = { refused: true, why: verdict.error };
+      continue;
+    }
+    delete out[item.hash];
+    seenHashes.add(item.hash);
+    toPrepare.push({ hash: item.hash, bytes, verdict });
+  }
+
+  const prepared = [];
+  const uploadedManifests = [];
+  try {
+    for (const { hash, bytes, verdict } of toPrepare) {
+      let manifest = null, manifestObject = null, repairObject = null;
+      if (bytes.byteLength <= MANIFEST_INLINE) {
+        manifest = decoder.decode(bytes);
+      } else {
+        const prior = await registry(env, 'unitRow', hash);
+        if (prior?.manifest_object && !(await env.MODS.head(prior.manifest_object))) repairObject = prior.manifest_object;
+        manifestObject = newObjectKey('manifest', hash);
+        await env.MODS.put(manifestObject, bytes, { httpMetadata: { contentType: 'application/json' } });
+        uploadedManifests.push(manifestObject);
+      }
+      prepared.push({
+        hash, manifest, manifestObject, repairObject, mlen: bytes.byteLength, size: verdict.size,
+        files: verdict.distinct, spelled: verdict.spelled, rootKind: verdict.root.kind, rootName: verdict.root.name, key: signed.key,
+      });
+    }
+  } catch (error) {
+    await deleteObjects(env, uploadedManifests);
+    throw error;
+  }
+
+  const result = await registry(env, 'beginUnits', {
+    units: prepared,
+    publisher: { key: signed.key, name: signed.name, folded: foldedName(signed.name) },
+  });
+  await deleteQueued(env, result.discard);
+
+  for (const [hash, r] of Object.entries(result.units)) {
+    if (r.blocked) out[hash] = { removed: true, why: REMOVED };
+    else if (r.conflict) out[hash] = { refused: true, why: 'The unit\'s manifest names a file at another size than the bytes of that SHA-256.' };
+    else if (r.held) out[hash] = { held: true, missing: [] };
+    else out[hash] = { held: false, missing: r.missing };
+  }
+  return reply({ units: out }, 200);
+}
+
 /* PUT /mods/unit/<hash>/archive: a ZIP of unit.json and the blobs the begin answered missing, in one
- * request of at most ONE_REQUEST_MAX bytes. Piped to an object of its own, then checked; a refused
- * archive is deleted, and since no row names it, it is never served in between. */
+ * request of at most ONE_REQUEST_MAX bytes. Teed concurrently into R2 and the streaming archive
+ * verifier in one pass with zero R2 read-back; a refused archive is deleted before answering, and
+ * since no row names it, it is never served in between. */
 async function putUnitArchive(req, env, hash, path) {
   const auth = authOf(req, path);
-  const { key, refusal: unsigned } = writerKey(auth);
+  const { refusal: unsigned } = writerKey(auth);
   if (unsigned) { await discard(req); return unsigned; }
   const type = (req.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
   if (type !== 'application/zip') { await discard(req); return refuse('A unit archive must be sent as application/zip.', 415); }
@@ -1240,14 +1473,23 @@ async function putUnitArchive(req, env, hash, path) {
   const limit = await admit(req, env, [['mod_bytes', length]], false, null, [['mod_daily_bytes', length]]);
   if (!limit.allowed) { await discard(req); return rateLimited(limit); }
   if (!req.body) return refuse('The upload ended before the whole archive arrived; try again.', 400);
+  const row = await registry(env, 'unitRow', hash);
+  if (!row) {
+    await discard(req);
+    return refuse('The mod store has no upload of this unit begun; begin it again.', 409);
+  }
   const object = newObjectKey('pack', hash);
-  try {
-    await env.MODS.put(object, req.body.pipeThrough(new FixedLengthStream(length)), { httpMetadata: { contentType: 'application/zip' } });
-  } catch {
+  const [branchA, branchB] = req.body.tee();
+  const [putSettled, walkSettled] = await Promise.allSettled([
+    env.MODS.put(object, branchA.pipeThrough(new FixedLengthStream(length)), { httpMetadata: { contentType: 'application/zip' } }),
+    walkStream(branchB, length, { crc: true, wholeHash: true, capture: UNIT_JSON }),
+  ]);
+  if (putSettled.status !== 'fulfilled' || !putSettled.value || putSettled.value.size !== length ||
+      walkSettled.status !== 'fulfilled' || !walkSettled.value) {
     await deleteObjects(env, [object]);
     return refuse('The upload ended before the whole archive arrived; try again.', 400);
   }
-  return answer(await checker(env, 'unit:' + hash, 'archive', hash, object, length, auth));
+  return answer(await verifyWalkedUnitArchive(env, hash, object, length, auth, row, walkSettled.value));
 }
 
 /* POST /mods/unit/<hash>/complete: 201 when every blob is held, 409 with what is missing. */
@@ -1553,13 +1795,16 @@ function retired(req, path) {
 async function routeMods(req, env, path, ctx) {
   if (!env.MODS || !env.UNIT_REGISTRY || !env.WRITE_QUOTAS) { await discard(req); return refuse(UNAVAILABLE, 503); }
   if (retired(req, path)) { await discard(req); return refuse(RETIRED, 410); }
-  const unit = path.match(/^\/mods\/unit\/([0-9a-fA-F]{64})\/(archive|begin|complete)$/);
+  const unit = path.match(/^\/mods\/unit\/([0-9a-fA-F]{64})\/(archive|manifest|begin|complete)$/);
   if (unit) {
     const [, raw, kind] = unit;
     if (raw !== raw.toLowerCase()) { await discard(req); return refuse('A unit hash must be written in lowercase hex.', 400); }
     if (kind === 'archive') {
       if (req.method === 'GET' || req.method === 'HEAD') return getUnitArchive(req, env, raw, ctx);
-      return req.method === 'PUT' ? putUnitArchive(req, env, raw, path) : notAllowed(req, 'GET, HEAD, PUT');
+      return req.method === 'PUT' || req.method === 'POST' ? putUnitArchive(req, env, raw, path) : notAllowed(req, 'GET, HEAD, POST, PUT');
+    }
+    if (kind === 'manifest') {
+      return req.method === 'GET' || req.method === 'HEAD' ? getUnitManifest(req, env, raw, ctx) : notAllowed(req, 'GET, HEAD');
     }
     if (req.method !== 'POST') return notAllowed(req, 'POST');
     if (kind === 'begin') return postBegin(req, env, raw, path);
@@ -1575,7 +1820,8 @@ async function routeMods(req, env, path, ctx) {
     if (part === undefined) return req.method === 'POST' ? completeParts(req, env, raw, path) : notAllowed(req, 'POST');
   }
   if (path === '/mods/map/claim' && req.method !== 'POST') return req.method === 'GET' ? getClaim(req, env, path) : notAllowed(req, 'GET, POST');
-  const open = { '/mods/units': postUnits, '/mods/map/claim': postClaim, '/mods/map/release': postRelease }[path];
+  const open = { '/mods/units': postUnits, '/mods/units/manifests': postUnitManifests, '/mods/units/begin': postBeginUnits,
+    '/mods/map/claim': postClaim, '/mods/map/release': postRelease }[path];
   if (open) return req.method === 'POST' ? open(req, env, path) : notAllowed(req, 'POST');
   const admin = { '/mods/admin/stats': adminStats, '/mods/admin/block': adminBlock,
     '/mods/admin/unblock': adminUnblock, '/mods/admin/release-ref': adminReleaseRef,

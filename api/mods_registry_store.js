@@ -113,6 +113,7 @@ const HEX32 = /^[0-9a-f]{32}$/;
  * where the old one did (a unit's archive orders its files by pack key). */
 const OBJECT = /^((pack|blob)\/[0-9a-f]{64}\/[0-9a-f]{32}(\.[0-9a-f]{32})?|manifest\/[0-9a-f]{64}\/[0-9a-f]{32})$/;
 const KEY_RE = /^[A-Za-z0-9_-]{87}$/;        // base64url of a 65-byte P-256 public point, unpadded
+const SQL_VARS_MAX = 96;                     // workerd DO SQLite caps bound parameters at 100 per statement
 
 function rows(storage, query, ...bindings) {
   return storage.sql.exec(query, ...bindings).toArray();
@@ -428,6 +429,30 @@ export function unitStatus(storage, hashes, now = null) {
   });
 }
 
+/* The status and manifest source of each unit (POST /mods/units/manifests, GET /mods/unit/<hash>/manifest):
+ * held (with inline manifest text or external manifestObject key), removed (moderation blocked it),
+ * else missing. Records day-granular last_wanted on held units, throttled to at most one SQLite
+ * write per unit per UTC day. */
+export function unitManifests(storage, hashes, now = null) {
+  const list = hashList(hashes);
+  return storage.transactionSync(() => {
+    const out = {};
+    for (const hash of list) {
+      if (isBlocked(storage, hash)) { out[hash] = { state: 'removed' }; continue; }
+      const u = one(storage, 'SELECT id, state, manifest, manifest_object, last_wanted FROM unit WHERE hash = ?', hash);
+      if (u && u.state === 'held' && !missingOf(storage, u.id).length) {
+        touchWanted(storage, u.id, u.last_wanted, now);
+        out[hash] = u.manifest !== null && u.manifest !== undefined
+          ? { state: 'held', manifest: u.manifest }
+          : { state: 'held', manifestObject: u.manifest_object };
+      } else {
+        out[hash] = { state: 'missing' };
+      }
+    }
+    return out;
+  });
+}
+
 /* One unit's row, or null. */
 export function unitRow(storage, hash) {
   if (!HEX64.test(hash)) throw new Error('bad unit');
@@ -435,16 +460,17 @@ export function unitRow(storage, hash) {
     'unclaimed_at, state, uploaded_by, last_wanted FROM unit WHERE hash = ?', hash);
 }
 
-/* What serving a unit needs, or null when it is not served (unknown, pending, a blob not held):
- * { manifest | manifestObject, mlen, blobs: { sha -> { object, at, size, crc } } (with `withBlobs`) }. */
+/* What serving a unit needs: { state: 'held', manifest | manifestObject, mlen, size, blobs? } when
+ * held, { state: 'removed' } when moderation blocked the unit or any of its blobs, else
+ * { state: 'missing' } (unknown, pending, or a blob not held). */
 export function unitServed(storage, hash, withBlobs = false, now = null) {
-  if (!HEX64.test(hash)) return null;
+  if (!HEX64.test(hash)) return { state: 'missing' };
   return storage.transactionSync(() => {
-    if (isBlocked(storage, hash)) return null;
+    if (isBlocked(storage, hash)) return { state: 'removed' };
     const u = one(storage, "SELECT id, manifest, manifest_object, mlen, size, last_wanted FROM unit WHERE hash = ? AND state = 'held'", hash);
-    if (!u || missingOf(storage, u.id).length) return null;
+    if (!u || missingOf(storage, u.id).length) return { state: 'missing' };
     touchWanted(storage, u.id, u.last_wanted, now);
-    const out = { manifest: u.manifest, manifestObject: u.manifest_object, mlen: u.mlen, size: u.size };
+    const out = { state: 'held', manifest: u.manifest, manifestObject: u.manifest_object, mlen: u.mlen, size: u.size };
     if (withBlobs) {
       out.blobs = {};
       for (const r of rows(storage, 'SELECT b.sha AS sha, b.size AS size, b.crc AS crc, b.at AS at, b.hlen AS hlen, b.hdr AS hdr, p.object AS object ' +
@@ -454,6 +480,92 @@ export function unitServed(storage, hash, withBlobs = false, now = null) {
     }
     return out;
   });
+}
+
+function validateBeginUnitInput(u) {
+  if (!u || typeof u !== 'object') throw new Error('bad unit');
+  const { hash, manifest = null, manifestObject = null, mlen, size, files, rootKind, rootName } = u;
+  if (!HEX64.test(hash) || !Number.isSafeInteger(mlen) || mlen < 1 || !Number.isSafeInteger(size) || size < 0 ||
+      !Array.isArray(files) || typeof rootKind !== 'string' || typeof rootName !== 'string' ||
+      (manifest === null) === (manifestObject === null)) throw new Error('bad unit');
+  if (manifestObject !== null) checkObject(manifestObject);
+  for (const f of files) if (!Array.isArray(f) || !HEX64.test(f[0]) || !Number.isSafeInteger(f[1]) || f[1] < 0) throw new Error('bad unit');
+}
+
+function placeholders(count) {
+  return Array(count).fill('?').join(', ');
+}
+
+function hasBlockedBlob(storage, shas) {
+  for (let i = 0; i < shas.length; i += SQL_VARS_MAX) {
+    const chunk = shas.slice(i, i + SQL_VARS_MAX);
+    if (one(storage, 'SELECT 1 AS hit FROM blocked_blob WHERE sha IN (' + placeholders(chunk.length) + ') LIMIT 1', ...chunk)) return true;
+  }
+  return false;
+}
+
+function blockedBlobSet(storage, shas) {
+  const out = new Set();
+  for (let i = 0; i < shas.length; i += SQL_VARS_MAX) {
+    const chunk = shas.slice(i, i + SQL_VARS_MAX);
+    for (const r of rows(storage, 'SELECT sha FROM blocked_blob WHERE sha IN (' + placeholders(chunk.length) + ')', ...chunk)) out.add(r.sha);
+  }
+  return out;
+}
+
+function loadBlobsMap(storage, shas) {
+  const out = new Map();
+  for (let i = 0; i < shas.length; i += SQL_VARS_MAX) {
+    const chunk = shas.slice(i, i + SQL_VARS_MAX);
+    for (const r of rows(storage, 'SELECT sha, size, broken FROM blob WHERE sha IN (' + placeholders(chunk.length) + ')', ...chunk)) {
+      out.set(r.sha, { size: r.size, broken: r.broken });
+    }
+  }
+  return out;
+}
+
+function insertUnitBlobs(storage, unitId, files) {
+  const rowsPerBatch = Math.floor(SQL_VARS_MAX / 3);
+  for (let i = 0; i < files.length; i += rowsPerBatch) {
+    const chunk = files.slice(i, i + rowsPerBatch);
+    const values = chunk.map(() => '(?, ?, ?)').join(', ');
+    const bindings = [];
+    for (const [sha, n] of chunk) bindings.push(unitId, sha, n);
+    storage.sql.exec('INSERT INTO unit_blob (unit, sha, size) VALUES ' + values + ' ON CONFLICT DO NOTHING', ...bindings);
+  }
+}
+
+function missingFromBlobs(files, blobs) {
+  const missing = [];
+  for (const [sha, n] of files) {
+    const b = blobs.get(sha);
+    if (!b || b.broken || b.size !== n) missing.push(sha);
+  }
+  missing.sort();
+  return missing;
+}
+
+function touchAssertedForUnits(storage, unitHashes, key, now) {
+  if (!key || !unitHashes.length || now === null || now === undefined) return 0;
+  const today = utcDayStart(now);
+  const unique = [...new Set(unitHashes)];
+  const staleIds = new Set();
+  const hashChunkMax = SQL_VARS_MAX - 2;
+  for (let i = 0; i < unique.length; i += hashChunkMax) {
+    const chunk = unique.slice(i, i + hashChunkMax);
+    for (const r of rows(storage, 'SELECT DISTINCT c.id AS id FROM map_claim c JOIN map_claim_unit cu ON cu.claim = c.id ' +
+      'WHERE c.key = ? AND (c.last_asserted IS NULL OR c.last_asserted < ?) AND cu.unit IN (' + placeholders(chunk.length) + ')',
+      key, today, ...chunk)) {
+      staleIds.add(r.id);
+    }
+  }
+  const ids = [...staleIds];
+  const idChunkMax = SQL_VARS_MAX - 1;
+  for (let i = 0; i < ids.length; i += idChunkMax) {
+    const chunk = ids.slice(i, i + idChunkMax);
+    storage.sql.exec('UPDATE map_claim SET last_asserted = ? WHERE id IN (' + placeholders(chunk.length) + ')', today, ...chunk);
+  }
+  return ids.length;
 }
 
 /* The begin of a unit's upload (SPEC 10.2 POST /mods/unit/<hash>/begin): the Worker checked the
@@ -466,21 +578,20 @@ export function unitServed(storage, hash, withBlobs = false, now = null) {
  * gives: { conflict: sha } (the manifest is wrong: a SHA-256 names one content). Returns, too, the
  * objects the caller deletes (a manifest object of a unit that already had one). */
 export function beginUnit(storage, u, now) {
+  validateBeginUnitInput(u);
   const { hash, manifest = null, manifestObject = null, mlen, size, files, spelled = null, rootKind, rootName, key = null } = u;
-  if (!HEX64.test(hash) || !Number.isSafeInteger(mlen) || mlen < 1 || !Number.isSafeInteger(size) || size < 0 ||
-      !Array.isArray(files) || typeof rootKind !== 'string' || typeof rootName !== 'string' ||
-      (manifest === null) === (manifestObject === null)) throw new Error('bad unit');
-  if (manifestObject !== null) checkObject(manifestObject);
-  for (const f of files) if (!Array.isArray(f) || !HEX64.test(f[0]) || !Number.isSafeInteger(f[1]) || f[1] < 0) throw new Error('bad unit');
+  const shas = files.map(([sha]) => sha);
   return storage.transactionSync(() => {
     const discard = manifestObject ? [manifestObject] : [];
-    if (isBlocked(storage, hash) || files.some(([sha]) => one(storage, 'SELECT 1 FROM blocked_blob WHERE sha = ?', sha))) return { blocked: true, discard: bury(storage, discard, now) };
+    if (isBlocked(storage, hash) || hasBlockedBlob(storage, shas)) return { blocked: true, discard: bury(storage, discard, now) };
+    const blobs = loadBlobsMap(storage, shas);
     for (const [sha, n] of files) {
-      const blob = one(storage, 'SELECT size FROM blob WHERE sha = ?', sha);
+      const blob = blobs.get(sha);
       if (blob && blob.size !== n) return { conflict: sha, discard: bury(storage, discard, now) };
     }
     const today = utcDayStart(now);
     let row = one(storage, 'SELECT id, state, claims, last_wanted, manifest_object FROM unit WHERE hash = ?', hash);
+    const missing = missingFromBlobs(files, blobs);
     if (row) {
       // A new verified copy can repair a missing external manifest. Each object key is write-once.
       if (manifestObject && u.repairObject && row.manifest_object === u.repairObject) {
@@ -490,19 +601,118 @@ export function beginUnit(storage, u, now) {
       if (row.claims <= 0) storage.sql.exec('UPDATE unit SET unclaimed_at = ? WHERE id = ?', now, row.id);
       touchWanted(storage, row.id, row.last_wanted, now);
       touchAssertedForUnit(storage, hash, key, now);
+      if (!missing.length && row.state !== 'held') storage.sql.exec("UPDATE unit SET state = 'held' WHERE id = ?", row.id);
     } else {
+      const nextState = missing.length ? 'pending' : 'held';
       storage.sql.exec('INSERT INTO unit (hash, manifest, manifest_object, mlen, size, files, spelled, root_kind, root_name, created, ' +
-        "claims, unclaimed_at, state, uploaded_by, last_wanted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'pending', ?, ?)",
-        hash, manifest, manifestObject, mlen, size, files.length, spelled, rootKind, rootName, now, now, key, today);
-      row = one(storage, 'SELECT id, state, claims FROM unit WHERE hash = ?', hash);
-      for (const [sha, n] of files) {
-        storage.sql.exec('INSERT INTO unit_blob (unit, sha, size) VALUES (?, ?, ?) ON CONFLICT DO NOTHING', row.id, sha, n);
-      }
+        'claims, unclaimed_at, state, uploaded_by, last_wanted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)',
+        hash, manifest, manifestObject, mlen, size, files.length, spelled, rootKind, rootName, now, now, nextState, key, today);
+      row = one(storage, 'SELECT id FROM unit WHERE hash = ?', hash);
+      insertUnitBlobs(storage, row.id, files);
       discard.length = 0;
     }
-    const missing = missingOf(storage, row.id);
-    if (!missing.length && row.state !== 'held') storage.sql.exec("UPDATE unit SET state = 'held' WHERE id = ?", row.id);
     return missing.length ? { missing, discard: bury(storage, discard, now) } : { held: true, discard: bury(storage, discard, now) };
+  });
+}
+
+/* Batched begin for POST /mods/units/begin in one SQLite transaction: checks blocked units,
+ * blocked_blob and held blob sizes via chunked IN (...) lookups across the union of distinct
+ * SHA-256s in the batch, inserts or refreshes every unit, and records publisherSeen inline. */
+export function beginUnits(storage, request, now) {
+  const spec = Array.isArray(request) ? { units: request, publisher: null } : request;
+  if (!spec || typeof spec !== 'object' || !Array.isArray(spec.units)) throw new Error('bad unit batch');
+  const { units, publisher = null } = spec;
+  for (const u of units) validateBeginUnitInput(u);
+  if (publisher !== null) {
+    if (!publisher || typeof publisher.key !== 'string' || !KEY_RE.test(publisher.key)) throw new Error('bad key');
+  }
+  return storage.transactionSync(() => {
+    const unitHashes = [...new Set(units.map(u => u.hash))];
+    const blobShaSet = new Set();
+    for (const u of units) for (const [sha] of u.files) blobShaSet.add(sha);
+    const allBlobShas = [...blobShaSet];
+
+    const blockedUnits = new Set();
+    for (let i = 0; i < unitHashes.length; i += SQL_VARS_MAX) {
+      const chunk = unitHashes.slice(i, i + SQL_VARS_MAX);
+      const list = placeholders(chunk.length);
+      for (const r of rows(storage, 'SELECT hash FROM blocked WHERE hash IN (' + list + ')', ...chunk)) blockedUnits.add(r.hash);
+      for (const r of rows(storage, 'SELECT DISTINCT u.hash AS hash FROM unit u JOIN unit_blob x ON x.unit = u.id ' +
+        'JOIN blocked_blob b ON b.sha = x.sha WHERE u.hash IN (' + list + ')', ...chunk)) {
+        blockedUnits.add(r.hash);
+      }
+    }
+    const blockedBlobs = blockedBlobSet(storage, allBlobShas);
+    const blobs = loadBlobsMap(storage, allBlobShas);
+
+    const existingUnits = new Map();
+    for (let i = 0; i < unitHashes.length; i += SQL_VARS_MAX) {
+      const chunk = unitHashes.slice(i, i + SQL_VARS_MAX);
+      for (const r of rows(storage, 'SELECT id, hash, state, claims, last_wanted, manifest_object FROM unit WHERE hash IN (' +
+        placeholders(chunk.length) + ')', ...chunk)) {
+        existingUnits.set(r.hash, r);
+      }
+    }
+
+    const today = utcDayStart(now);
+    const allDiscard = [];
+    const assertedByKey = new Map();
+    const out = {};
+
+    for (const u of units) {
+      const { hash, manifest = null, manifestObject = null, mlen, size, files, spelled = null, rootKind, rootName } = u;
+      const key = u.key ?? publisher?.key ?? null;
+      const unitDiscard = manifestObject ? [manifestObject] : [];
+      if (blockedUnits.has(hash) || files.some(([sha]) => blockedBlobs.has(sha))) {
+        allDiscard.push(...unitDiscard);
+        out[hash] = { blocked: true };
+        continue;
+      }
+      let conflict = null;
+      for (const [sha, n] of files) {
+        const blob = blobs.get(sha);
+        if (blob && blob.size !== n) { conflict = sha; break; }
+      }
+      if (conflict) {
+        allDiscard.push(...unitDiscard);
+        out[hash] = { conflict };
+        continue;
+      }
+      const missing = missingFromBlobs(files, blobs);
+      let row = existingUnits.get(hash);
+      if (row) {
+        if (manifestObject && u.repairObject && row.manifest_object === u.repairObject) {
+          storage.sql.exec('UPDATE unit SET manifest_object = ? WHERE id = ?', manifestObject, row.id);
+          unitDiscard.splice(0, 1, row.manifest_object);
+          row.manifest_object = manifestObject;
+        }
+        if (row.claims <= 0) storage.sql.exec('UPDATE unit SET unclaimed_at = ? WHERE id = ?', now, row.id);
+        if (touchWanted(storage, row.id, row.last_wanted, now)) row.last_wanted = today;
+        if (key) {
+          let list = assertedByKey.get(key);
+          if (!list) { list = []; assertedByKey.set(key, list); }
+          list.push(hash);
+        }
+        if (!missing.length && row.state !== 'held') {
+          storage.sql.exec("UPDATE unit SET state = 'held' WHERE id = ?", row.id);
+          row.state = 'held';
+        }
+        allDiscard.push(...unitDiscard);
+      } else {
+        const nextState = missing.length ? 'pending' : 'held';
+        storage.sql.exec('INSERT INTO unit (hash, manifest, manifest_object, mlen, size, files, spelled, root_kind, root_name, created, ' +
+          'claims, unclaimed_at, state, uploaded_by, last_wanted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)',
+          hash, manifest, manifestObject, mlen, size, files.length, spelled, rootKind, rootName, now, now, nextState, key, today);
+        const inserted = one(storage, 'SELECT id, hash, state, claims, last_wanted, manifest_object FROM unit WHERE hash = ?', hash);
+        insertUnitBlobs(storage, inserted.id, files);
+        existingUnits.set(hash, inserted);
+      }
+      out[hash] = missing.length ? { held: false, missing } : { held: true, missing: [] };
+    }
+
+    for (const [key, hashes] of assertedByKey) touchAssertedForUnits(storage, hashes, key, now);
+    const bound = publisher ? recordPublisherSeen(storage, publisher.key, publisher.name || '', publisher.folded || '', now) : null;
+    return { units: out, discard: bury(storage, allDiscard, now), ...(bound ? { publisher: bound } : {}) };
   });
 }
 
@@ -781,21 +991,23 @@ export function workshopBlocks(storage, mod, hashes, reason, blocked, fence, now
  * is recorded; a name no key holds binds to it (releasing the key's earlier name); a name another
  * key holds is not bound and the request goes on. `folded` is the name compared (NFC, case-folded,
  * by the caller). Returns { bound: 'new' | 'same' | 'taken' | 'none' }. */
+function recordPublisherSeen(storage, key, name, folded, now) {
+  storage.sql.exec('INSERT INTO publisher (key, first_seen) VALUES (?, ?) ON CONFLICT(key) DO NOTHING', key, now);
+  if (!folded) return { bound: 'none' };
+  const held = one(storage, 'SELECT key FROM publisher_name WHERE name = ?', folded);
+  if (held) {
+    if (held.key !== key) return { bound: 'taken' };
+    storage.sql.exec('UPDATE publisher_name SET display = ? WHERE name = ?', name, folded);
+    return { bound: 'same' };
+  }
+  storage.sql.exec('DELETE FROM publisher_name WHERE key = ?', key);
+  storage.sql.exec('INSERT INTO publisher_name (name, display, key, bound) VALUES (?, ?, ?, ?)', folded, name, key, now);
+  return { bound: 'new' };
+}
+
 export function publisherSeen(storage, key, name, folded, now) {
   if (typeof key !== 'string' || !KEY_RE.test(key)) throw new Error('bad key');
-  return storage.transactionSync(() => {
-    storage.sql.exec('INSERT INTO publisher (key, first_seen) VALUES (?, ?) ON CONFLICT(key) DO NOTHING', key, now);
-    if (!folded) return { bound: 'none' };
-    const held = one(storage, 'SELECT key FROM publisher_name WHERE name = ?', folded);
-    if (held) {
-      if (held.key !== key) return { bound: 'taken' };
-      storage.sql.exec('UPDATE publisher_name SET display = ? WHERE name = ?', name, folded);
-      return { bound: 'same' };
-    }
-    storage.sql.exec('DELETE FROM publisher_name WHERE key = ?', key);
-    storage.sql.exec('INSERT INTO publisher_name (name, display, key, bound) VALUES (?, ?, ?, ?)', folded, name, key, now);
-    return { bound: 'new' };
-  });
+  return storage.transactionSync(() => recordPublisherSeen(storage, key, name, folded, now));
 }
 
 /* The admin forget-key action (4.4): the key's row and its name binding go; its claims stay, since
