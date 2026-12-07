@@ -303,8 +303,17 @@ test('publishing pipeline, API security, media lifecycle, and UX regressions on 
       assert.equal(stalePc.subscriptions.find((s) => s.mod === modId).state, 'unsubscribed');
     });
 
-    await t.test('linked-PC X-Publisher-Key owner can read screenshots on own unpublished mod', async () => {
+    await t.test('unpublish purges R2 MEDIA screenshots, mod_media, releases, and listing fields while keeping salt tombstone', async () => {
       const modId = 'deriv001';
+      await checked(
+        await signed(authorKey, 'PATCH', '/workshop/mods/' + modId, {
+          summary: 'Architectural pillars for SnapMap.',
+          body_md: '# Pillar Pack\nFull readme.',
+          homepage: 'https://example.com/pillars',
+          tags: ['props', 'architecture']
+        }),
+        200
+      );
       const up = await checked(
         await get('/workshop/mods/' + modId + '/media', {
           method: 'POST',
@@ -316,23 +325,44 @@ test('publishing pipeline, API security, media lifecycle, and UX regressions on 
         }),
         201
       );
+      assert.notEqual(await mediaBucket.head(up.key), null);
+
       await checked(await signed(authorKey, 'PATCH', '/workshop/mods/' + modId, { state: 'unpublished' }), 200);
 
-      // Anonymous still gets 404 / empty media
+      // R2 MEDIA object and D1 media/release/listing payloads are wiped
+      assert.equal(await mediaBucket.head(up.key), null, 'R2 screenshot object deleted on unpublish');
+      assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM mod_media WHERE mod=?').bind(modId).first()).n, 0);
+      assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM release WHERE mod=?').bind(modId).first()).n, 0);
+      assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM release_section WHERE mod=?').bind(modId).first()).n, 0);
       assert.equal((await get('/workshop/mods/' + modId + '/media')).status, 404);
       assert.equal((await get(up.url)).status, 404);
-      assert.deepEqual((await checked(await get('/workshop/mods/' + modId), 200)).media, []);
 
-      // Linked-PC owner reads all three cleanly via X-Publisher-Key
+      // Linked-PC owner sees clean empty tombstone and /workshop/heads reports unpublished at head_seq=3
       const mRes = await checked(await signed(authorKey, 'GET', '/workshop/mods/' + modId + '/media'), 200);
-      assert.equal(mRes.media.length, 1);
+      assert.deepEqual(mRes.media, []);
       const dRes = await checked(await signed(authorKey, 'GET', '/workshop/mods/' + modId), 200);
-      assert.equal(dRes.media.length, 1);
-      const imgRes = await get(up.url, {
-        headers: signedHeaders(authorKey, 'GET', up.url, '')
+      assert.equal(dRes.state, 'unpublished');
+      assert.equal(dRes.name, 'Pillar Pack');
+      assert.equal(dRes.head_seq, 3);
+      assert.equal(dRes.summary, '');
+      assert.equal(dRes.body_md, '');
+      assert.deepEqual(dRes.tags, []);
+      assert.deepEqual(dRes.media, []);
+      assert.deepEqual(dRes.releases, []);
+      const heads = await checked(
+        await get('/workshop/heads', { method: 'POST', body: JSON.stringify({ mods: [modId] }) }),
+        200
+      );
+      assert.deepEqual(heads[modId], {
+        seq: 3,
+        unit: null,
+        bytes: 0,
+        name: 'Pillar Pack',
+        state: 'unpublished',
+        removed_roots: [],
+        changed_roots: [],
+        product_min: ''
       });
-      assert.equal(imgRes.status, 200);
-      assert.equal(imgRes.headers.get('cache-control'), 'private, no-store');
     });
 
     await t.test('/link renders HTML error pages for browser and JSON for Accept: application/json; OAuth cancel redirects to /auth/signin', async () => {

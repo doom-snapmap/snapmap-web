@@ -642,7 +642,7 @@
           unpubArmed = true;
           unpubBtn.setAttribute('data-armed', '');
           unpubBtn.textContent = 'Click again to unpublish';
-          setManageStatus('This retires all live releases from the Workshop.', '');
+          setManageStatus('This removes releases, screenshots and listing details from the Workshop.', '');
           unpubTimer = window.setTimeout(disarmUnpublish, 5000);
           return;
         }

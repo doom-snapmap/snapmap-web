@@ -522,7 +522,18 @@ test('Workshop mod screenshots API, auth, validation, caps, ordering, caching an
         200
       );
 
-      // 2. Unpublished: hidden from anonymous/non-owner across /media, detail JSON, /media/<key>, and og:image; visible to owner.
+      // 2. Unpublished: purges R2 MEDIA objects, mod_media, release/release_section, and listing text while keeping tombstone.
+      await checked(
+        await cookieReq('/workshop/mods/' + modId, authorCookie, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            body_md: 'Detailed **markdown** readme.',
+            homepage: 'https://example.com/shotpack'
+          }),
+          type: 'application/json'
+        }),
+        200
+      );
       await checked(
         await cookieReq('/workshop/mods/' + modId, authorCookie, {
           method: 'PATCH',
@@ -531,20 +542,52 @@ test('Workshop mod screenshots API, auth, validation, caps, ordering, caching an
         }),
         200
       );
+      assert.equal((await mediaBucket.list({ prefix: 'workshop/' + modId + '/' })).objects.length, 0, 'R2 MEDIA purged');
+      assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM mod_media WHERE mod=?').bind(modId).first()).n, 0);
+      assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM release WHERE mod=?').bind(modId).first()).n, 0);
+      assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM release_section WHERE mod=?').bind(modId).first()).n, 0);
       assert.equal((await get(mediaBase)).status, 404);
       assert.equal((await get(mediaBase, { headers: { Cookie: otherCookie } })).status, 404);
-      assert.equal((await get(mediaBase, { headers: { Cookie: authorCookie } })).status, 200);
+      assert.deepEqual(await checked(await get(mediaBase, { headers: { Cookie: authorCookie } }), 200), { media: [] });
       const anonDet = await checked(await get('/workshop/mods/' + modId), 200);
       assert.deepEqual(anonDet.media, []);
+      assert.deepEqual(anonDet.releases, []);
+      assert.equal(anonDet.summary, '');
+      assert.equal(anonDet.body_md, '');
+      assert.equal(anonDet.body_html, '');
+      assert.equal(anonDet.homepage, '');
+      assert.deepEqual(anonDet.tags, []);
+      assert.equal(anonDet.head_seq, 1);
       const ownerDet = await checked(await get('/workshop/mods/' + modId, { headers: { Cookie: authorCookie } }), 200);
-      assert.equal(ownerDet.media.length, current.media.length);
+      assert.deepEqual(ownerDet.media, []);
+      assert.deepEqual(ownerDet.releases, []);
       assert.equal((await get(sampleUrl)).status, 404);
       assert.equal((await get(sampleUrl, { headers: { Cookie: otherCookie } })).status, 404);
-      const ownerImg = await get(sampleUrl, { headers: { Cookie: authorCookie } });
-      assert.equal(ownerImg.status, 200);
-      assert.equal(ownerImg.headers.get('cache-control'), 'private, no-store');
-      const unpubHtml = await (await get('/workshop/' + modSlug)).text();
+      assert.equal((await get(sampleUrl, { headers: { Cookie: authorCookie } })).status, 404, 'purged R2 screenshot is 404 for owner too');
+      assert.equal((await cookieReq(mediaBase, authorCookie, { body: PNG, type: 'image/png' })).status, 409, 'cannot upload media while unpublished');
+      assert.equal(
+        (
+          await cookieReq('/workshop/mods/' + modId, authorCookie, {
+            method: 'PATCH',
+            body: JSON.stringify({ summary: 'blocked while unpublished' }),
+            type: 'application/json'
+          })
+        ).status,
+        409,
+        'cannot edit listing metadata while unpublished'
+      );
+      const unpubHtml = await (await get('/workshop/' + modSlug, { headers: { Cookie: authorCookie } })).text();
       assert.ok(!unpubHtml.includes('/media/workshop/'), 'unpublished mod omits workshop screenshot URLs from HTML and og:image');
+      assert.ok(!unpubHtml.includes('id="ws-media-mgr"'), 'unpublished mod hides media manager until republished');
+      assert.ok(!unpubHtml.includes('id="ws-manage"'), 'unpublished mod hides listing edit dialog until republished');
+
+      // Republishing restores listing from mod.json and accepts new screenshots cleanly.
+      const republished = await checked(
+        await signedJson(authorKey, 'POST', '/workshop/mods/' + modId + '/releases', { unit: unit.hash, label: 'v2' }),
+        201
+      );
+      assert.equal(republished.seq, 2);
+      const freshShot = await checked(await cookieReq(mediaBase, authorCookie, { body: PNG, type: 'image/png' }), 201);
 
       // 3. Removed (takedown): returns 451 everywhere including direct /media/workshop/<id>/<file>.
       await checked(
@@ -560,6 +603,7 @@ test('Workshop mod screenshots API, auth, validation, caps, ordering, caching an
       const det = await detRes.json();
       assert.deepEqual(det.media, []);
       assert.equal((await get(mediaBase)).status, 451);
+      assert.equal((await get(freshShot.url)).status, 451);
       assert.equal((await get(sampleUrl)).status, 451);
       assert.equal((await cookieReq(mediaBase, authorCookie, { body: PNG, type: 'image/png' })).status, 451);
     });

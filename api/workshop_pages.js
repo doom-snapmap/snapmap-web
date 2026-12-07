@@ -554,7 +554,7 @@ function manageDialog(data) {
         '>Unlisted — accessible only by direct link</option>' +
         '</select></div>' +
         '<div class="wk-manage-danger"><div><span class="st-label">Unpublish mod</span>' +
-        '<p class="st-hint">Retires live releases from the Workshop. You can re-list later by publishing a new release from Snapmap+.</p></div>' +
+        '<p class="st-hint">Removes releases, screenshots and listing details from the Workshop. You can re-list later by publishing a new release from Snapmap+.</p></div>' +
         '<button type="button" class="st-btn st-btn-danger st-btn-sm" data-unpublish>Unpublish mod</button></div>'
       : '<p class="st-hint">This mod is unpublished. Publish a new release from Snapmap+ to list it again.</p>') +
     '</div>' +
@@ -578,9 +578,9 @@ function listing(data, account, url, extra) {
   const available = data.state === 'listed' || data.state === 'unlisted';
   const isMod = Boolean(account && ['mod', 'admin'].includes(account.role));
   const isOwner = Boolean(account && account.id === data.owner);
-  const canManageListing = Boolean(isOwner && data.state !== 'removed' && !data.moderated);
+  const canManageListing = Boolean(available && isOwner && !data.moderated);
   const canManageMedia = Boolean(
-    account && data.state !== 'removed' && (isMod || (isOwner && !data.moderated))
+    available && account && (isMod || (isOwner && !data.moderated))
   );
   const items = galleryItems(extra.media);
   const head = data.releases.find((r) => r.seq === data.head_seq) || data.releases[0] || null;

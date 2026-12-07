@@ -212,13 +212,13 @@ async function heads(req, db) {
     result[r.id] = {
       seq: r.head_seq,
       unit: ['listed', 'unlisted'].includes(r.state) ? r.unit : null,
-      bytes: r.bytes,
+      bytes: r.bytes ?? 0,
       name: r.name,
       state: r.state,
       ...(r.removed_reason ? { reason: r.removed_reason } : {}),
       removed_roots: JSON.parse(r.removed_roots || '[]'),
       changed_roots: JSON.parse(r.changed_roots || '[]'),
-      product_min: r.product_min
+      product_min: r.product_min ?? ''
     };
   return result;
 }
@@ -401,10 +401,15 @@ async function publish(req, env, id) {
     stmt(db, "UPDATE release SET state='retired' WHERE mod=? AND state='live' AND seq<?", id, floor),
     stmt(
       db,
-      `UPDATE mod SET head_seq=?,updated=?,state=CASE WHEN state='unpublished' THEN 'listed' ELSE state END,
+      `UPDATE mod SET head_seq=?,updated=?,
+      name=CASE WHEN state='unpublished' THEN ? ELSE name END,
+      summary=CASE WHEN state='unpublished' THEN ? ELSE summary END,
+      state=CASE WHEN state='unpublished' THEN 'listed' ELSE state END,
       retained_bytes=(SELECT COALESCE(SUM(bytes),0) FROM workshop_blob WHERE mod=? AND last_seq>=?) WHERE id=?`,
       seq,
       now,
+      String(manifest.mod.name || id).slice(0, 100),
+      String(manifest.mod.description || '').slice(0, 500),
       id,
       floor,
       id
@@ -447,20 +452,33 @@ async function patchListing(req, env, id) {
   if (!m) fail('Mod not found.', 404);
   if (m.owner !== account.id || m.moderated || m.state === 'removed')
     fail('This account cannot edit this listing.', 403);
-  if (input.state && input.state !== 'unpublished' && m.state === 'unpublished')
+  if (m.state === 'unpublished' && input.state !== 'unpublished')
     fail('Publish a new release before listing the mod.', 409);
   const gen = await generation(db, id);
   // Recheck after acquiring the generation in case a moderator took the listing down.
   const current = await first(db, 'SELECT state,moderated FROM mod WHERE id=?', id);
   if (current.moderated || current.state === 'removed') fail('This listing is under moderation.', 403);
-  if (current.state === 'unpublished' && input.state && input.state !== 'unpublished')
+  if (current.state === 'unpublished' && input.state !== 'unpublished')
     fail('Publish a new release before listing the mod.', 409);
+  const mediaKeys =
+    input.state === 'unpublished'
+      ? (await rows(db, 'SELECT key FROM mod_media WHERE mod=?', id)).map((r) => r.key)
+      : [];
   if (input.state) changes.state = input.state;
   changes.updated = Date.now();
   const updates = [guard(db, id, gen)];
   if (input.state === 'unpublished') {
     changes.retained_bytes = 0;
-    updates.push(stmt(db, "UPDATE release SET state='retired' WHERE mod=? AND state='live'", id));
+    changes.summary = '';
+    changes.body_md = '';
+    changes.body_html = '';
+    changes.homepage = '';
+    changes.tags = '[]';
+    updates.push(
+      stmt(db, 'DELETE FROM mod_media WHERE mod=?', id),
+      stmt(db, 'DELETE FROM release_section WHERE mod=?', id),
+      stmt(db, 'DELETE FROM release WHERE mod=?', id)
+    );
   }
   updates.push(
     stmt(
@@ -475,6 +493,7 @@ async function patchListing(req, env, id) {
     )
   );
   await db.batch(updates);
+  if (mediaKeys.length && env.MEDIA) await env.MEDIA.delete(mediaKeys).catch(() => {});
   await cleanClaim(env, id, gen);
   return json(summarize(await first(db, 'SELECT * FROM mod WHERE id=?', id)));
 }
@@ -725,6 +744,7 @@ async function modForMediaWrite(db, id, actor) {
   if (m.owner !== actor.id && !isMod)
     fail('This account cannot manage media for this listing.', 403);
   if (m.moderated && !isMod) fail('This listing is under moderation.', 403);
+  if (m.state === 'unpublished') fail('Publish a new release before managing screenshots.', 409);
   return m;
 }
 async function readMediaWire(req, maxBytes) {
@@ -822,7 +842,7 @@ async function uploadModMedia(req, env, id) {
         `INSERT INTO mod_media(mod,key,kind,position)
          SELECT ?,?,'image',COALESCE((SELECT MAX(position)+1 FROM mod_media WHERE mod=? AND kind='image'),0)
          WHERE (SELECT COUNT(*) FROM mod_media WHERE mod=? AND kind='image')<?
-           AND EXISTS(SELECT 1 FROM mod WHERE id=? AND state<>'removed' AND (moderated=0 OR ?=1))
+           AND EXISTS(SELECT 1 FROM mod WHERE id=? AND state NOT IN ('removed','unpublished') AND (moderated=0 OR ?=1))
          RETURNING position`,
         id,
         key,
@@ -837,6 +857,7 @@ async function uploadModMedia(req, env, id) {
         if (!latest) fail('Mod not found.', 404);
         if (latest.state === 'removed') fail('removed', 451);
         if (latest.moderated && !isMod) fail('This listing is under moderation.', 403);
+        if (latest.state === 'unpublished') fail('Publish a new release before managing screenshots.', 409);
         fail('media_limit', 400, { limit: MAX_MEDIA });
       }
       await bumpRevision(db).run();
