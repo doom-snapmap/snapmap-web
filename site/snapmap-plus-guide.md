@@ -360,6 +360,10 @@ play/stop button so you can listen before committing. Below the preview:
   it as a rectangle of the shared megatexture instead of by name — the way to reach materials that have no
   name of their own) — plus a **Tile every** size and a **Bloom mask** strength.
 
+**Nothing to download.** Campaign and SnapMap assets you place from the Assets tab are built-in DOOM
+assets: they play for all Snapmap+ players with zero mod downloads, and a map that uses only them lists
+no mods.
+
 **Reaching it from an entity you already have selected:** click **Browse assets...** on the [Entities
 tab](#the-entities-tab) to open the same browser shown above as a modal, scoped to that entity — apply an
 asset straight to it without leaving the Entity State panel.
@@ -770,6 +774,8 @@ Doomforge, the companion import tool.
   in the campaign (a model, its skeleton and clips, an effect's particles, a screen), Snapmap+
   brings it along the same way, so the object loads whole in SnapMap. The details pane counts
   them as game files borrowed for completeness. A name no archive holds is a build warning.
+- **Shaders are built in.** Snapmap+ serves all DOOM campaign and SnapMap shaders automatically and
+  ignores leftover shader/renderprog files in mod folders, so a material only has to name the shader.
 
 `mod.json` is the part you write:
 
@@ -1089,12 +1095,12 @@ another map uses that map's own setting.
   darkening into fog after about 32000, but only 8192 units in Play. Many other
   Environment FX stop at 8000, 8192, 10000 or 32768.
 - **On:** the map draws to 200000 units, the farthest the game allows, in the
-  editor (every camera, Blueprint included) and in Play. Each Environment FX
-  keeps its look: its fog, color, grading and lighting stay, and its fog is
-  stretched by the same factor as its distance, so fog that used to close in at
-  the old far clip now closes in at 200000 instead. Set Environment and Player
-  Set Environment nodes still change the environment; only the distance is
-  replaced and the fog stretched to match. It is not infinite.
+  editor (every camera, Blueprint included) and in Play. That removes the
+  black wall where the game used to stop drawing, and it is the only thing the
+  setting changes: each Environment FX keeps its fog, color, grading and
+  lighting exactly as DOOM draws them. Set Environment and Player Set
+  Environment nodes still change the environment; only the distance is
+  replaced. It is not infinite.
 
 Turning the setting on modifies the map: it is stored in the map as a string
 variable named `smp.render.v1`. Turning it off and applying removes that
@@ -1108,7 +1114,8 @@ Play either way), but a large open room with many objects in view can still
 cost more, because nothing past the old distance is cut away any more.
 
 Fog is not a map setting. Use environments and Set Environment nodes for fog;
-with this setting on their fog is kept but drawn farther out.
+this setting never changes it, so a foggy environment stays as foggy with the
+setting on as with it off.
 
 Maps saved with earlier Snapmap+ versions, which stored a View Distance number,
 read as follows: a distance of 8192 (the old default) reads as **Off**, and its
