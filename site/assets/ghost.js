@@ -1,5 +1,5 @@
 /* Draw the decorative Baron silhouette on canvas[data-ghost] with Canvas 2D.
- * Animate only while visible; reduced motion uses one frame, and small screens skip it.
+ * Animate only while visible; reduced motion uses one frame; scale adapts to canvas aspect ratio.
  * Data attributes: opacity (1), scale (1.15), below (0.18), x (0.5), parallax (0.1). */
 (function () {
   "use strict";
@@ -57,15 +57,16 @@
       var r = canvas.getBoundingClientRect();
       var dpr = Math.min(window.devicePixelRatio || 1, 2);
       W = r.width; H = r.height;
+      if (W <= 0 || H <= 0) return;
       canvas.width = Math.round(W * dpr);
       canvas.height = Math.round(H * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      if (reduced) draw(t0);
+      if (reduced || !running) draw(performance.now());
     }
 
-    function strokeContour(th, S, cx, cy, z, alpha) {
+    function strokeContour(th, S, cx, cy, z, alpha, lineW) {
       ctx.strokeStyle = "rgba(" + CYAN + "," + alpha + ")";
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = lineW;
       ctx.beginPath();
       var c = Math.cos(th), s = Math.sin(th);
       for (var i = 0; i < POLY.length; i++) {
@@ -81,17 +82,27 @@
 
     var t0 = performance.now();
     function draw(now) {
+      if (W <= 0 || H <= 0) return;
       var t = (now - t0) / 1000;
       var th = reduced ? -0.3 : (-0.1 + Math.sin(t * 0.18) * 0.32);
-      var S = H * scaleF;
+      var heightS = H * scaleF;
+      var widthS = W / 0.94; // keep ~0.865*S silhouette + perspective sway within W
+      var S = Math.min(heightS, widthS);
       var cx = W * xF;
-      var cy = H + below * S;
+      var baseCy = H + below * S;
+      var centerCy = (H + S) * 0.5;
+      var clampRatio = heightS > 0 ? Math.max(0, Math.min(1, 1 - S / heightS)) : 0;
+      var cy = baseCy + (centerCy - baseCy) * Math.min(1, clampRatio * 2);
       if (!reduced && parallax > 0) {
-        cy += canvas.getBoundingClientRect().top * -parallax;
+        var effParallax = parallax * (1 - clampRatio * 0.6);
+        cy += canvas.getBoundingClientRect().top * -effParallax;
       }
+      var pxScale = Math.max(0.75, Math.min(1, S / 420));
+      var lineW = 1.5 * pxScale;
+      var dotSize = 1.6 * pxScale;
       ctx.clearRect(0, 0, W, H);
 
-      strokeContour(th, S, cx, cy, -DEPTH / 2, 0.10 * op);
+      strokeContour(th, S, cx, cy, -DEPTH / 2, 0.10 * op, lineW);
 
       var shimmer = reduced ? 1 : (0.85 + 0.15 * Math.sin(t * 2.1));
       ctx.fillStyle = "rgba(" + CYAN + "," + (0.13 * op * shimmer) + ")";
@@ -100,16 +111,16 @@
         var rx = pts[i][0] * c + pts[i][2] * s;
         var rz = -pts[i][0] * s + pts[i][2] * c;
         var k = FOCAL / (FOCAL + rz);
-        ctx.fillRect(cx + rx * S * k, cy - pts[i][1] * S * k, 1.6, 1.6);
+        ctx.fillRect(cx + rx * S * k, cy - pts[i][1] * S * k, dotSize, dotSize);
       }
 
-      strokeContour(th, S, cx, cy, DEPTH / 2, 0.30 * op);
+      strokeContour(th, S, cx, cy, DEPTH / 2, 0.30 * op, lineW);
 
       if (!reduced) {
         var phase = (t * 0.12) % 1.3;
         if (phase <= 1.02) {
           ctx.fillStyle = "rgba(" + CYAN + "," + (0.06 * op) + ")";
-          ctx.fillRect(cx - S * 0.55, cy - phase * S, S * 1.1, 1.5);
+          ctx.fillRect(cx - S * 0.55, cy - phase * S, S * 1.1, lineW);
         }
       }
     }
@@ -121,6 +132,9 @@
 
     resize();
     window.addEventListener("resize", resize);
+    if ("ResizeObserver" in window) {
+      new ResizeObserver(resize).observe(canvas);
+    }
     if (reduced) { draw(t0); return; }
     if ("IntersectionObserver" in window) {
       new IntersectionObserver(function (entries) {
@@ -132,7 +146,6 @@
   }
 
   function boot() {
-    if (window.innerWidth < 700) return; // decoration only — skip on small screens
     document.querySelectorAll("canvas[data-ghost]").forEach(mount);
   }
 
