@@ -8,6 +8,7 @@ moderator roles without clicking through the Cloudflare dashboard.
 
 Usage:
   .\scripts\ops.ps1 status
+  .\scripts\ops.ps1 check-oauth
   .\scripts\ops.ps1 logs
   .\scripts\ops.ps1 deploy
   .\scripts\ops.ps1 backup
@@ -16,7 +17,7 @@ Usage:
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('status', 'logs', 'deploy', 'backup', 'secret', 'mod', 'help')]
+    [ValidateSet('status', 'check-oauth', 'logs', 'deploy', 'backup', 'secret', 'mod', 'help')]
     [string]$Command = 'help',
 
     [Parameter(Position = 1)]
@@ -121,6 +122,93 @@ function Invoke-Backup {
     }
 }
 
+function Get-WranglerVar([string]$VarName) {
+    $toml = Get-Content -Raw -Path $Config
+    $m = [regex]::Match($toml, "(?m)^\s*$([regex]::Escape($VarName))\s*=\s*`"([^`"]*)`"")
+    if ($m.Success) { return $m.Groups[1].Value.Trim() }
+    return ''
+}
+
+function Test-OAuthClientSecret([string]$SecretName, [string]$SecretValue) {
+    $spec = switch ($SecretName) {
+        'GOOGLE_CLIENT_SECRET' {
+            @{
+                Provider = 'Google'
+                IdVar    = 'GOOGLE_CLIENT_ID'
+                TokenUrl = 'https://oauth2.googleapis.com/token'
+                Redirect = 'https://www.snapmapplus.com/auth/callback/google'
+            }
+        }
+        'DISCORD_CLIENT_SECRET' {
+            @{
+                Provider = 'Discord'
+                IdVar    = 'DISCORD_CLIENT_ID'
+                TokenUrl = 'https://discord.com/api/oauth2/token'
+                Redirect = 'https://www.snapmapplus.com/auth/callback/discord'
+            }
+        }
+        'GITHUB_CLIENT_SECRET' {
+            @{
+                Provider = 'GitHub'
+                IdVar    = 'GITHUB_CLIENT_ID'
+                TokenUrl = 'https://github.com/login/oauth/access_token'
+                Redirect = 'https://www.snapmapplus.com/auth/callback/github'
+            }
+        }
+        default { $null }
+    }
+    if ($null -eq $spec) { return }
+
+    $clientId = Get-WranglerVar $spec.IdVar
+    if (-not $clientId) {
+        throw "$($spec.IdVar) is empty in api\wrangler.toml; set it before uploading $SecretName."
+    }
+    if ($SecretValue -eq $clientId -or $SecretValue -match '\.apps\.googleusercontent\.com$') {
+        throw "That value is an OAuth Client ID, not a Client Secret; nothing uploaded."
+    }
+
+    Add-Type -AssemblyName System.Net.Http
+    [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
+    $client = New-Object System.Net.Http.HttpClient
+    try {
+        $client.Timeout = [TimeSpan]::FromSeconds(15)
+        $client.DefaultRequestHeaders.Accept.Add((New-Object System.Net.Http.Headers.MediaTypeWithQualityHeaderValue('application/json')))
+        $pairs = New-Object 'System.Collections.Generic.List[System.Collections.Generic.KeyValuePair[string,string]]'
+        $pairs.Add((New-Object 'System.Collections.Generic.KeyValuePair[string,string]'('client_id', $clientId)))
+        $pairs.Add((New-Object 'System.Collections.Generic.KeyValuePair[string,string]'('client_secret', $SecretValue)))
+        $pairs.Add((New-Object 'System.Collections.Generic.KeyValuePair[string,string]'('code', 'ops_preflight_probe')))
+        $pairs.Add((New-Object 'System.Collections.Generic.KeyValuePair[string,string]'('grant_type', 'authorization_code')))
+        $pairs.Add((New-Object 'System.Collections.Generic.KeyValuePair[string,string]'('redirect_uri', $spec.Redirect)))
+        $pairs.Add((New-Object 'System.Collections.Generic.KeyValuePair[string,string]'('code_verifier', ('a' * 64))))
+        $content = New-Object System.Net.Http.FormUrlEncodedContent($pairs)
+        $resp = $client.PostAsync($spec.TokenUrl, $content).GetAwaiter().GetResult()
+        $status = [int]$resp.StatusCode
+        $raw = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+        $parsed = $null
+        try { $parsed = $raw | ConvertFrom-Json } catch { $parsed = $null }
+        $errCode = if ($parsed -and $parsed.error) { [string]$parsed.error } else { '' }
+        $errDesc = if ($parsed -and $parsed.error_description) { [string]$parsed.error_description } else { '' }
+
+        if ($status -eq 401 -or $errCode -in @('invalid_client', 'incorrect_client_credentials', 'unauthorized_client')) {
+            $detail = if ($errDesc) { "$errCode - $errDesc" } elseif ($errCode) { $errCode } else { "HTTP $status" }
+            throw "$($spec.Provider) rejected $SecretName for $($spec.IdVar) '$clientId' ($detail). Copy or create an active full secret for that exact OAuth client (never a masked **** preview) and try again; nothing uploaded."
+        }
+        Write-Host "  Preflight OK: $($spec.Provider) accepted $($spec.IdVar) + $SecretName (token endpoint returned $status $errCode on dummy code)."
+    } finally {
+        $client.Dispose()
+    }
+}
+
+function Invoke-CheckOAuth {
+    Push-Location $RepoRoot
+    try {
+        node "$RepoRoot\scripts\check_oauth.mjs"
+        if ($LASTEXITCODE -ne 0) { throw "OAuth check reported failures (exit $LASTEXITCODE)" }
+    } finally {
+        Pop-Location
+    }
+}
+
 function Invoke-Secret {
     if ($Arg1 -notmatch '^[A-Z][A-Z0-9_]{1,63}$') {
         throw "Provide a valid uppercase secret name, e.g.: .\scripts\ops.ps1 secret GOOGLE_CLIENT_SECRET"
@@ -134,8 +222,32 @@ function Invoke-Secret {
     }
     if ($null -eq $plain) { $plain = '' }
     $plain = $plain -replace '^[\s\uFEFF]+|[\s\uFEFF]+$', ''
+    if ($plain.Length -ge 2 -and (($plain.StartsWith('"') -and $plain.EndsWith('"')) -or ($plain.StartsWith("'") -and $plain.EndsWith("'")))) {
+        $plain = $plain.Substring(1, $plain.Length - 2) -replace '^[\s\uFEFF]+|[\s\uFEFF]+$', ''
+    }
+    # If the user pasted a single-line Google client_secret_*.json payload, extract client_secret and check client_id.
+    if ($Arg1 -eq 'GOOGLE_CLIENT_SECRET' -and $plain.StartsWith('{') -and $plain.EndsWith('}')) {
+        try {
+            $jsonObj = $plain | ConvertFrom-Json
+            $node = if ($jsonObj.web) { $jsonObj.web } elseif ($jsonObj.installed) { $jsonObj.installed } else { $null }
+            if ($null -eq $node -or -not $node.client_secret) {
+                throw "JSON did not contain web.client_secret."
+            }
+            $expectedId = Get-WranglerVar 'GOOGLE_CLIENT_ID'
+            if ($expectedId -and $node.client_id -and ([string]$node.client_id).Trim() -ne $expectedId) {
+                throw "JSON client_id '$($node.client_id)' does not match GOOGLE_CLIENT_ID '$expectedId' in api\wrangler.toml."
+            }
+            $plain = ([string]$node.client_secret) -replace '^[\s\uFEFF]+|[\s\uFEFF]+$', ''
+            Write-Host "  Extracted client_secret from Google OAuth JSON payload."
+        } catch {
+            throw "Invalid Google OAuth JSON pasted ($($_.Exception.Message)); nothing uploaded."
+        }
+    }
     if ($plain.Length -lt 8) {
         throw "Secret value was empty or too short ($($plain.Length) chars); nothing uploaded."
+    }
+    if ($plain -match '\*{3,}|\u2022{3,}') {
+        throw "Secret value looks masked (****). Google Cloud Console masks existing secrets after creation; click '+ Add secret' on the OAuth client to generate and copy a full GOCSPX-... value. Nothing uploaded."
     }
     if ($plain -match '[\x00-\x1F\x7F\uFEFF]') {
         throw "Secret value contains control characters or a BOM; nothing uploaded."
@@ -143,27 +255,36 @@ function Invoke-Secret {
     if ($plain -match '(?i)^\.\\scripts\\|^npx\s+wrangler') {
         throw "That looks like a shell command rather than a secret; nothing uploaded."
     }
+
+    Test-OAuthClientSecret -SecretName $Arg1 -SecretValue $plain
+
+    $wranglerJs = Join-Path $RepoRoot 'node_modules\wrangler\bin\wrangler.js'
+    if (-not (Test-Path $wranglerJs)) {
+        throw "Local wrangler not found at $wranglerJs. Run 'npm ci' first."
+    }
     Push-Location $RepoRoot
     try {
-        # PowerShell 5.1 under UTF-8 (chcp 65001) uses a BOM-emitting Console.InputEncoding for
-        # native-command stdin pipes, and wrangler secret put only trims trailing whitespace.
-        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-        $prevIn = [Console]::InputEncoding
-        $prevOut = $OutputEncoding
-        $prevEap = $ErrorActionPreference
+        # Write exact UTF-8 (no BOM, no trailing CRLF) bytes directly to wrangler.js stdin,
+        # bypassing PowerShell text pipelines and npx.ps1 wrappers completely.
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = 'node'
+        $psi.Arguments = "`"$wranglerJs`" secret put $Arg1 --config `"$Config`""
+        $psi.WorkingDirectory = $RepoRoot
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardInput = $true
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        $bytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes($plain)
         try {
-            [Console]::InputEncoding = $utf8NoBom
-            $OutputEncoding = $utf8NoBom
-            $ErrorActionPreference = 'Continue'
-            $plain | npx wrangler secret put $Arg1 --config $Config
-            $code = $LASTEXITCODE
+            $proc.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+            $proc.StandardInput.BaseStream.Flush()
+            $proc.StandardInput.Close()
         } finally {
-            [Console]::InputEncoding = $prevIn
-            $OutputEncoding = $prevOut
-            $ErrorActionPreference = $prevEap
+            [Array]::Clear($bytes, 0, $bytes.Length)
         }
-        if ($code -ne 0) { throw "wrangler secret put failed (exit $code)" }
+        $proc.WaitForExit()
+        if ($proc.ExitCode -ne 0) { throw "wrangler secret put failed (exit $($proc.ExitCode))" }
     } finally {
+        $plain = $null
         Pop-Location
     }
 }
@@ -188,11 +309,12 @@ function Invoke-Mod {
 }
 
 switch ($Command) {
-    'status' { Invoke-Status }
-    'logs'   { Invoke-Logs }
-    'deploy' { Invoke-Deploy }
-    'backup' { Invoke-Backup }
-    'secret' { Invoke-Secret }
-    'mod'    { Invoke-Mod }
-    default  { Get-Help $PSCommandPath -Detailed }
+    'status'      { Invoke-Status }
+    'check-oauth' { Invoke-CheckOAuth }
+    'logs'        { Invoke-Logs }
+    'deploy'      { Invoke-Deploy }
+    'backup'      { Invoke-Backup }
+    'secret'      { Invoke-Secret }
+    'mod'         { Invoke-Mod }
+    default       { Get-Help $PSCommandPath -Detailed }
 }

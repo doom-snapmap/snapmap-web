@@ -341,8 +341,8 @@ test('Google sign-up and account linking tolerate BOM/whitespace secrets and fai
       stateDir: dirs[0],
       mockIdentity: true,
       bindings: {
-        GOOGLE_CLIENT_ID: ' local ',
-        GOOGLE_CLIENT_SECRET: '\uFEFFlocal\r\n'
+        GOOGLE_CLIENT_ID: ' "local" ',
+        GOOGLE_CLIENT_SECRET: '\uFEFF"local"\r\n'
       }
     });
     badStack = await startLocalStack({
@@ -371,7 +371,7 @@ test('Google sign-up and account linking tolerate BOM/whitespace secrets and fai
       return cb.href;
     };
 
-    const runOAuth = async (stack, startPath, subject, sessionCookie = '', extraGoogleParams = false) => {
+    const runOAuth = async (stack, startPath, subject, sessionCookie = '', extraGoogleParams = false, cbHeaders = {}) => {
       const headers = {};
       if (sessionCookie) headers.Cookie = sessionCookie;
       if (startPath.startsWith('/auth/link/')) headers['Sec-Fetch-Site'] = 'same-origin';
@@ -390,7 +390,7 @@ test('Google sign-up and account linking tolerate BOM/whitespace secrets and fai
       const jar = [binder, sessionCookie].filter(Boolean).join('; ');
       return {
         target,
-        done: await fetch(callback, { redirect: 'manual', headers: { Cookie: jar } })
+        done: await fetch(callback, { redirect: 'manual', headers: { Cookie: jar, ...cbHeaders } })
       };
     };
 
@@ -421,7 +421,7 @@ test('Google sign-up and account linking tolerate BOM/whitespace secrets and fai
     });
 
     await t.test('invalid GOOGLE_CLIENT_SECRET fails cleanly for both sign-up and account linking', async () => {
-      // Sign-up returns 401 authorization_code without creating an account or session.
+      // Sign-up returns 401 authorization_code for programmatic callers without creating an account or session.
       const { done: badSignUp } = await runOAuth(badStack, '/auth/login/google?return=%2Fworkshop', '108880001112223334447', '', true);
       assert.equal(badSignUp.status, 401);
       assert.deepEqual(await badSignUp.json(), { error: 'authorization_code' });
@@ -430,6 +430,26 @@ test('Google sign-up and account linking tolerate BOM/whitespace secrets and fai
         await badStack.db.prepare("SELECT 1 FROM identity WHERE provider='google' AND subject='108880001112223334447'").first(),
         null
       );
+
+      // Browser HTML sign-in redirects to /auth/signin?error=signin_failed with a calm alert banner and clears sp_login.
+      const { done: badBrowserSignIn } = await runOAuth(
+        badStack,
+        '/auth/login/google?return=%2Fcommunity',
+        '108880001112223334449',
+        '',
+        true,
+        { Accept: 'text/html,application/xhtml+xml' }
+      );
+      assert.equal(badBrowserSignIn.status, 303);
+      assert.equal(badBrowserSignIn.headers.get('location'), badStack.url + '/auth/signin?error=signin_failed&return=%2Fcommunity');
+      assert.ok(badBrowserSignIn.headers.getSetCookie().some((s) => s.startsWith('sp_login=;') && s.includes('Max-Age=0')));
+      assert.ok(!badBrowserSignIn.headers.getSetCookie().some((s) => s.startsWith('sp_session=') && !s.includes('Max-Age=0')));
+      const signinErrPage = await fetch(badBrowserSignIn.headers.get('location'));
+      assert.equal(signinErrPage.status, 200);
+      const signinErrHtml = await signinErrPage.text();
+      assert.ok(signinErrHtml.includes('data-error="signin_failed"'));
+      assert.ok(signinErrHtml.includes('We could not complete sign-in with that provider.'));
+      assert.ok(signinErrHtml.includes('/auth/login/steam?return=%2Fcommunity'));
 
       // Account linking returns to /account?error=link_failed#sign-in without modifying identities.
       const { done: ghDone } = await runOAuth(badStack, '/auth/login/github?return=%2Faccount', '7702');

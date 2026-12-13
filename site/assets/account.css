@@ -22,6 +22,7 @@
 .acct-fine { margin: 0; color: var(--s-muted); font-size: 12.5px; text-align: center; text-wrap: balance; }
 .acct-signin { justify-items: stretch; padding-top: 26px; }
 .acct-signin .acct-lede { text-align: center; text-wrap: balance; }
+.acct-signin .acct-notice { margin: 0; }
 .acct-logo { justify-self: center; width: 44px; height: 44px; border-radius: 11px; border: 1px solid var(--s-border2); }
 .acct-logo-sm { width: 40px; height: 40px; border-radius: 10px; }
 .acct-form { display: grid; gap: 14px; margin: 0; }

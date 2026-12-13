@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { buildSite } from '../scripts/build_site.mjs';
-import { siteHeader, siteFooter, enabledProviders, renderPage } from '../api/site_shell.js';
+import { siteHeader, siteFooter, enabledProviders, cleanCredential, renderPage } from '../api/site_shell.js';
 
 const compact = (html) => html.replace(/>\s*\n\s*</g, '><').trim();
 const pages = [
@@ -66,5 +66,13 @@ test('enabled providers follow configured client pairs', () => {
   assert.deepEqual(
     enabledProviders({ GOOGLE_CLIENT_ID: ' id ', GOOGLE_CLIENT_SECRET: '\uFEFFsecret\r\n' }),
     ['google', 'steam']
+  );
+  assert.equal(cleanCredential(' \uFEFF"GOCSPX-abc_123"\r\n'), 'GOCSPX-abc_123');
+  assert.equal(cleanCredential(" 'GOCSPX-abc_123'\uFEFF "), 'GOCSPX-abc_123');
+  assert.equal(cleanCredential('""'), '');
+  assert.deepEqual(
+    enabledProviders({ GOOGLE_CLIENT_ID: '"id"', GOOGLE_CLIENT_SECRET: '""' }),
+    ['steam'],
+    'empty quoted secret does not enable a provider'
   );
 });

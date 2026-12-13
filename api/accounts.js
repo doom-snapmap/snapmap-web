@@ -8,6 +8,7 @@ import {
   enabledProviders,
   cleanCredential,
   avatar,
+  icon,
   LOGO
 } from './site_shell.js';
 import { renderAccountPage } from './account_page.js';
@@ -231,20 +232,36 @@ async function steamProfile(params, expected) {
     get('identity') !== claimed[0] ||
     get('return_to') !== expected ||
     !required.every((k) => signed.has(k) && get(k))
-  )
+  ) {
+    console.error('Steam OpenID assertion rejected', JSON.stringify({ stage: 'params' }));
     fail(401, 'invalid_steam_assertion');
+  }
   const form = new URLSearchParams([...params].filter(([k]) => k.startsWith('openid.')));
   form.set('openid.mode', 'check_authentication');
   const verified = await fetch(STEAM, { method: 'POST', body: form, redirect: 'manual' });
-  if (!verified.ok || !/^is_valid:true\r?$/m.test(await verified.text())) fail(401, 'invalid_steam_assertion');
+  if (!verified.ok || !/^is_valid:true\r?$/m.test(await verified.text())) {
+    console.error('Steam OpenID assertion rejected', JSON.stringify({ stage: 'check_authentication', status: verified.status }));
+    fail(401, 'invalid_steam_assertion');
+  }
   // Steam OpenID carries no public name; the account starts with its neutral username.
   return { id: claimed[1], display: '', avatar: '' };
+}
+function safeOAuthDiag(value, secrets = []) {
+  if (typeof value !== 'string') return '';
+  let out = value;
+  for (const secret of secrets) {
+    if (typeof secret === 'string' && secret.length >= 4) out = out.split(secret).join('[REDACTED]');
+  }
+  return out.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').trim().slice(0, 160);
 }
 // OIDC userinfo. The subject is an opaque string, so it has its own check; the picture is kept
 // only as an https URL. The access token never leaves oauthProfile and is neither stored nor logged.
 function googleProfile(user) {
   const id = typeof user?.sub === 'string' ? user.sub : '';
-  if (!/^[0-9A-Za-z_-]{1,255}$/.test(id)) fail(401, 'provider_identity');
+  if (!/^[0-9A-Za-z_-]{1,255}$/.test(id)) {
+    console.error('OAuth profile payload invalid', JSON.stringify({ provider: 'google', reason: 'invalid_sub' }));
+    fail(401, 'provider_identity');
+  }
   const text = (v) => (typeof v === 'string' ? v.trim() : '');
   let pictureUrl = '';
   try {
@@ -273,15 +290,29 @@ async function oauthProfile(cfg, provider, code, redirect, attempt) {
       code_verifier: attempt.verifier
     })
   });
-  const tokenBody = await response.json().catch(() => null);
-  const oauthErr = typeof tokenBody?.error === 'string' ? tokenBody.error : '';
+  const rawToken = await response.text().catch(() => '');
+  let tokenBody = null;
+  try {
+    tokenBody = rawToken ? JSON.parse(rawToken) : null;
+  } catch {
+    tokenBody = null;
+  }
+  const redactList = [cfg.secret, code, attempt.verifier];
+  const oauthErr = safeOAuthDiag(tokenBody?.error, redactList);
+  const oauthDesc = safeOAuthDiag(tokenBody?.error_description, redactList);
   if (!response.ok) {
-    console.error('OAuth token exchange failed', provider, response.status, oauthErr);
+    console.error(
+      'OAuth token exchange failed',
+      JSON.stringify({ provider, status: response.status, error: oauthErr, description: oauthDesc })
+    );
     fail(401, 'authorization_code');
   }
   const token = tokenBody?.access_token;
   if (typeof token !== 'string' || !token) {
-    console.error('OAuth token response missing access_token', provider, oauthErr);
+    console.error(
+      'OAuth token response missing access_token',
+      JSON.stringify({ provider, status: response.status, error: oauthErr, description: oauthDesc })
+    );
     fail(401, 'authorization_code');
   }
   const profile = await fetch(cfg.profile, {
@@ -289,14 +320,20 @@ async function oauthProfile(cfg, provider, code, redirect, attempt) {
     headers: { Authorization: 'Bearer ' + token, 'User-Agent': 'Snapmap-Website', Accept: 'application/json' }
   });
   if (!profile.ok) {
-    console.error('OAuth profile fetch failed', provider, profile.status);
+    console.error('OAuth profile fetch failed', JSON.stringify({ provider, status: profile.status }));
     fail(401, 'provider_identity');
   }
   const user = await profile.json().catch(() => null);
-  if (!user || typeof user !== 'object') fail(401, 'provider_identity');
+  if (!user || typeof user !== 'object') {
+    console.error('OAuth profile payload invalid', JSON.stringify({ provider, reason: 'non_object' }));
+    fail(401, 'provider_identity');
+  }
   if (provider === 'google') return googleProfile(user);
   const id = String(user.id);
-  if (!/^[0-9]{1,22}$/.test(id)) fail(401, 'provider_identity');
+  if (!/^[0-9]{1,22}$/.test(id)) {
+    console.error('OAuth profile payload invalid', JSON.stringify({ provider, reason: 'invalid_id' }));
+    fail(401, 'provider_identity');
+  }
   return {
     id,
     // The public username the person chose on that service, never a profile's real-name field.
@@ -485,6 +522,18 @@ async function callback(req, env, provider, url) {
     url.searchParams.get('openid.mode') === 'cancel' ||
     (Boolean(cfg) && !url.searchParams.get('code'));
   if (cancelled) {
+    const rawErr = url.searchParams.get('error');
+    if (rawErr && rawErr !== 'access_denied') {
+      console.error(
+        'OAuth authorization callback error',
+        JSON.stringify({
+          provider,
+          error: safeOAuthDiag(rawErr),
+          description: safeOAuthDiag(url.searchParams.get('error_description')),
+          linking: Boolean(attempt.link_account)
+        })
+      );
+    }
     if (attempt.link_account) return finish(req, env, site + '/account?error=link_failed#sign-in');
     const back =
       attempt.return_path && attempt.return_path !== '/workshop'
@@ -500,6 +549,12 @@ async function callback(req, env, provider, url) {
   } catch (err) {
     // A refused or cancelled link returns to the account page instead of an error document.
     if (attempt.link_account && err instanceof Response) return finish(req, env, site + '/account?error=link_failed#sign-in');
+    // Browser sign-in navigations return to the Sign in card with a calm error banner instead of raw JSON.
+    if (err instanceof Response && wantsHtml(req)) {
+      const q = new URLSearchParams({ error: 'signin_failed' });
+      if (attempt.return_path && attempt.return_path !== '/workshop') q.set('return', attempt.return_path);
+      return finish(req, env, site + '/auth/signin?' + q);
+    }
     throw err;
   }
   if (attempt.link_account) return linkCallback(req, env, provider, attempt, user, site);
@@ -629,12 +684,19 @@ function dialogCard({ id, heading, subtitle = '', body }) {
 }
 function signinPage(req, env, url, back) {
   const to = new URL(back, SITE);
+  const failed = url.searchParams.get('error') === 'signin_failed';
+  const alert = failed
+    ? '<div class="st-banner st-banner-danger acct-notice" data-error="signin_failed" role="alert">' +
+      icon('alert') +
+      '<span class="acct-notice-text">We could not complete sign-in with that provider. Please try again or choose another method.</span></div>'
+    : '';
   const body =
     '<div class="st-wrap acct-center"><div class="st-panel acct-card acct-card-signin" role="group" aria-labelledby="signin-heading">' +
     '<div class="acct-card-body acct-signin"><img class="acct-logo" src="' +
     LOGO +
     '" alt="" width="44" height="44"><h1 class="acct-heading acct-heading-center" id="signin-heading">Sign in to Snapmap+</h1>' +
     '<p class="acct-lede">Subscribe to Workshop mods, post in Community, and link your PCs across web and app.</p>' +
+    alert +
     providerButtons(enabledProviders(env), back) +
     '<p class="acct-fine">How you sign in is never shown publicly. <a href="/privacy.html">Privacy policy</a></p></div></div></div>';
   return view(req, env, to, null, {
@@ -665,6 +727,9 @@ function codeEntryForm(prefill = '') {
 }
 function wantsJson(req) {
   return (req.headers.get('Accept') || '').includes('application/json');
+}
+function wantsHtml(req) {
+  return (req.headers.get('Accept') || '').includes('text/html');
 }
 function normalizeCode(raw) {
   const s = String(raw || '').toUpperCase().trim();

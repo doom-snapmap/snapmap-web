@@ -303,6 +303,16 @@
   }
 
   function initSignin() {
+    if (location.pathname === "/auth/signin") {
+      try {
+        var q = new URLSearchParams(location.search);
+        if (q.has("error")) {
+          q.delete("error");
+          var rest = q.toString();
+          history.replaceState(null, "", location.pathname + (rest ? "?" + rest : "") + location.hash);
+        }
+      } catch (_) {}
+    }
     var dialog = document.getElementById("signin-dialog");
     if (!dialog || typeof dialog.showModal !== "function") return;
 
