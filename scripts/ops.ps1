@@ -173,14 +173,15 @@ function Test-OAuthClientSecret([string]$SecretName, [string]$SecretValue) {
     try {
         $client.Timeout = [TimeSpan]::FromSeconds(15)
         $client.DefaultRequestHeaders.Accept.Add((New-Object System.Net.Http.Headers.MediaTypeWithQualityHeaderValue('application/json')))
-        $pairs = New-Object 'System.Collections.Generic.List[System.Collections.Generic.KeyValuePair[string,string]]'
-        $pairs.Add((New-Object 'System.Collections.Generic.KeyValuePair[string,string]'('client_id', $clientId)))
-        $pairs.Add((New-Object 'System.Collections.Generic.KeyValuePair[string,string]'('client_secret', $SecretValue)))
-        $pairs.Add((New-Object 'System.Collections.Generic.KeyValuePair[string,string]'('code', 'ops_preflight_probe')))
-        $pairs.Add((New-Object 'System.Collections.Generic.KeyValuePair[string,string]'('grant_type', 'authorization_code')))
-        $pairs.Add((New-Object 'System.Collections.Generic.KeyValuePair[string,string]'('redirect_uri', $spec.Redirect)))
-        $pairs.Add((New-Object 'System.Collections.Generic.KeyValuePair[string,string]'('code_verifier', ('a' * 64))))
-        $content = New-Object System.Net.Http.FormUrlEncodedContent($pairs)
+        $formFields = @(
+            "client_id=$([System.Uri]::EscapeDataString($clientId))",
+            "client_secret=$([System.Uri]::EscapeDataString($SecretValue))",
+            "code=ops_preflight_probe",
+            "grant_type=authorization_code",
+            "redirect_uri=$([System.Uri]::EscapeDataString($spec.Redirect))",
+            "code_verifier=$(('a' * 64))"
+        ) -join '&'
+        $content = [System.Net.Http.StringContent]::new($formFields, [System.Text.Encoding]::UTF8, 'application/x-www-form-urlencoded')
         $resp = $client.PostAsync($spec.TokenUrl, $content).GetAwaiter().GetResult()
         $status = [int]$resp.StatusCode
         $raw = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
