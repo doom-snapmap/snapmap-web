@@ -121,20 +121,27 @@ try {
   });
 
   const eventsByPath = new Map();
+  let tailReady = false;
   ws.addEventListener('message', async (ev) => {
     try {
       const raw = typeof ev.data === 'string' ? ev.data : Buffer.from(await ev.data.arrayBuffer()).toString('utf8');
       const parsed = JSON.parse(raw);
       const reqUrl = parsed.event?.request?.url || '';
       const pathname = reqUrl ? new URL(reqUrl).pathname : '';
+      if (pathname === '/health') tailReady = true;
       if (pathname.startsWith('/auth/callback/')) {
         eventsByPath.set(pathname, parsed.logs || []);
       }
     } catch {}
   });
 
-  // Allow edge tail subscription to propagate before probing.
-  await new Promise((r) => setTimeout(r, 2000));
+  // Wait deterministically until a /health probe arrives on the tail WebSocket.
+  for (let i = 0; i < 25 && !tailReady; i++) {
+    await fetch('https://api.snapmapplus.com/health').catch(() => {});
+    for (let j = 0; j < 4 && !tailReady; j++) {
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  }
 
   const oauthProviders = ['google', 'discord', 'github'].filter((p) => enabled.includes(p));
   for (const provider of oauthProviders) {
@@ -151,7 +158,7 @@ try {
     });
 
     const cbPath = '/auth/callback/' + provider;
-    for (let i = 0; i < 16 && !eventsByPath.has(cbPath); i++) {
+    for (let i = 0; i < 20 && !eventsByPath.has(cbPath); i++) {
       await new Promise((r) => setTimeout(r, 250));
     }
     const logs = eventsByPath.get(cbPath) || [];
@@ -162,7 +169,8 @@ try {
     } else if (/invalid_grant|bad_verification_code/i.test(flat)) {
       console.log('  OK   ' + provider + ': live Worker client_id + client_secret accepted by provider');
     } else if (!logs.length) {
-      console.log('  WARN ' + provider + ': tail event did not arrive in window; re-run to confirm');
+      console.log('  FAIL ' + provider + ': tail event did not arrive within timeout');
+      failures++;
     } else {
       console.log('  INFO ' + provider + ': ' + flat);
     }
