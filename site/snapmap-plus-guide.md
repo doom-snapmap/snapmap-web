@@ -648,7 +648,7 @@ that choice lasts only until DOOM closes. Keep it off to preserve that map.
 
 A **mod** adds content SnapMap does not offer: campaign demons such as the Cyberdemon, Hell Guards
 and the Spider Mastermind, props, doors, sounds, and whole arenas as modules. A mod is a folder in
-`%LOCALAPPDATA%\snapmap-plus\mods\` holding a small `mod.json` and an `assets\` folder of game files.
+`%LOCALAPPDATA%\snapmap-plus\mods\` holding a `mod.json` file and folders for each kind of content.
 Its new objects appear in the Toybox with a name and a description, and they play like any other.
 
 ![DOOM's Toybox showing the Hell Guard, Cyberdemon and Spider Mastermind tiles added by mods](images/mods-toybox-demons.jpg)
@@ -745,31 +745,35 @@ same check at once.
 Your own maps follow your own mod. When you change it, a map that uses it picks up the change the
 next time you open, play or save it.
 
-A mod folder you make by hand is renamed the first time Snapmap+ builds it, to its name plus a short
-code (for example `cyberprobe_2uxk`), and its own references are updated to match. About says
-"Renamed from ..." when this happens. The code keeps two mods with the same name apart.
-
 ### What goes in a mod folder
 
+In format 2, each folder sits beside `mod.json`. Create only the folders you need.
+For example, a mod with a new Toybox entry might look like this.
+
 ```
-blue_imp_2uxk\
+blue-imp/
   mod.json
-  assets\
-    generated\decls\entitydef\mods\blue_imp_2uxk\imp_blue.decl
-    generated\decls\snapeditorentitydef\mods\blue_imp_2uxk\imp_blue.decl
-    ...
+  entities/imp_blue.decl
+  editor/toybox.json
+  editor/strings/en.json
+  materials/blue_hide.decl
+  images/blue_hide.bimage
+  scripts/imp_blue.lua
 ```
 
-`assets\` mirrors the game's own resource paths, and every file is already in the game's formats.
-Snapmap+ does not convert models, textures or sounds from other games; that is the job of
-Doomforge, the companion import tool.
+**Do not wrap these folders in a top-level `assets/` directory.** Snapmap+ reports each
+file under `assets/` as misplaced when it builds the mod.
 
-- **New files** go under `mods/<your folder's name>/`, so they never collide with the game's files
-  or another mod's.
-- **To change a game file**, put your edited copy of it at the game's own path. Snapmap+ records
-  what your copy changes, and a map that uses the mod gets the game's file with your changes. Two
-  mods that add to the same list both apply. A model or image at a game path with other bytes is
-  refused: put it under `mods/<your folder's name>/` and point your files at it.
+- **New files** use their path in your mod. For example, refer to `materials/blue_hide.decl`
+  as `materials/blue_hide`. Snapmap+ keeps your names separate from those of other mods.
+- **Models** go in `meshes/`, textures in `images/`, sounds in `sounds/` and Flash movies
+  in `movies/`. Other declarations go under `decls/` by type, such as `decls/damage/`.
+  Use DOOM's file formats. Doomforge can convert content from other games.
+- **Toybox labels** go in `editor/strings/en.json`. For example, `{"imp_blue_name": "Blue Imp"}`
+  gives `#str_imp_blue_name` its English text. Add a file for each translation.
+- **To change a game file**, put your edited copy under `native/` at its game path.
+  Two mods that add to the same list can both apply. Give a replacement model or image
+  its own name in `meshes/` or `images/` and point your files at it.
 - **Unchanged copies of game files** cost nothing: they are read from each player's own game, never
   stored or uploaded. `sh_mods copystock "<engine path>" "<file>"` writes a game file out so you
   can start from it.
@@ -788,12 +792,6 @@ Doomforge, the companion import tool.
   "version": "1.0.0",
   "author": "alex",
   "description": "A recoloured Imp with its own Toybox entry.",
-  "strings": {
-    "en": {
-      "blue_imp_2uxk_imp_blue_name": "Blue Imp",
-      "blue_imp_2uxk_imp_blue_desc": "An Imp with a blue hide."
-    }
-  },
   "requirements": {
     "cvars": { "g_useResourceBlackList": "0", "g_useImageBlackList": "0" }
   }
@@ -803,7 +801,6 @@ Doomforge, the companion import tool.
 | Field | What it does |
 |---|---|
 | `name`, `version`, `author`, `homepage`, `description` | What players see in the Mods tab. `name` is required. |
-| `strings` | The Toybox names and descriptions your files refer to as `#str_...`, under `"en"`: `"blue_imp_2uxk_imp_blue_name": "Blue Imp"` supplies `#str_blue_imp_2uxk_imp_blue_name`. Start each name with your folder's name so it never meets another mod's. |
 | `requirements` | Console settings the game needs while a map uses the mod. `cvars` maps each setting to its value. `commands` can run a list of console lines when the mod activates or deactivates. When a build detects campaign resources that SnapMap normally blocks, it fills in the two settings shown above. Published maps carry them to other players. |
 | `companions` | Helper objects that spawn with every placed copy of one of your tiles and move with it, such as the screens of a control panel. |
 | `scenes` | Where one of your scene nodes plays its scene, and which demons appear at the node when it starts. |
@@ -815,11 +812,8 @@ last campaign resource and rebuild, Snapmap+ removes the settings it added and r
 values you had there before. Older builds kept no record of which zeros they added, so those
 zeros stay in your file.
 
-A mod can also carry its own sounds (a sound bank, or a sound decl that reuses one of the game's
-sounds), Flash movies, whole modules and virtual-texture families. The full format is in the product
-repository's [capabilities](https://github.com/doom-snapmap/snapmap-plus/blob/main/docs/capabilities.md#mods)
-and [architecture](https://github.com/doom-snapmap/snapmap-plus/blob/main/docs/architecture.md#mods)
-pages.
+See [Making a mod](https://github.com/doom-snapmap/snapmap-plus/blob/main/docs/authoring.md#the-folder)
+for the full folder list and a working example.
 
 ### Editor tweaks
 
