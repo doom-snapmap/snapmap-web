@@ -266,13 +266,13 @@ code, pre { font-family: var(--mono); }
   border-radius: 6px;
 }
 
-/* wordmark + links on the left, Download + account on the right; static so the
-   mobile panel anchors to the header itself */
+/* wordmark + links on the left, account + Download (or mobile menu toggle) on the right;
+   static so the mobile panel anchors to the header itself */
 .site-header .header-bar {
   position: static;
   display: flex;
   align-items: stretch;
-  gap: 12px;
+  gap: 10px;
   height: 100%;
   padding-top: 0;
   padding-bottom: 0;
@@ -360,6 +360,8 @@ code, pre { font-family: var(--mono); }
 /* mobile menu toggle: hidden until the nav collapses */
 .site-header .nav-toggle {
   display: none;
+  align-self: center;
+  flex: none;
   align-items: center;
   justify-content: center;
   width: 36px;
@@ -395,15 +397,16 @@ code, pre { font-family: var(--mono); }
 .site-header.nav-open .nav-toggle-lines::before { transform: translateY(5px) rotate(45deg); }
 .site-header.nav-open .nav-toggle-lines::after  { transform: translateY(-5px) rotate(-45deg); }
 
-/* ---------- account slot (sign-in link or the account menu) ---------- */
+/* ---------- account slot (sign-in link or the profile icon) ---------- */
 
 .site-header .account-slot {
-  flex: 0 0 156px;
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: flex-end;
   min-width: 0;
 }
+.site-header .account-slot:empty { display: none; }
 /* static pages fill the slot from GET /auth/me; stay invisible until then (the
    animation reveals the sign-in link anyway if the script never runs) */
 .account-slot[data-hydrate] > * { opacity: 0; animation: slot-reveal 0s linear 1.2s forwards; }
@@ -427,34 +430,30 @@ code, pre { font-family: var(--mono); }
   transition: background-color 0.12s ease, border-color 0.12s ease;
 }
 .site-header .account-signin:hover { background: var(--s-panel2); border-color: var(--s-border-hover); color: var(--s-text); }
-.site-header .account-signin .ic { color: var(--s-muted); }
+.site-header .account-signin .ic { color: var(--s-muted); transition: color 0.12s ease; }
+.site-header .account-signin:hover .ic { color: var(--s-text); }
+.site-header .account-signin .ic-signin-mobile { display: none; }
 
-/* signed in: one link to the account page (avatar, name and an optional MOD badge) */
+/* signed in: circular profile avatar icon linking to the account page */
 .site-header .account-link {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
+  justify-content: center;
+  width: 36px;
   height: 36px;
-  min-width: 0;
-  max-width: 100%;
-  padding: 0 10px 0 5px;
+  padding: 0;
   border: 1px solid transparent;
-  border-radius: 999px;
+  border-radius: 50%;
   color: var(--s-text);
   text-decoration: none;
   transition: background-color 0.12s ease, border-color 0.12s ease;
 }
 .site-header .account-link:hover,
 .site-header .account-link[aria-current="page"] { background: var(--s-panel2); border-color: var(--s-border2); color: var(--s-text); }
-.site-header .account-link:focus-visible { outline: 2px solid var(--s-accent); outline-offset: 2px; }
-.site-header .account-name {
-  min-width: 0;
-  max-width: 140px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font: 500 13.5px/1.2 var(--ui);
-}
+.site-header .account-link:focus-visible { outline: 2px solid var(--s-accent); outline-offset: 2px; border-radius: 50%; }
+.site-header .account-link .avatar-sm { width: 28px; height: 28px; font-size: 12.5px; }
+.site-header .account-name,
+.site-header .role-badge { display: none; }
 
 /* ---------- avatar and role badge (markup from avatar() in api/site_shell.js) ---------- */
 
@@ -691,6 +690,8 @@ body a.provider-btn:focus-visible { outline: 2px solid var(--s-accent); outline-
 .cta-row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-top: 28px; }
 
 .dl-meta { margin-top: 20px; color: var(--muted); font-size: 13.5px; }
+.dl-meta a { color: var(--muted); text-decoration: underline; text-decoration-color: var(--s-border2); text-underline-offset: 3px; }
+.dl-meta a:hover { color: var(--s-text); text-decoration-color: currentColor; }
 .dl-meta code { color: var(--ink); font-size: 13px; }
 .dl-meta .sep { margin: 0 8px; opacity: 0.5; }
 
@@ -1469,18 +1470,30 @@ body > main { flex: 1 0 auto; }
 
 /* ---------- responsive ---------- */
 
-/* On the full bar the signed-out button fills the slot the account pill uses, so Download
-   keeps one spacing whether or not anyone is signed in. */
+/* On the full bar, nav-menu dissolves so account-slot sits directly to the left of Download,
+   matching mobile where account-slot sits directly to the left of the hamburger toggle. */
 @media (min-width: 961px) {
-  .site-header .account-slot > .account-signin { width: 100%; }
+  .site-header .nav-menu { display: contents; }
+  .site-header .btn-nav { order: 1; }
 }
 
 /* collapse the nav into the hamburger before the links + download start to crowd the bar */
 @media (max-width: 960px) {
   .site-header .header-bar { gap: 8px; }
-  .site-header .wordmark { order: 1; margin-right: 0; }
-  .site-header .account-slot { order: 2; flex: 1 1 auto; justify-content: flex-end; }
-  .site-header .site-nav { order: 4; flex: none; align-items: center; }
+  .site-header .wordmark { margin-right: 0; }
+  .site-header .account-slot { flex: 1 1 auto; justify-content: flex-end; }
+  .site-header .account-signin {
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    gap: 0;
+    border-radius: 50%;
+  }
+  .site-header .account-signin:focus-visible { border-radius: 50%; }
+  .site-header .account-signin .ic-signin-desktop,
+  .site-header .account-signin > span { display: none; }
+  .site-header .account-signin .ic-signin-mobile { display: block; width: 16px; height: 16px; margin: 0; }
+  .site-header .site-nav { flex: none; flex-direction: column; }
   .site-header .nav-toggle { display: inline-flex; }
 
   .site-header .nav-menu {
@@ -1568,9 +1581,5 @@ body > main { flex: 1 0 auto; }
   section { padding: 48px 0; }
   section.connect { padding: 48px 0 56px; }
   .gallery { grid-template-columns: 1fr; }
-  /* narrow phones: the account link is the avatar alone */
-  .site-header .account-name,
-  .site-header .role-badge { display: none; }
-  .site-header .account-link { gap: 6px; padding: 0 4px; }
   .lightbox-close { top: 6px; right: 6px; }
 }

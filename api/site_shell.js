@@ -252,21 +252,22 @@ export function siteHeader({ current = '', account = null, returnTo = '/', provi
       ? ''
       : '<a class="account-signin" href="/auth/signin?return=' +
         encodeURIComponent(returnTo) +
-        '" data-signin-open aria-haspopup="dialog">' +
-        icon('log-in') +
+        '" data-signin-open aria-haspopup="dialog" aria-label="Sign in" title="Sign in">' +
+        icon('log-in', 'ic-signin-desktop') +
+        icon('user', 'ic-signin-mobile') +
         '<span>Sign in</span></a>';
   return (
     '<header class="site-header"><div class="wrap header-bar"><a class="wordmark" href="/"><img class="wordmark-logo" src="' +
     LOGO +
-    '" alt="" width="22" height="22">Snapmap<span class="plus">+</span></a><nav class="site-nav" aria-label="Site"><button class="nav-toggle" type="button" aria-label="Menu" aria-controls="nav-menu" aria-expanded="false"><span class="nav-toggle-lines" aria-hidden="true"></span></button><div class="nav-menu" id="nav-menu"><div class="navlinks">' +
+    '" alt="" width="22" height="22">Snapmap<span class="plus">+</span></a><div class="nav-menu" id="nav-menu"><nav class="site-nav" aria-label="Site"><div class="navlinks">' +
     links +
-    '</div><a class="btn-nav" data-dl href="https://github.com/doom-snapmap/snapmap-plus/releases">' +
+    '</div></nav><a class="btn-nav" data-dl href="https://github.com/doom-snapmap/snapmap-plus/releases">' +
     icon('download') +
-    '<span>Download</span></a></div></nav><div class="account-slot" data-account-slot' +
+    '<span>Download</span></a></div><div class="account-slot" data-account-slot' +
     (hydrate ? ' data-hydrate' : '') +
     '>' +
     slot +
-    '</div></div></header>' +
+    '</div><button class="nav-toggle" type="button" aria-label="Menu" aria-controls="nav-menu" aria-expanded="false"><span class="nav-toggle-lines" aria-hidden="true"></span></button></div></header>' +
     (account || isSignin ? '' : signinDialog(providers, returnTo))
   );
 }

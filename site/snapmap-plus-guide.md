@@ -66,10 +66,13 @@ A few practical notes:
   `status` and `version` also print your game's identity, the same line the app puts on reports.
 
 What actually lands in your DOOM folder is small: `XINPUT1_4.dll` in the folder itself and one
-`snapmap-plus-ui-*.dll` inside a `snapmap-plus\` subfolder. Everything is checked before a single file
-is touched, and the installer keeps a record so uninstall reverses exactly what it placed. Your settings
-are separate: Snapmap+ creates `%LOCALAPPDATA%\snapmap-plus\config.json` the first time it starts,
-rather than shipping one in the installer.
+`snapmap-plus-ui-*.dll` inside a `snapmap-plus\` subfolder. `snapmap-plus.exe` and both DLLs are
+Authenticode code-signed via Microsoft Artifact Signing and built from source in GitHub Actions
+(if Windows SmartScreen prompts on a newly published build while download reputation settles,
+**More info** confirms the verified publisher signature before **Run anyway**). Everything is checked
+before a single file is touched, and the installer keeps a record so uninstall reverses exactly what
+it placed. Your settings are separate: Snapmap+ creates `%LOCALAPPDATA%\snapmap-plus\config.json` the
+first time it starts, rather than shipping one in the installer.
 
 
 ---

@@ -67,6 +67,8 @@ async function measure(page) {
       boxes: links.map(box),
       current: links.filter((a) => a.getAttribute('aria-current') === 'page').map((a) => a.textContent.trim()),
       slot: box(header.querySelector('[data-account-slot]')),
+      download: box(header.querySelector('.btn-nav[data-dl]')),
+      toggle: box(header.querySelector('.nav-toggle')),
       overflow: header.scrollWidth - header.clientWidth,
       themeToggles: header.querySelectorAll('[data-theme-toggle], .theme-toggle').length,
       html: header.outerHTML
@@ -117,6 +119,8 @@ test('the global header is identical on every page, signed out and signed in', a
           assert.equal(m.header.height, 60, where + ': header height');
           assert.ok(m.overflow <= 0, where + ': header does not overflow horizontally');
           assert.ok(m.slot.x + m.slot.width <= vp.width, where + ': account slot inside the viewport');
+          if (desktop) assert.ok(m.slot.x + m.slot.width <= m.download.x, where + ': account slot sits left of Download');
+          else assert.ok(m.slot.x + m.slot.width <= m.toggle.x, where + ': account slot sits left of hamburger toggle');
           assert.equal(m.themeToggles, 0, where + ': no theme toggle in the top bar');
           if (first) {
             assert.deepEqual(m.hrefs, first.hrefs, where + ': link hrefs');
@@ -132,6 +136,17 @@ test('the global header is identical on every page, signed out and signed in', a
           const signin = page.locator('header.site-header [data-account-slot] .account-signin');
           await signin.waitFor({ state: 'visible' });
           assert.equal((await signin.textContent()).trim(), 'Sign in', where);
+          if (desktop) {
+            assert.ok(await signin.locator('span').isVisible(), where + ': desktop sign-in label visible');
+            assert.ok(!(await signin.locator('.ic-signin-mobile').isVisible()), where + ': mobile avatar icon hidden on desktop');
+          } else {
+            assert.ok(!(await signin.locator('span').isVisible()), where + ': mobile sign-in label hidden');
+            assert.ok(await signin.locator('.ic-signin-mobile').isVisible(), where + ': mobile empty avatar icon visible');
+            const outer = await signin.boundingBox();
+            const inner = await signin.locator('.ic-signin-mobile').boundingBox();
+            assert.ok(Math.abs(outer.x + outer.width / 2 - (inner.x + inner.width / 2)) <= 0.25, where + ': empty avatar centered horizontally');
+            assert.ok(Math.abs(outer.y + outer.height / 2 - (inner.y + inner.height / 2)) <= 0.25, where + ': empty avatar centered vertically');
+          }
           await signin.click();
           const dialog = page.locator('#signin-dialog');
           await dialog.waitFor({ state: 'visible' });
@@ -172,14 +187,21 @@ test('the global header is identical on every page, signed out and signed in', a
           assert.equal(m.header.height, 60, where + ': header height');
           assert.ok(m.overflow <= 0, where + ': header does not overflow horizontally');
           assert.ok(m.slot.x + m.slot.width <= vp.width, where + ': account slot inside the viewport');
+          if (desktop) assert.ok(m.slot.x + m.slot.width <= m.download.x, where + ': account slot sits left of Download');
+          else assert.ok(m.slot.x + m.slot.width <= m.toggle.x, where + ': account slot sits left of hamburger toggle');
           assert.equal(m.themeToggles, 0, where + ': no theme toggle in the top bar');
-          // Signed in, the account control is one direct link to the account page: no menu to open.
+          // Signed in, the account control is one direct circular avatar link to the account page: no visible text name or menu.
           const link = page.locator('header.site-header a.account-link');
           await link.waitFor({ state: 'visible' });
           assert.equal(await link.getAttribute('href'), '/account', where);
           assert.equal(await page.locator('header.site-header details, header.site-header .account-pop').count(), 0, where);
+          assert.ok(await page.locator('header.site-header a.account-link .avatar').isVisible(), where + ': avatar icon visible');
+          const linkBox = await link.boundingBox();
+          const avatarBox = await page.locator('header.site-header a.account-link .avatar').boundingBox();
+          assert.ok(Math.abs(linkBox.x + linkBox.width / 2 - (avatarBox.x + avatarBox.width / 2)) <= 0.25, where + ': avatar centered horizontally');
+          assert.ok(Math.abs(linkBox.y + linkBox.height / 2 - (avatarBox.y + avatarBox.height / 2)) <= 0.25, where + ': avatar centered vertically');
           assert.equal(await page.locator('header.site-header .account-name').textContent(), me.display, where);
-          if (desktop) assert.ok(await page.locator('header.site-header .account-name').isVisible(), where + ': name visible');
+          assert.ok(!(await page.locator('header.site-header .account-name').isVisible()), where + ': name stays hidden in icon-only navbar');
           assert.equal(await page.locator('header.site-header .account-signin').count(), 0, where);
           assert.equal(await page.locator('#signin-dialog').count(), 0, where + ': no sign-in dialog when signed in');
           if (first) {

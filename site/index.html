@@ -54,6 +54,7 @@
           <p class="dl-meta">
             <span id="dl-version">latest release</span><span class="beta-pill" id="beta-pill">Beta</span>
             <span class="sep">&middot;</span> Windows
+            <span class="sep">&middot;</span> <a href="#release-provenance">Authenticode signed</a>
             <span class="sep">&middot;</span> free &amp; open source (MIT)
             <span class="sep">&middot;</span> self-updating &mdash; download once
           </p>
@@ -378,8 +379,8 @@
 
       <p class="provenance-note" id="release-provenance">
         <strong>Release provenance.</strong> Snapmap+'s Windows binaries &mdash; the <code>snapmap-plus.exe</code> installer
-        and the two overlay DLLs &mdash; are currently unsigned. Every release is built from source in GitHub Actions,
-        with provenance verifiable via
+        and both overlay DLLs &mdash; are Authenticode code-signed via Microsoft Artifact Signing (SHA-256 with an
+        RFC&nbsp;3161 timestamp). Every release is built from source in GitHub Actions, with build provenance verifiable via
         <code>gh attestation verify --repo doom-snapmap/snapmap-plus</code>.
       </p>
     </div>
