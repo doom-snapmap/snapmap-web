@@ -137,7 +137,9 @@
 /* sections */
 .acct-section { margin: 0 0 44px; scroll-margin-top: 8px; }
 .acct-section:last-child { margin-bottom: 0; }
-.acct-section > * + * { margin-top: 14px; }
+.acct-section > * + *:not(.acct-status:empty) { margin-top: 14px; }
+.acct-section > .acct-notice, .acct-subsection > .acct-notice { margin-bottom: 0; }
+.acct-subsection > * + * { margin-top: 14px; }
 .acct-section-head { display: grid; gap: 4px; padding: 0 0 10px; border-bottom: 1px solid var(--s-border); }
 .acct-section-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
 .acct-section-title .st-h2 { margin: 0; font-size: 18px; }
@@ -196,7 +198,7 @@
 }
 
 /* list rows (mods, subscriptions, PCs, sign-in methods, settings) */
-.acct-list { list-style: none; margin: 0; padding: 0; overflow: hidden; }
+:where(.acct-list) { list-style: none; margin: 0; padding: 0; overflow: hidden; }
 .acct-row { display: flex; align-items: center; gap: 14px; padding: 12px 16px; }
 .acct-row + .acct-row { border-top: 1px solid var(--s-border); }
 .acct-row-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }

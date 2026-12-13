@@ -216,6 +216,14 @@ test('the global header is identical on every page, signed out and signed in', a
         await settle(page);
         await Promise.all([page.waitForURL(url + '/account'), page.locator('header.site-header a.account-link').click()]);
         assert.equal(await page.locator('header.site-header a.account-link').getAttribute('aria-current'), 'page');
+        const gaps = await page.evaluate(() =>
+          [...document.querySelectorAll('.acct-section')].map((sec) => {
+            const head = sec.querySelector('.acct-section-head').getBoundingClientRect();
+            const firstBody = [...sec.children].find((el) => !el.classList.contains('acct-section-head') && !el.hidden && el.getBoundingClientRect().height > 0);
+            return { id: sec.id, gap: Math.round(firstBody.getBoundingClientRect().top - head.bottom) };
+          })
+        );
+        for (const { id, gap } of gaps) assert.equal(gap, 14, vp.name + ' /account #' + id + ' separator gap');
         await Promise.all([
           page.waitForURL(url + '/'),
           page.locator('#sessions form[action="/auth/logout"] button[type=submit]').click()
