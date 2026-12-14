@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { Miniflare, Log, LogLevel, Response as RuntimeResponse } from 'miniflare';
-import { unstable_splitSqlQuery } from 'wrangler';
+import { migrate } from '../scripts/local_stack.mjs';
 import { key, makeUnit, uploadUnit, sha, signedHeaders, zip } from './workshop_client.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -87,10 +86,7 @@ async function reconcile(stop = 0) {
 }
 async function start() {
   db = await mf.getD1Database('DB');
-  for (const f of ['0001_accounts.sql', '0002_workshop.sql']) {
-    const sql = readFileSync(join(root, 'api/migrations', f), 'utf8');
-    await db.batch(unstable_splitSqlQuery(sql).map((s) => db.prepare(s)));
-  }
+  await migrate(db);
   for (const [id, k, role] of [
     ['author', author, 'user'],
     ['moderator', modKey, 'mod']
@@ -121,7 +117,7 @@ async function versions() {
     assert.equal(result.seq, version);
     const needed = u.list.filter((f) => !blobs.has(f.sha256));
     assert.deepEqual([...upload.missing].sort(), needed.map((f) => f.sha256).sort());
-    physical += zip([
+    if (version === 1 || version >= 18) physical += zip([
       { name: 'unit.json', data: u.manifest },
       ...needed.map((f) => ({ name: f.path, data: Buffer.from(u.files[f.path]) }))
     ]).length;
@@ -152,23 +148,25 @@ async function versions() {
   const stats = await registry.stats();
   assert.equal(
     stats.blobBytes,
-    [...blobs.values()].reduce((a, b) => a + b, 0)
+    [...new Map([1, 18, 19, 20].flatMap(v => release(id, v).list.map(f => [f.sha256, f.size]))).values()]
+      .reduce((a, b) => a + b, 0)
   );
-  assert.equal(stats.blobs, 21);
+  assert.equal(stats.blobs, 5);
   const stored = (await bucket.list()).objects.reduce((sum, o) => sum + o.size, 0);
-  assert.equal(stored, physical, 'R2 exactly equals the v1 pack plus the nineteen delta packs, including ZIP overhead');
+  assert.equal(stored, physical, 'R2 holds only the shared v1 pack and the last three deltas');
   let res = await fetcher(mapPath());
   assert.equal(res.status, 200);
   assert.deepEqual(Buffer.from(await res.arrayBuffer()), archive);
+  await ok(await request('/workshop/admin/takedown', 'POST', { id, reason: 'Removed from distribution' }, modKey));
+  assert.equal((await fetcher(mapPath())).status, 451);
+  assert.equal((await request('/workshop/mods/' + id, 'PATCH', { state: 'unpublished' })).status, 403);
+  await ok(await request('/workshop/admin/restore', 'POST', { id, reason: 'Appeal accepted' }, modKey));
   await ok(await request('/workshop/mods/' + id, 'PATCH', { state: 'unpublished' }));
   await s3(id, true);
   res = await fetcher(mapPath());
   assert.equal(res.status, 200);
   assert.deepEqual(Buffer.from(await res.arrayBuffer()), archive);
-  await ok(await request('/workshop/admin/takedown', 'POST', { id, reason: 'Removed from distribution' }, modKey));
-  assert.equal((await fetcher(mapPath())).status, 451);
-  await ok(await request('/workshop/admin/restore', 'POST', { id, reason: 'Appeal accepted' }, modKey));
-  assert.equal((await fetcher(mapPath())).status, 200);
+  assert.equal((await registry.stats()).blobs, 1);
   console.log(
     'PASS 20 releases, 17 retired, ' +
       stats.blobBytes +
@@ -200,7 +198,7 @@ async function catalogAndPolicy() {
   );
   const bad = await request('/workshop/mods/' + id + '/releases', 'POST', { unit: u.hash }, other);
   assert.equal(bad.status, 409);
-  await bad.text();
+  assert.equal((await bad.json()).error, 'This salt belongs to another author.');
   assert.equal((await request('/workshop/admin/delist', 'POST', { id, reason: 'Role test' })).status, 403);
   const list = await ok(await fetcher('/workshop/mods?q=plasma&tag=arena&sort=newest'));
   assert.deepEqual(
@@ -227,6 +225,11 @@ async function catalogAndPolicy() {
     })
   );
   const second = release(id2, 1, { 'images/shared.bimage': share });
+  const remove = () => request('/workshop/mods/' + id, 'PATCH', { state: 'unpublished' });
+  const open = await remove();
+  assert.equal(open.status, 409);
+  assert.equal((await open.json()).error, 'This listing has an open report pending review.');
+  assert.equal((await db.prepare('SELECT state FROM report WHERE id=?').bind(report.id).first()).state, 'open');
   await uploadUnit(fetcher, other, second);
   await ok(await request('/workshop/mods/' + id2 + '/releases', 'POST', { unit: second.hash }, other));
   await ok(
@@ -235,6 +238,7 @@ async function catalogAndPolicy() {
   assert.deepEqual((await ok(await fetcher('/workshop/mods?q=plasma'))).mods, []);
   assert.equal((await fetcher('/workshop/plasma-champion')).status, 200);
   assert.equal((await request('/workshop/mods/' + id, 'PATCH', { state: 'listed' })).status, 403);
+  assert.equal((await remove()).status, 403);
   await ok(await request('/workshop/admin/restore', 'POST', { id, reason: 'Review completed' }, modKey));
   await ok(await request('/workshop/admin/takedown', 'POST', { id, reason: 'Removed by moderator' }, modKey));
   assert.equal((await fetcher('/mods/blob/' + sha(share))).status, 200);
@@ -243,15 +247,142 @@ async function catalogAndPolicy() {
   await ok(await request('/workshop/admin/restore', 'POST', { id, reason: 'Reinstated' }, modKey));
   await s3(id, true);
   assert.equal((await ok(await request('/workshop/heads', 'POST', { mods: [id] })))[id].state, 'listed');
-  await ok(await request('/workshop/mods/' + id, 'PATCH', { state: 'unpublished' }));
+  assert.deepEqual(await ok(await remove()), { id, state: 'unpublished', deleted: true });
+  assert.equal((await fetcher('/workshop/plasma-champion')).status, 404);
+  assert.equal((await fetcher('/mods/unit/' + u.hash + '/archive')).status, 404);
+  assert.deepEqual((await ok(await fetcher('/workshop/mods?q=plasma'))).mods, []);
+  assert.equal(await db.prepare("SELECT rowid FROM mod_fts WHERE mod_fts MATCH 'plasma'").first(), null);
+  assert.equal(await db.prepare('SELECT state FROM report WHERE id=?').bind(report.id).first(), null);
+  const owner = await db.prepare('SELECT owner,dirty FROM workshop_generation WHERE id=?').bind(id).first();
+  assert.deepEqual(owner, { owner: 'author', dirty: 0 });
+  const subscribed = { mod: id2, state: 'subscribed', changed_at: Date.now() };
+  const sync = await ok(await request('/account/subscriptions', 'POST', {
+    subscriptions: [subscribed, { ...subscribed, mod: id }, { ...subscribed, mod: 'missing1', state: 'unsubscribed' }]
+  }, other));
+  assert.deepEqual(sync.subscriptions, [subscribed]);
+  assert.equal(await db.prepare('SELECT 1 FROM subscription WHERE mod=?').bind(id).first(), null);
+  await uploadUnit(fetcher, other, u);
+  const reserved = await request('/workshop/publish', 'POST', { id, unit: u.hash }, other);
+  assert.equal(reserved.status, 403);
+  assert.equal((await reserved.json()).error, 'That mod id belongs to another publisher.');
+  const desktop = await request('/workshop/mods/' + id + '/releases', 'POST', { unit: u.hash }, other);
+  assert.equal(desktop.status, 409);
+  assert.equal((await desktop.json()).error, 'This salt belongs to another author.');
   const republished = await ok(await request('/workshop/mods/' + id + '/releases', 'POST', { unit: u.hash }));
-  assert.equal(republished.seq, 2);
-  assert.equal((await db.prepare('SELECT state FROM report WHERE id=?').bind(report.id).first()).state, 'closed');
+  assert.equal(republished.seq, 1);
+  assert.equal((await ok(await fetcher('/workshop/mods/' + id))).head_seq, 1);
+  assert.equal((await ok(await fetcher('/workshop/mods/' + id))).subscribers, 0);
+  assert.ok((await ok(await fetcher('/workshop/mods?q=champions'))).mods.some(m => m.id === id));
+  assert.deepEqual((await ok(await fetcher('/workshop/mods?q=plasma'))).mods, []);
   assert.equal((await db.prepare('SELECT count(*) AS n FROM audit WHERE target=?').bind(id).first()).n, 4);
   console.log(
     'PASS listing ownership, FTS/tag/sort, anonymous and session SSR, reports, delist/restore, other-owner shared blob exclusion, takedown audit, republish'
   );
 }
+async function fullySharedRestore() {
+  const ids = [nextId(), nextId()];
+  const files = { 'entities/shared.decl': 'shared across two owners' };
+  for (const [index, k] of [author, modKey].entries()) {
+    const id = ids[index];
+    const u = makeUnit(files, { kind: 'release', name: id });
+    await uploadUnit(fetcher, k, u);
+    await ok(await request('/workshop/mods/' + id + '/releases', 'POST', { unit: u.hash }, k));
+  }
+  const action = { id: ids[0], reason: 'Review shared files' };
+  await ok(await request('/workshop/admin/takedown', 'POST', action, modKey));
+  await s3(ids[0], true);
+  assert.equal((await registry.stats()).moderationHolds, 1);
+  await registry.purgeUnits(500);
+  assert.equal((await fetcher('/mods/blob/' + sha(files['entities/shared.decl']))).status, 200);
+  const restored = await ok(await request('/workshop/admin/restore', 'POST', action, modKey));
+  assert.equal(restored.state, 'listed');
+  assert.equal((await registry.stats()).moderationHolds, 0);
+  for (const id of ids) await s3(id, true);
+  console.log('PASS moderation preserves a release made entirely of another publisher\'s shared blobs');
+}
+
+async function legacyListings() {
+  const media = await mf.getR2Bucket('MEDIA');
+  const packs = await mf.getR2Bucket('MODS');
+  const id = nextId();
+  const { response, u } = await publish(id, 1);
+  await ok(response);
+  const object = (await packs.list({ prefix: 'pack/' + u.hash + '/' })).objects[0].key;
+  const key = 'workshop/' + id + '/' + 'a'.repeat(32) + '.png';
+  await media.put(key, 'screenshot');
+  await db.batch([
+    db.prepare("UPDATE mod SET state='unpublished' WHERE id=?").bind(id),
+    db.prepare('UPDATE workshop_generation SET owner=NULL WHERE id=?').bind(id),
+    db.prepare("INSERT INTO mod_media VALUES(?,?,'image',0)").bind(id, key),
+    db.prepare("INSERT INTO subscription VALUES('author',?,'subscribed',1)").bind(id)
+  ]);
+  const protectedIds = [nextId(), nextId(), nextId(), nextId()];
+  for (const token of protectedIds) {
+    await db.prepare("INSERT INTO mod(id,owner,slug,name,state,created,updated) VALUES(?,'author',?,?,'unpublished',1,1)")
+      .bind(token, token, token).run();
+  }
+  await db.batch([
+    db.prepare('UPDATE mod SET moderated=1 WHERE id=?').bind(protectedIds[0]),
+    db.prepare("INSERT INTO report(mod,reporter,reason,state,created) VALUES(?,'other','review','open',1)").bind(protectedIds[1]),
+    db.prepare('INSERT INTO workshop_block VALUES(?,randomblob(32))').bind(protectedIds[2]),
+    db.prepare("INSERT INTO workshop_block_job(mod,fence,blocked,reason) VALUES(?,1,1,'review')").bind(protectedIds[3])
+  ]);
+  for (const [i, token] of protectedIds.entries()) {
+    const refused = await request('/workshop/mods/' + token, 'PATCH', { state: 'unpublished' });
+    assert.equal(refused.status, i === 1 ? 409 : 403);
+  }
+  // Keep the last job blocked after its registry page is applied.
+  await db.prepare('INSERT INTO workshop_block VALUES(?,randomblob(32))').bind(protectedIds[3]).run();
+  await ok(await reconcile());
+  for (const token of protectedIds) assert.ok(await db.prepare('SELECT id FROM mod WHERE id=?').bind(token).first());
+  assert.equal(await db.prepare('SELECT id FROM mod WHERE id=?').bind(id).first(), null);
+  assert.deepEqual(await db.prepare('SELECT owner,dirty FROM workshop_generation WHERE id=?').bind(id).first(),
+    { owner: 'author', dirty: 0 });
+  assert.equal(await media.head(key), null);
+  assert.equal(await packs.head(object), null);
+  assert.equal(await db.prepare('SELECT * FROM subscription WHERE mod=?').bind(id).first(), null);
+  await s3(id, true);
+  console.log('PASS legacy stub cleanup, owner, media, claims, moderation holds and open reports');
+}
+
+async function unpublishRecovery() {
+  const remove = (id, stop, hold = 0) => request('/workshop/mods/' + id, 'PATCH', { state: 'unpublished' }, author,
+    { 'X-Test-Stop': String(stop), 'X-Test-Hold': String(hold) });
+  for (const stop of [1, 2, 3, 4]) {
+    const id = nextId();
+    const { response, u } = await publish(id, 1);
+    await ok(response);
+    const cut = await remove(id, stop);
+    assert.equal(cut.status, 599);
+    await cut.text();
+    await ok(await reconcile());
+    await s3(id, true);
+    const exists = stop === 1;
+    assert.equal((await fetcher('/workshop/mods/' + id)).status, exists ? 200 : 404);
+    assert.equal((await fetcher('/mods/unit/' + u.hash + '/manifest')).status, exists ? 200 : 404);
+    assert.deepEqual(await db.prepare('SELECT owner,dirty FROM workshop_generation WHERE id=?').bind(id).first(),
+      { owner: 'author', dirty: 0 });
+  }
+  // A report does not acquire a generation. The deletion transaction itself must refuse it.
+  const id = nextId();
+  await ok((await publish(id, 1)).response);
+  paused = Promise.withResolvers();
+  resume = Promise.withResolvers();
+  const deletion = remove(id, 0, 1);
+  try {
+    await Promise.race([paused.promise, deletion.then(() => { throw new Error('missed deletion barrier'); })]);
+    await db.prepare("INSERT INTO report(mod,reporter,reason,state,created) VALUES(?,'other','race','open',1)").bind(id).run();
+  } finally { resume.resolve(); }
+  const refused = await deletion;
+  assert.equal(refused.status, 409);
+  assert.equal((await refused.json()).error, 'This listing has an open report pending review.');
+  assert.ok(await db.prepare('SELECT * FROM release WHERE mod=?').bind(id).first());
+  assert.ok(await db.prepare('SELECT * FROM workshop_blob WHERE mod=?').bind(id).first());
+  await ok(await reconcile());
+  await s3(id, true);
+  console.log('PASS interrupted unpublish at all four writes and concurrent report rollback');
+}
+
 async function quotaLimits() {
   // 4,097 file entries reuse one 1 MiB object; real manifest, hash, archive and readiness checks.
   const id = nextId(),
@@ -281,7 +412,7 @@ async function quotaLimits() {
     const token = nextId();
     ids.push(token);
     await db
-      .prepare("INSERT INTO mod(id,owner,slug,name,state,created,updated) VALUES(?,'caps',?,?,'unpublished',?,?)")
+      .prepare("INSERT INTO mod(id,owner,slug,name,state,created,updated) VALUES(?,'caps',?,?,'listed',?,?)")
       .bind(token, token, token, now, now)
       .run();
   }
@@ -326,6 +457,9 @@ async function longRoots() {
   await ok(await request('/workshop/mods/' + id + '/releases', 'POST', { unit: next.hash }));
   const result = await ok(await request('/workshop/heads', 'POST', { mods: [id] }));
   assert.deepEqual(result[id].removed_roots, found.releases[0].roots);
+  assert.ok(await db.prepare('SELECT 1 FROM release_section WHERE mod=?').bind(id).first());
+  await ok(await request('/workshop/mods/' + id, 'PATCH', { state: 'unpublished' }));
+  assert.equal(await db.prepare('SELECT 1 FROM release_section WHERE mod=?').bind(id).first(), null);
   console.log('PASS 4,000 placeable roots exceeding 2 MB in a release and heads diff, with one stored decl blob');
 }
 async function concurrent() {
@@ -372,6 +506,8 @@ async function publicationCrashes() {
     await s3(id);
     await ok(await reconcile());
     await s3(id, true);
+    // A protected but uncommitted release lost its only claim during reconciliation.
+    await uploadUnit(fetcher, author, u);
     const replay = await ok(
       await request('/workshop/mods/' + id + '/releases', 'POST', { unit: u.hash, label: 'v' + n })
     );
@@ -440,6 +576,9 @@ try {
   await start();
   await versions();
   await catalogAndPolicy();
+  await fullySharedRestore();
+  await legacyListings();
+  await unpublishRecovery();
   await quotaLimits();
   await longRoots();
   await concurrent();

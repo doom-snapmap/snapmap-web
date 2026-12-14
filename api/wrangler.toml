@@ -87,7 +87,7 @@ new_sqlite_classes = ["UnitRegistry"]
 tag = "v5-delete-mod-registry"
 deleted_classes = ["ModRegistry"]
 
-# Daily purge of units no claim has named for 24 hours, of uploads in parts abandoned
-# for a day and of objects no row names (scheduled handler in worker.js).
+# Ten-minute Workshop reconciliation and daily recovery of expired stages,
+# abandoned uploads, queued deletions and orphan objects (worker.js).
 [triggers]
 crons = ["*/10 * * * *", "23 4 * * *"]

@@ -39,8 +39,8 @@ and apply or remove blob sanctions.
 3. On a successful feed post, persist the Bethesda item ID, claim its units
    under that item ID, release the provisional reference, then clear the local
    record. Reconcile old provisional claims against the complete, paginated
-   owner listing after seven days. A cancelled publish can release its pending
-   claim directly.
+   owner listing after ten minutes. Keep active publishes protected. A cancelled
+   publish can release its pending claim directly.
 4. A new claim starts at revision 1. Replacing or releasing a claim requires
    the next revision. A retry requesting the current unit set acknowledges the
    stored revision. A released claim retains its revision and can be reactivated
@@ -77,15 +77,23 @@ for byte limits and binds an optional account name first come, first served
 after NFC normalization and case folding. A name already bound to another key
 stays with its owner.
 
-### Storage and the deletion delay
+### Storage, release and recovery
 
-`UNIT_REGISTRY` runs SQLite schema 7. Schema 5 and 6 data upgrade in place.
+`UNIT_REGISTRY` runs SQLite schema 8. Schemas 5 through 7 upgrade in place.
 The registry retains released claim revisions, tracks source-specific blob
 sanctions and throttles `last_wanted` and `last_asserted` telemetry to a write
-per UTC day. Claimed units never expire automatically. A unit that loses its
-last claim stays available for 24 hours. A new claim within that interval clears
-its deletion timer. The daily purge removes expired units, blobs that no unit
-names, and packs whose last blob reference disappeared.
+per UTC day. Claimed units never expire automatically. Staged uploads have a
+day to acquire a claim. Releasing or replacing the last map or Workshop claim
+removes the unit and its unique blob references in one transaction. Moderation
+blocks and active multipart leases protect their units. The request deletes
+unused manifests and empty packs from R2. The daily purge retries queued
+deletes and removes expired stages and released units whose holds have cleared.
+The registry counts removed releases in `moderationHolds` so a moderator
+can restore a release even when every blob also belongs to another author.
+
+Older registries recorded both staging and release in `unclaimed_at`. The
+upgrade marks a held unit due when that timestamp follows creation and matches
+a claim release or replacement. Ambiguous rows retain the staging window.
 
 Each checked unit ZIP becomes an R2 pack with one row per distinct blob and a
 reference for each unit naming it. A multipart blob occupies a pack of one.
@@ -98,11 +106,13 @@ records it, the empty multipart session is covered by the bucket lifecycle.
 R2 defaults to aborting incomplete sessions after seven days.
 [Multipart lifecycle](https://developers.cloudflare.com/r2/objects/upload-objects/#incomplete-upload-lifecycles)
 
-The daily purge compacts up to 64 slack packs within a 256-read budget. It
+Releasing part of a shared pack immediately copies its surviving entries.
+The daily purge retries up to 64 slack packs within a 256-read budget. It
 skips broken packs before selecting its batch. Up to 16 contiguous ranges are
 copied individually. More fragmented packs use one sequential scan. The
 registry switches locations only if every source blob is still in place and
-keeps the old object for the deletion delay to protect in-flight readers.
+keeps the old object for 15 minutes to protect in-flight readers. A registry
+alarm deletes superseded objects at their deadlines.
 `pack_slack`, `dead_later` and the durable delete queue track these operations.
 The admin stats include `packBytes`, `liveBytes`, `slackBytes` and SQL row counts.
 `tests/worker_rows_test.js` measures publish and download costs.
@@ -152,8 +162,7 @@ The admin routes take `Authorization: Bearer <MODS_ADMIN_TOKEN>` and answer 404 
   Players who already have it keep it. `POST /mods/admin/unblock {unit}` lifts the block.
 - `POST /mods/admin/release-ref {ref}` releases every claim of one published item, at its publisher's request (D42).
 - `POST /mods/admin/release-by-key {key}` releases every claim created or last updated by one publishing key in a single
-  transaction, placing any uniquely claimed units into their normal 24-hour deletion delay while leaving units still
-  claimed by other keys untouched.
+  transaction. It removes uniquely claimed units and retains shared units.
 - `POST /mods/admin/forget-key {key}` deletes a publishing key's record and its name binding, freeing the name for the
   next key that presents it; the key's claims stay, since their secrets authorise them (SPEC 4.4).
 - `POST /mods/admin/stats` says what the store holds: units (held, pending, claimed, unclaimed), blobs, packs and their

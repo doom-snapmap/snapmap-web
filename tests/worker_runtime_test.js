@@ -167,8 +167,8 @@ function send(mf, key, method, route, body, headers = {}) {
 async function json(response) { return JSON.parse(await response.text()); }
 
 /* The unit routes through the real runtime: the registry and checker Durable Objects (their RPC
- * arguments: a manifest's bytes, a serving plan), R2 ranges and multipart, the deletion delay's
- * rows surviving a restart. */
+ * arguments: a manifest's bytes, a serving plan), R2 ranges and multipart, and final release
+ * after a restart. */
 async function mods(mf) {
   const key = makeKey();
   // Retired format 1 returns 410 and retired 'mod' root kind returns 422 in the real runtime.
@@ -247,10 +247,11 @@ async function modsAfterRestart(mf, { unit, key }) {
     headers: { Authorization: 'Bearer ' + TOKEN } });
   assert.equal(res.status, 200, await res.clone().text());
   assert.deepEqual(await json(res), { claims: 1 });
-  /* Within the deletion delay the unit archive is still served. */
+  /* A pack and a multipart object both lose their final reference. */
   res = await mf.dispatchFetch('http://local.test/mods/unit/' + unit.hash + '/archive');
-  assert.equal(res.status, 200);
+  assert.equal(res.status, 404);
   await res.arrayBuffer();
+  assert.equal((await (await mf.getR2Bucket('MODS')).list()).objects.length, 0);
 }
 
 async function capsInRuntime() {

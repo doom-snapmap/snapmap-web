@@ -3,8 +3,7 @@
  * published, unpublished and purged by the scheduled handler leaves no unit, blob, pack, claim,
  * link row or queued object behind and an empty bucket; a file another unit still names survives,
  * and the pack it shared is compacted to it (the live unit's archive byte-identical, the old object
- * deleted a delay later); a unit claimed again within its deletion delay is kept. The delay is MODS_DELETE_DELAY_MS, set
- * short in the isolated test; without it the purge keeps D40's 24 hours. */
+ * deleted after a 15-minute drain). Only staged uploads get the local MODS_DELETE_DELAY_MS override. */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -20,9 +19,9 @@ const DELAY = 1500;
 
 function store(name, vars) {
   return new Miniflare({
-    name, modules: true, modulesRoot: root, scriptPath: path.join(root, 'api/worker.js'),
+    name, modules: true, modulesRoot: root, scriptPath: path.join(root, 'tests/fixtures/purge_worker.js'),
     modulesRules: [{ type: 'ESModule', include: ['**/*.js'] }], compatibilityDate: '2026-07-01',
-    durableObjects: { WRITE_QUOTAS: { className: 'CommunityQuota', useSQLite: true }, UNIT_REGISTRY: { className: 'UnitRegistry', useSQLite: true },
+    durableObjects: { WRITE_QUOTAS: { className: 'CommunityQuota', useSQLite: true }, UNIT_REGISTRY: { className: 'PurgeRegistry', useSQLite: true },
                       MOD_CHECKER: { className: 'ModChecker', useSQLite: true } },
     durableObjectsPersist: path.join(scratch, name, 'do'), r2Persist: path.join(scratch, name, 'r2'),
     d1Databases: ['DB'], kvNamespaces: ['SESSIONS'], r2Buckets: ['MEDIA', 'MODS'],
@@ -126,6 +125,13 @@ async function purge(mf) {
   return stats(mf);
 }
 async function stats(mf) { return expect(await admin(mf, 'stats'), 200); }
+async function drain(mf) {
+  const ns = await mf.getDurableObjectNamespace('UNIT_REGISTRY');
+  const { due, alarm } = await ns.get(ns.idFromName('registry')).drain();
+  assert.equal(alarm, due);
+  assert.ok(due > Date.now() + 14 * 60000 && due <= Date.now() + 15 * 60000);
+  return stats(mf);
+}
 
 async function status(mf, hashes) {
   return json(await mf.dispatchFetch('http://local.test/mods/units', { method: 'POST', body: JSON.stringify({ units: hashes }) }));
@@ -156,11 +162,7 @@ async function unpublished(mf) {
   assert.equal(s.units, 1); assert.equal(s.blobs, 2); assert.equal(s.claims, 1); assert.equal(s.claimUnitRows, 1); assert.equal(s.unitBlobRows, 2);
   assert.ok((await objects(mf)).length >= 1);
   await release(mf, key, 'map-1', SECRET_A, 2);
-  /* Within the delay the purge keeps it. */
-  assert.equal((await purge(mf)).units, 1);
-  assert.deepEqual(await status(mf, [unit.hash]), { [unit.hash]: 'held' });
-  await sleep(DELAY + 500);
-  assertEmpty(await purge(mf), 'after the deletion delay');
+  assertEmpty(await stats(mf), 'on the release reply');
   assert.deepEqual(await objects(mf), [], 'the bucket is empty');
   assert.deepEqual(await status(mf, [unit.hash]), { [unit.hash]: 'missing' });
   assert.equal((await mf.dispatchFetch('http://local.test/mods/unit/' + unit.hash + '/archive')).status, 404);
@@ -187,8 +189,7 @@ async function shared(mf) {
   const [packA] = (await objects(mf)).filter(k => k.startsWith('pack/' + a.hash + '/'));
   assert.ok(packA, "a's archive is a pack");
   await release(mf, key, 'map-a', SECRET_A, 2);
-  await sleep(DELAY + 500);
-  const s = await purge(mf);
+  const s = await stats(mf);
   assert.equal(s.units, 1); assert.equal(s.blobs, 2); assert.equal(s.packs, 2); assert.equal(s.claims, 1); assert.equal(s.dead, 0);
   assert.equal(s.claimUnitRows, 1); assert.equal(s.unitBlobRows, 2);
   assert.equal(s.slackBytes, 0, 'no byte nothing uses is left in a pack');
@@ -213,9 +214,8 @@ async function shared(mf) {
   got = await mf.dispatchFetch('http://local.test/mods/blob/' + sha(Buffer.from('entityDef a')));
   assert.equal(got.status, 404);
   await got.arrayBuffer();
-  /* After the delay the old pack object is deleted. */
-  await sleep(DELAY + 500);
-  const later = await purge(mf);
+  assert.equal((await purge(mf)).deadLater, 1);
+  const later = await drain(mf);
   assert.equal(later.deadLater, 0); assert.equal(later.dead, 0); assert.equal(later.slackBytes, 0);
   keys = await objects(mf);
   assert.equal(keys.length, 2, 'the compacted pack and b\'s pack: ' + keys.join(' '));
@@ -223,12 +223,11 @@ async function shared(mf) {
   assert.deepEqual(await archiveOf(b), before);
   /* b unpublished too: everything goes. */
   await release(mf, key, 'map-b', SECRET_B, 2);
-  await sleep(DELAY + 500);
-  assertEmpty(await purge(mf), 'after both purges');
+  assertEmpty(await stats(mf), 'after both releases');
   assert.deepEqual(await objects(mf), []);
 }
 
-/* A unit claimed again within its delay is kept past it. */
+/* A new upload can claim the same content at the next revision. */
 async function reclaimed(mf) {
   const key = makeKey();
   const unit = makeUnit({ 'entities/c.decl': 'entityDef c' }, 'entities/c');
@@ -237,6 +236,8 @@ async function reclaimed(mf) {
   await release(mf, key, 'map-c', SECRET_C, 2);
   const reclaim = rev => send(mf, key, 'POST', '/mods/map/claim', JSON.stringify({ ref: 'map-c', units: [unit.hash], secret: SECRET_C, rev }));
   assert.equal((await expect(await reclaim(1), 409)).rev, 2);
+  assert.deepEqual((await expect(await reclaim(3), 409)).missing, [unit.hash]);
+  await publish(mf, key, unit);
   assert.equal((await expect(await reclaim(3), 200)).rev, 3);
   await sleep(DELAY + 500);
   const res = await purge(mf);
@@ -244,8 +245,7 @@ async function reclaimed(mf) {
   assert.equal(res.claimed, 1);
   assert.deepEqual(await status(mf, [unit.hash]), { [unit.hash]: 'held' });
   await release(mf, key, 'map-c', SECRET_C, 4);
-  await sleep(DELAY + 500);
-  assertEmpty(await purge(mf), 'after the last release');
+  assertEmpty(await stats(mf), 'after the last release');
   assert.deepEqual(await objects(mf), []);
 }
 
@@ -277,23 +277,23 @@ async function fragmented(mf) {
   const after = Buffer.from(await (await mf.dispatchFetch('http://local.test/mods/unit/' + live.hash + '/archive')).arrayBuffer());
   assert.deepEqual(after, before, 'surviving unit archive byte-identical after streaming compaction');
   await release(mf, key, 'map-frag', SECRET_A, 2);
-  await sleep(DELAY + 500);
-  assertEmpty(await purge(mf), 'after fragmented cleanup');
+  assertEmpty(await drain(mf), 'after fragmented cleanup');
   assert.deepEqual(await objects(mf), []);
 }
 
-/* With production's delay, the same elapsed interval keeps an unclaimed unit. */
+/* Production staging survives the same interval, then release takes effect immediately. */
 async function production(mf) {
   const key = makeKey();
   const unit = makeUnit({ 'entities/d.decl': 'entityDef d' }, 'entities/d');
   await publish(mf, key, unit);
-  await claim(mf, key, 'map-d', [unit.hash], SECRET_A, 1);
-  await release(mf, key, 'map-d', SECRET_A, 2);
   await sleep(DELAY + 500);
   const res = await purge(mf);
   assert.equal(res.units, 1);
   assert.equal(res.unclaimed, 1);
   assert.deepEqual(await status(mf, [unit.hash]), { [unit.hash]: 'held' });
+  await claim(mf, key, 'map-d', [unit.hash], SECRET_A, 1);
+  await release(mf, key, 'map-d', SECRET_A, 2);
+  assertEmpty(await stats(mf), 'production release');
 }
 
 async function run() {
@@ -307,8 +307,7 @@ async function run() {
   } finally { await mf.dispose(); }
   mf = store('production', {});
   try { await (await import('../scripts/local_stack.mjs')).migrate(await mf.getD1Database('DB')); await production(mf); } finally { await mf.dispose(); }
-  console.log('worker purge: publish, unpublish and purge leave an empty store; a shared file survives; a unit claimed again is kept; ' +
-    'production keeps 24 hours passed');
+  console.log('worker purge: immediate release, shared-pack drain alarm, reupload and upload staging passed');
 }
 
 run().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => {

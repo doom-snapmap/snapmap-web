@@ -391,12 +391,9 @@ test('website and product connector on live loopback HTTP', async (t) => {
       );
     });
     await t.test(
-      'author unpublishes, map survives, moderator takedown overrides cached bytes; device revocation',
+      'open report protects the listing, takedown overrides cached bytes, restored map survives unpublish and device revocation',
       async () => {
-        await checked(await signed(author, 'PATCH', base, { state: 'unpublished' }));
-        const kept = await get(mapPath);
-        assert.equal(kept.status, 200);
-        assert.deepEqual(Buffer.from(await kept.arrayBuffer()), mapBytes);
+        assert.equal((await signed(author, 'PATCH', base, { state: 'unpublished' })).status, 409);
         const modSession = await login('github', '777');
         await db.prepare("UPDATE account SET role='mod' WHERE id='github:777'").run();
         const action = { id, reason: 'Fixture takedown', report_id: reportId };
@@ -405,6 +402,18 @@ test('website and product connector on live loopback HTTP', async (t) => {
         assert.equal((await get(mapPath)).status, 451);
         assert.equal((await get('/mods/blob/' + slice.list[0].sha256)).status, 451);
         assert.equal((await db.prepare("SELECT count(*) n FROM audit WHERE action='takedown'").first()).n, 1);
+        assert.equal((await signed(author, 'PATCH', base, { state: 'unpublished' })).status, 403);
+        await checked(await cookieWrite('/workshop/admin/restore', { id, reason: 'Reviewed' }, 'POST', modSession));
+        assert.deepEqual(await checked(await signed(author, 'PATCH', base, { state: 'unpublished' })),
+          { id, state: 'unpublished', deleted: true });
+        const kept = await get(mapPath);
+        assert.equal(kept.status, 200);
+        assert.deepEqual(Buffer.from(await kept.arrayBuffer()), mapBytes);
+        const stale = await checked(await signed(second, 'POST', '/account/subscriptions', {
+          subscriptions: ['subscribed', 'unsubscribed'].map(state => ({ mod: id, state, changed_at: Date.now() }))
+        }));
+        assert.deepEqual(stale.subscriptions, []);
+        assert.equal(await db.prepare('SELECT * FROM subscription WHERE mod=?').bind(id).first(), null);
         await checked(await cookieWrite('/account/device/unlink', { key: second.pub }));
         assert.equal((await signed(second, 'GET', '/account/subscriptions')).status, 403);
       }

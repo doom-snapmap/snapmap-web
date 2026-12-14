@@ -176,7 +176,7 @@ async function run() {
     await exchange(mf, 'release', { json: { ref: 'contract-map', rev: 2, secret: 'a'.repeat(64) }, signer: a });
     await exchange(mf, 'release', { json: { ref: 'contract-map', rev: 3, secret: 'a'.repeat(64) }, signer: a, expect: 409 });
     await exchange(mf, 'release', { json: { ref: 'contract-remix', rev: 2, secret: 'b'.repeat(64) }, signer: b });
-    x = await exchange(mf, 'archive', { hash: u.hash });   /* the deletion delay: still served */
+    await exchange(mf, 'archive', { hash: u.hash, expect: 404 });
     for (const name of Object.keys(contract.routes)) assert.ok(observed.has(name), 'route not exercised: ' + name);
     console.log('worker contract: ' + observed.size + ' connector exchange kinds passed');
   } finally { await mf.dispose(); }

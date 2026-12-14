@@ -642,7 +642,7 @@
           unpubArmed = true;
           unpubBtn.setAttribute('data-armed', '');
           unpubBtn.textContent = 'Click again to unpublish';
-          setManageStatus('This removes releases, screenshots and listing details from the Workshop.', '');
+          setManageStatus('This deletes the listing, releases, screenshots and subscriptions. Publishing again starts at v1.', '');
           unpubTimer = window.setTimeout(disarmUnpublish, 5000);
           return;
         }
@@ -655,7 +655,7 @@
             headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
             body: JSON.stringify({ state: 'unpublished' })
           });
-          window.location.assign('/workshop/' + encodeURIComponent(updated.slug));
+          if (updated.deleted || updated.state === 'unpublished') window.location.replace('/account#mods');
         } catch (err) {
           setManageStatus(err.message || 'Could not unpublish mod.', 'error');
           unpubBtn.disabled = false;

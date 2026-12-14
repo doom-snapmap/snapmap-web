@@ -554,7 +554,7 @@ function manageDialog(data) {
         '>Unlisted — accessible only by direct link</option>' +
         '</select></div>' +
         '<div class="wk-manage-danger"><div><span class="st-label">Unpublish mod</span>' +
-        '<p class="st-hint">Removes releases, screenshots and listing details from the Workshop. You can re-list later by publishing a new release from Snapmap+.</p></div>' +
+        '<p class="st-hint">Deletes this listing, releases, screenshots and subscriptions. You keep the mod ID and can publish again at v1.</p></div>' +
         '<button type="button" class="st-btn st-btn-danger st-btn-sm" data-unpublish>Unpublish mod</button></div>'
       : '<p class="st-hint">This mod is unpublished. Publish a new release from Snapmap+ to list it again.</p>') +
     '</div>' +

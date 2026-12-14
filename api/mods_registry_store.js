@@ -1,5 +1,5 @@
 /* Index of the mod store (SPEC-distribution section 10). One Durable Object holds every row, so
- * claim counts, deletion delays, purges and repairs are decided in single transactions. The clock
+ * claims, reference removal, purges and repairs are decided in single transactions. The clock
  * comes from the Durable Object, never from an HTTP client.
  *
  * The store is internal to map publishing: it holds the units published maps claim, and nothing
@@ -10,15 +10,14 @@
  * with no header (an upload in parts). An uploaded unit archive (stored entries, the product's
  * modzip form) is checked and then kept as it is as a pack. A blob that arrives twice (two
  * publishers racing) is slack in the later pack, as are the bytes of a blob deleted from a pack that
- * other blobs keep: pack_slack counts them, and the purge compacts such a pack (a copy of its live
+ * other blobs keep: pack_slack counts them, and the release or purge compacts such a pack (a copy of its live
  * blobs, each with its header and in its order, under a new key; the old object is deleted a delay
  * later, in dead_later, so a download that read the old location still finds it).
  *
  * A unit is "pending" from its begin (its manifest is known, some blobs are not held yet) and
- * "held" once every blob it names is. A unit no map claim names records unclaimed_at (the store's
- * clock) and is served and kept for DELETE_DELAY_MS (deleteDelayMs), then deleted at the first purge; a claim
- * within the delay clears it (D40). A blob no unit names is deleted with it, and a pack no blob
- * row points into goes to the delete queue.
+ * "held" once every blob it names is. unclaimed_at starts an upload's staging window. A claim
+ * clears it. Losing the last claim drops the unit immediately, unless moderation or an upload
+ * holds it. With zero claims, NULL means due on the next purge as soon as those holds clear.
  *
  * Every R2 object a row names has its own random key, written once. A row that stops naming an
  * object puts the key on the delete queue (dead) in the same transaction, so an object is never
@@ -27,14 +26,12 @@
 
 export const DAY_MS = 86400000;
 const YEAR_MS = 365 * DAY_MS;
-export const DELETE_DELAY_MS = DAY_MS;       // D40: an unclaimed unit is kept and served this long
-/* The deletion delay a deployment uses: MODS_DELETE_DELAY_MS when it is a positive whole number of
- * milliseconds (local purge tests use a short delay), else D40's 24 hours.
- * Production never sets it. */
-export function deleteDelayMs(env) {
+export const SHARED_PACK_DRAIN_MS = 15 * 60 * 1000;
+/* The existing local test override now applies only to uploads awaiting a claim. */
+export function stagingDelayMs(env) {
   const raw = env ? env.MODS_DELETE_DELAY_MS : undefined;
   const value = typeof raw === 'string' && /^\d{1,16}$/.test(raw.trim()) ? Number(raw.trim()) : raw;
-  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : DELETE_DELAY_MS;
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : DAY_MS;
 }
 export const UPLOAD_IDLE_MS = DAY_MS;        // an upload in parts untouched this long is abandoned
 export const KEY_CLAIMED_BYTES_MAX = 20 * 1024 * 1024 * 1024;   // 20 GiB distinct claimed bytes per publishing key
@@ -43,7 +40,7 @@ export function keyClaimedBytesMax(env) {
   const value = typeof raw === 'string' && /^\d{1,16}$/.test(raw.trim()) ? Number(raw.trim()) : raw;
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : KEY_CLAIMED_BYTES_MAX;
 }
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8;
 
 export function utcDayStart(now) {
   return Math.floor(now / DAY_MS) * DAY_MS;
@@ -63,7 +60,7 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS pack (id INTEGER PRIMARY KEY, object TEXT NOT NULL UNIQUE, size INTEGER NOT NULL, ' +
     'live INTEGER NOT NULL, live_bytes INTEGER NOT NULL, created INTEGER NOT NULL)',
   /* A unit: its manifest (the canonical bytes, inline, or an R2 object when over MANIFEST_INLINE),
-   * what it carries, its claim count, the store-clock time it lost its last claim, and day-granular
+   * what it carries, its claim count, the start of staging while awaiting a claim, and day-granular
    * last_wanted telemetry (updated at most once per UTC day; no automatic expiry). */
   'CREATE TABLE IF NOT EXISTS unit (id INTEGER PRIMARY KEY, hash TEXT NOT NULL UNIQUE, manifest TEXT, manifest_object TEXT, ' +
     'mlen INTEGER NOT NULL, size INTEGER NOT NULL, files INTEGER NOT NULL, spelled TEXT, root_kind TEXT NOT NULL, ' +
@@ -96,14 +93,18 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS blocked_blob (sha TEXT PRIMARY KEY, reason TEXT NOT NULL, created INTEGER NOT NULL)',
   'CREATE TABLE IF NOT EXISTS blob_sanction (sha TEXT NOT NULL, mod TEXT NOT NULL, reason TEXT NOT NULL, PRIMARY KEY(sha, mod)) WITHOUT ROWID',
   'CREATE TABLE IF NOT EXISTS moderation_fence (mod TEXT PRIMARY KEY, fence INTEGER NOT NULL, blocked INTEGER NOT NULL)',
+  // A removed release may have no sanctionable blobs if every file has another owner.
+  'CREATE TABLE IF NOT EXISTS moderation_hold (mod TEXT NOT NULL, unit TEXT NOT NULL, PRIMARY KEY(mod,unit)) WITHOUT ROWID',
+  'CREATE INDEX IF NOT EXISTS moderation_hold_by_unit ON moderation_hold(unit)',
   /* R2 objects no row names any more, to delete. */
   'CREATE TABLE IF NOT EXISTS dead (object TEXT PRIMARY KEY, queued INTEGER NOT NULL)',
   /* Packs holding bytes no blob row uses any more (bytes: headers and data of the blobs that left or
    * arrived twice): the purge compacts them. Added with no schema bump: an existing store keeps its rows. */
   'CREATE TABLE IF NOT EXISTS pack_slack (pack INTEGER PRIMARY KEY, bytes INTEGER NOT NULL)',
-  /* The objects of compacted packs, kept until `after` (the deletion delay) so a download that read the
+  /* The objects of compacted packs, kept until `after` (the stream deadline) so a download that read the
    * old location finds it, then moved to the delete queue. */
   'CREATE TABLE IF NOT EXISTS dead_later (object TEXT PRIMARY KEY, after INTEGER NOT NULL)',
+  'CREATE INDEX IF NOT EXISTS dead_later_due ON dead_later(after)',
 ];
 
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -137,11 +138,11 @@ function tableColumns(storage, table) {
 }
 
 export function initializeRegistry(storage) {
-  storage.transactionSync(() => {
+  return storage.transactionSync(() => {
     const tables = rows(storage, "SELECT name FROM sqlite_master WHERE type = 'table'")
       .map(row => row.name).filter(name => !name.startsWith('_cf_') && !name.startsWith('sqlite_'));
     const version = tables.includes('store_meta') ? one(storage, "SELECT value FROM store_meta WHERE key = 'schema'") : null;
-    if (tables.length && ['5','6'].includes(version?.value) && tables.includes('unit') && tables.includes('map_claim')) {
+    if (tables.length && ['5','6','7'].includes(version?.value) && tables.includes('unit') && tables.includes('map_claim')) {
       storage.sql.exec('DROP TABLE IF EXISTS asked');
       if (!tableColumns(storage, 'unit').has('last_wanted')) {
         storage.sql.exec('ALTER TABLE unit ADD COLUMN last_wanted INTEGER');
@@ -153,12 +154,19 @@ export function initializeRegistry(storage) {
         storage.sql.exec("ALTER TABLE map_claim ADD COLUMN state TEXT NOT NULL DEFAULT 'active'");
       }
       for (const statement of SCHEMA) storage.sql.exec(statement);
+      // Earlier registries reused unclaimed_at for begin, retry and release. A final release
+      // stamped the claim and its units with the same clock reading in one transaction.
+      // Preserve pending uploads, original begins and renewals without a matching release.
+      storage.sql.exec("UPDATE unit SET unclaimed_at=NULL WHERE claims=0 AND state='held' AND unclaimed_at>created " +
+        "AND unclaimed_at IN (SELECT updated FROM map_claim WHERE state='released' OR rev>1)");
+      storage.sql.exec('UPDATE dead_later SET after=after-?+?', DAY_MS, SHARED_PACK_DRAIN_MS);
       storage.sql.exec("UPDATE store_meta SET value = ? WHERE key = 'schema'", String(SCHEMA_VERSION));
-      return;
+      return true;
     }
     if (tables.length && version?.value !== String(SCHEMA_VERSION)) throw new Error('Unexpected unit registry schema');
     for (const statement of SCHEMA) storage.sql.exec(statement);
     if (!version) storage.sql.exec("INSERT INTO store_meta (key, value) VALUES ('schema', ?)", String(SCHEMA_VERSION));
+    return false;
   });
 }
 
@@ -167,7 +175,8 @@ export function initializeRegistry(storage) {
 function bury(storage, objects, now) {
   const queued = [];
   for (const object of objects) {
-    if (!object || one(storage, 'SELECT 1 FROM pack WHERE object = ? UNION ALL SELECT 1 FROM upload WHERE object = ? LIMIT 1', object, object)) continue;
+    if (!object || one(storage, 'SELECT 1 FROM pack WHERE object=? UNION ALL SELECT 1 FROM upload WHERE object=? ' +
+      'UNION ALL SELECT 1 FROM dead_later WHERE object=? LIMIT 1', object, object, object)) continue;
     storage.sql.exec('INSERT INTO dead (object, queued) VALUES (?, ?) ON CONFLICT(object) DO NOTHING', object, now);
     queued.push(object);
   }
@@ -221,9 +230,11 @@ function unlinkFromPacks(storage, left, now, tally = null) {
       storage.sql.exec('DELETE FROM pack WHERE id = ?', packId);
       storage.sql.exec('DELETE FROM pack_slack WHERE pack = ?', packId);
       queued.push(...bury(storage, [pack.object], now));
+      tally?.compact?.delete(packId);
       if (tally) tally.packs++;
     } else if (pack) {
       addSlack(storage, packId, occupied);
+      tally?.compact?.add(packId);
     }
   }
   return queued;
@@ -334,10 +345,11 @@ export function markBroken(storage, object, now) {
 /* Up to `limit` packs that hold slack, with their blobs in the order they lie: [{ pack, object, size,
  * slack, blobs: [{ sha, at, hlen, size }] }]. A pack with a broken blob (its object is missing) waits
  * for its repair. Finding a pack's blobs scans the blob table (no index by pack): once per call. */
-export function compactionPlan(storage, limit) {
+export function compactionPlan(storage, limit, only = null) {
+  const filter = only ? 'WHERE s.pack IN (' + placeholders(only.length) + ') ' : '';
   const packs = rows(storage, 'SELECT s.pack AS id, s.bytes AS slack, p.object AS object, p.size AS size, p.live AS live ' +
-     'FROM pack_slack s JOIN pack p ON p.id = s.pack JOIN blob b ON b.pack = p.id GROUP BY s.pack ' +
-    'HAVING max(b.broken) = 0 AND count(*) = p.live ORDER BY s.pack LIMIT ?', limit);
+    'FROM pack_slack s JOIN pack p ON p.id = s.pack JOIN blob b ON b.pack = p.id ' + filter + 'GROUP BY s.pack ' +
+    'HAVING max(b.broken) = 0 AND count(*) = p.live ORDER BY s.pack LIMIT ?', ...(only || []), limit);
   if (!packs.length) return [];
   const blobs = new Map(packs.map(p => [p.id, []]));
   for (const b of rows(storage, 'SELECT sha, pack, at, hlen, size, broken FROM blob WHERE pack IN (' + packs.map(() => '?').join(', ') +
@@ -352,7 +364,7 @@ export function compactionPlan(storage, limit) {
  * exactly those blobs at those places; otherwise nothing changes and the copy is queued for deletion.
  * The old object is kept until `now + delay`, so a download that read its location still finds it.
  * Returns { switched, freed, discard }. */
-export function switchPack(storage, { pack, object, newObject, newSize, blobs }, now, delay = DELETE_DELAY_MS) {
+export function switchPack(storage, { pack, object, newObject, newSize, blobs }, now, delay = SHARED_PACK_DRAIN_MS) {
   checkObject(object);
   checkObject(newObject);
   if (!Number.isSafeInteger(pack) || !Number.isSafeInteger(newSize) || newSize < 0 || !Array.isArray(blobs)) throw new Error('bad switch');
@@ -571,7 +583,7 @@ function touchAssertedForUnits(storage, unitHashes, key, now) {
 /* The begin of a unit's upload (SPEC 10.2 POST /mods/unit/<hash>/begin): the Worker checked the
  * manifest (its hash, its shape) and gives what it says: { hash, manifest (text) or manifestObject,
  * mlen, size, files: [[sha, size], ...] (one per distinct blob), spelled, rootKind, rootName, key }.
- * A blocked hash: { blocked }. A held unit: { held: true } (its deletion delay restarts while nothing
+ * A blocked hash: { blocked }. A held unit: { held: true } (its staging window restarts while nothing
  * claims it, so a publish in progress never meets a purge), or the blobs a repair needs. A new or
  * pending unit is recorded pending, its blobs linked, and { missing } answered; { held: true } when
  * the store already holds every blob. A blob the store holds at another size than the manifest
@@ -789,18 +801,23 @@ export function commitBlob(storage, sha, size, crc, object, now) {
 function dropUnit(storage, u, now, tally = null) {
   const shas = rows(storage, 'SELECT sha FROM unit_blob WHERE unit = ?', u.id).map(r => r.sha);
   storage.sql.exec('DELETE FROM unit_blob WHERE unit = ?', u.id);
+  const packs = dropUnnamedBlobs(storage, shas, now, tally);
   storage.sql.exec('DELETE FROM unit WHERE id = ?', u.id);
-  return [...dropUnnamedBlobs(storage, shas, now, tally), ...bury(storage, [u.manifest_object], now)];
+  return [...packs, ...bury(storage, [u.manifest_object], now)];
 }
 
-/* Deletes the units no claim has named for `delay` ms (DELETE_DELAY_MS unless the deployment sets
- * another, deleteDelayMs): held, or pending since their begin. Rows go first, so they stop being
- * served before their objects are deleted. Returns { units, blobs, packs, objects, delayMs }. */
-export function purgeUnits(storage, now, limit, delay = DELETE_DELAY_MS) {
+// The same holds apply to the last-claim transaction and to its recovery path.
+const REAPABLE = 'claims=0 AND NOT EXISTS (SELECT 1 FROM blocked WHERE hash=unit.hash) ' +
+  'AND NOT EXISTS (SELECT 1 FROM moderation_hold h WHERE h.unit=unit.hash) ' +
+  'AND NOT EXISTS (SELECT 1 FROM unit_blob x JOIN blocked_blob b ON b.sha=x.sha WHERE x.unit=unit.id) ' +
+  'AND NOT EXISTS (SELECT 1 FROM unit_blob x JOIN upload a ON a.sha=x.sha AND a.size=x.size ' +
+  'WHERE x.unit=unit.id AND a.updated>=?)';
+
+/* Expired staging and released units whose holds have cleared. */
+export function purgeUnits(storage, now, limit, delay = DAY_MS) {
   return storage.transactionSync(() => {
-    const doomed = rows(storage, 'SELECT id, hash, manifest_object FROM unit WHERE claims <= 0 AND unclaimed_at IS NOT NULL AND unclaimed_at <= ? ' +
-      'AND NOT EXISTS (SELECT 1 FROM unit_blob x JOIN upload a ON a.sha = x.sha AND a.size = x.size ' +
-      'WHERE x.unit = unit.id AND a.updated >= ?) ORDER BY unclaimed_at LIMIT ?', now - delay, now - UPLOAD_IDLE_MS, limit);
+    const doomed = rows(storage, 'SELECT id, manifest_object FROM unit WHERE ' + REAPABLE +
+      ' AND (unclaimed_at IS NULL OR unclaimed_at<=?) ORDER BY unclaimed_at LIMIT ?', now - UPLOAD_IDLE_MS, now - delay, limit);
     const objects = [];
     const tally = { blobs: 0, packs: 0 };
     for (const u of doomed) objects.push(...dropUnit(storage, u, now, tally));
@@ -814,9 +831,24 @@ function claimedUnits(storage, id) {
   return rows(storage, 'SELECT unit FROM map_claim_unit WHERE claim = ?', id).map(r => r.unit);
 }
 
-function loseClaim(storage, hash, now) {
+function cleanupBatch() {
+  return { blobs: 0, packs: 0, objects: [], compact: new Set() };
+}
+
+function reapReleased(storage, hash, now, cleanup) {
+  const u = one(storage, 'SELECT id, manifest_object FROM unit WHERE hash=? AND unclaimed_at IS NULL AND ' +
+    REAPABLE, hash, now - UPLOAD_IDLE_MS);
+  if (u) cleanup.objects.push(...dropUnit(storage, u, now, cleanup));
+}
+
+function loseClaim(storage, hash, now, cleanup) {
   storage.sql.exec('UPDATE unit SET claims = claims - 1 WHERE hash = ?', hash);
-  storage.sql.exec('UPDATE unit SET unclaimed_at = ? WHERE hash = ? AND claims <= 0', now, hash);
+  reapReleased(storage, hash, now, cleanup);
+}
+
+function withCleanup(result, { objects, compact }) {
+  if (objects.length || compact.size) result.cleanup = { objects, compact: [...compact] };
+  return result;
 }
 
 function gainClaim(storage, hash) {
@@ -829,8 +861,8 @@ function gainClaim(storage, hash) {
  * unit is left out and named in `removed`; the claim holds the rest. A stale rev: { stale: stored
  * rev, 0 for none }. A key whose distinct claimed bytes would exceed maxKeyClaimedBytes is refused
  * without changing any claim (shrinking or maintaining an already-over-cap claim is allowed). Units
- * only the old set named lose the claim and start their deletion delay. */
-export function claimUnits(storage, { ref, units, secretHash, rev, key = null, id }, now, maxKeyClaimedBytes = KEY_CLAIMED_BYTES_MAX) {
+ * only the old set named lose the claim and are reaped in the same transaction. */
+export function claimUnits(storage, { ref, units, secretHash, rev, key = null, id, holds = null }, now, maxKeyClaimedBytes = KEY_CLAIMED_BYTES_MAX) {
   const list = hashList(units);
   if (typeof ref !== 'string' || !ref.length || !HEX64.test(secretHash) || !Number.isSafeInteger(rev) || !HEX32.test(id)) throw new Error('bad claim');
   return storage.transactionSync(() => {
@@ -894,10 +926,23 @@ export function claimUnits(storage, { ref, units, secretHash, rev, key = null, i
     if (found) storage.sql.exec('UPDATE map_claim SET rev=?, key=?, updated=?, last_asserted=?, state=? WHERE id=?', rev, key, now, today, state, claim);
     else storage.sql.exec('INSERT INTO map_claim (id, ref, secret, key, rev, created, updated, last_asserted, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
       claim, ref, secretHash, key, rev, now, now, today, state);
+    const cleanup = cleanupBatch();
+    // Only the fenced catalog reconciliation supplies moderation holds. Keep them through
+    // unblock and restore, until the replacement claim protects the restored releases.
+    if (workshop && holds !== null) {
+      const mod = ref.slice(3);
+      const held = new Set(hashList(holds));
+      for (const { unit } of rows(storage, 'SELECT unit FROM moderation_hold WHERE mod=?', mod)) {
+        if (held.delete(unit)) continue;
+        storage.sql.exec('DELETE FROM moderation_hold WHERE mod=? AND unit=?', mod, unit);
+        if (!after.has(unit)) reapReleased(storage, unit, now, cleanup);
+      }
+      for (const hash of held) storage.sql.exec('INSERT INTO moderation_hold(mod,unit) VALUES(?,?)', mod, hash);
+    }
     for (const hash of before) {
       if (after.has(hash)) continue;
       storage.sql.exec('DELETE FROM map_claim_unit WHERE claim = ? AND unit = ?', claim, hash);
-      loseClaim(storage, hash, now);
+      loseClaim(storage, hash, now, cleanup);
     }
     for (const hash of after) {
       const info = keptRows.get(hash);
@@ -906,12 +951,12 @@ export function claimUnits(storage, { ref, units, secretHash, rev, key = null, i
       storage.sql.exec('INSERT INTO map_claim_unit (claim, unit) VALUES (?, ?)', claim, hash);
       gainClaim(storage, hash);
     }
-    return { claim, rev, created: !found, removed };
+    return withCleanup({ claim, rev, created: !found, removed }, cleanup);
   });
 }
 
 /* Removes the claim of (ref, secret) when rev is its rev + 1: { ok }, { notFound }, { stale }. Its
- * units start their deletion delay when nothing else claims them. */
+ * unique content goes to the durable delete queue before the request touches R2. */
 export function releaseClaim(storage, { ref, secretHash, rev }, now) {
   if (typeof ref !== 'string' || !ref.length || !HEX64.test(secretHash) || !Number.isSafeInteger(rev)) throw new Error('bad claim');
   return storage.transactionSync(() => {
@@ -919,13 +964,14 @@ export function releaseClaim(storage, { ref, secretHash, rev }, now) {
     if (!found) return { notFound: true };
     if (found.state === 'released') return rev === found.rev ? { ok: true } : { stale: found.rev };
     if (rev !== found.rev + 1) return { stale: found.rev };
-    dropClaim(storage, found.id, now);
-    return { ok: true };
+    const cleanup = cleanupBatch();
+    dropClaim(storage, found.id, now, cleanup);
+    return withCleanup({ ok: true }, cleanup);
   });
 }
 
-function dropClaim(storage, id, now) {
-  for (const hash of claimedUnits(storage, id)) loseClaim(storage, hash, now);
+function dropClaim(storage, id, now, cleanup) {
+  for (const hash of claimedUnits(storage, id)) loseClaim(storage, hash, now, cleanup);
   storage.sql.exec('DELETE FROM map_claim_unit WHERE claim = ?', id);
   storage.sql.exec("UPDATE map_claim SET state = 'released', rev = rev + 1, updated = ? WHERE id = ?", now, id);
 }
@@ -934,8 +980,9 @@ function dropClaim(storage, id, now) {
 export function releaseRef(storage, ref, now) {
   return storage.transactionSync(() => {
     const ids = rows(storage, "SELECT id FROM map_claim WHERE ref = ? AND state = 'active'", ref).map(r => r.id);
-    for (const id of ids) dropClaim(storage, id, now);
-    return { claims: ids.length };
+    const cleanup = cleanupBatch();
+    for (const id of ids) dropClaim(storage, id, now, cleanup);
+    return withCleanup({ claims: ids.length }, cleanup);
   });
 }
 
@@ -944,8 +991,9 @@ export function releaseByKey(storage, key, now) {
   if (typeof key !== 'string' || !KEY_RE.test(key)) throw new Error('bad key');
   return storage.transactionSync(() => {
     const ids = rows(storage, "SELECT id FROM map_claim WHERE key = ? AND state = 'active'", key).map(r => r.id);
-    for (const id of ids) dropClaim(storage, id, now);
-    return { claims: ids.length };
+    const cleanup = cleanupBatch();
+    for (const id of ids) dropClaim(storage, id, now, cleanup);
+    return withCleanup({ claims: ids.length }, cleanup);
   });
 }
 
@@ -955,11 +1003,12 @@ export function inspectClaim(storage, ref, secretHash) {
 }
 
 // Each D1 operation supplies a durable, monotonically increasing fence, including reconciliation.
-export function workshopClaim(storage, mod, units, fence, now) {
+export function workshopClaim(storage, mod, units, fence, now, holds = null) {
   if (!/^[a-z][a-z0-9]{7}$/.test(mod) || !Number.isSafeInteger(fence) || fence < 1) throw new Error('bad workshop claim');
   const result = claimUnits(storage, { ref: 'ws:' + mod, units, rev: fence, id: crypto.randomUUID().replaceAll('-', ''),
-    secretHash: '0'.repeat(64) }, now, 0);
-  return result.claim ? { ok: true } : result;
+    secretHash: '0'.repeat(64), holds }, now, 0);
+  if (!result.claim) return result;
+  return result.cleanup ? { ok: true, cleanup: result.cleanup } : { ok: true };
 }
 
 export function workshopBlocks(storage, mod, hashes, reason, blocked, fence, now) {
@@ -1116,7 +1165,7 @@ export function abandonUploads(storage, now, limit) {
 
 /* ---------------- accounting ---------------- */
 
-/* What the store holds. `unclaimed` counts units in their deletion delay; `claimUnitRows` and
+/* What the store holds. `unclaimed` counts staged or protected units; `claimUnitRows` and
  * `unitBlobRows` count the rows linking claims to units and units to blobs, so a row left behind by
  * an unpublish or a purge shows. `slackBytes` (in `slackPacks` packs) are bytes no blob uses any more,
  * which the next purge compacts away; `deadLater` counts compacted packs' old objects in their delay.
@@ -1143,6 +1192,7 @@ export function storeStats(storage, now = Date.now()) {
     claims: one(storage, "SELECT count(*) AS n FROM map_claim WHERE state = 'active'").n, claimUnitRows: one(storage, 'SELECT count(*) AS n FROM map_claim_unit').n,
     unitBlobRows: one(storage, 'SELECT count(*) AS n FROM unit_blob').n, publishers: one(storage, 'SELECT count(*) AS n FROM publisher').n,
     names: one(storage, 'SELECT count(*) AS n FROM publisher_name').n, blocked: one(storage, 'SELECT count(*) AS n FROM blocked').n,
+    moderationHolds: one(storage, 'SELECT count(*) AS n FROM moderation_hold').n,
     uploads: one(storage, 'SELECT count(*) AS n FROM upload').n,
     dead: one(storage, 'SELECT count(*) AS n FROM dead').n, deadLater: one(storage, 'SELECT count(*) AS n FROM dead_later').n,
     slackPacks: one(storage, 'SELECT count(*) AS n FROM pack_slack').n,

@@ -84,6 +84,46 @@ for (const [step, label] of multipart) {
   });
 }
 
+for (const [, label] of edges('release', ['registry.release', 'r2.delete', 'registry.forgetDead'])) {
+  test('last release interrupted ' + label + ' leaves a retryable claim or durable delete', async () => {
+    const ref = caseId();
+    const unit = makeUnit({ 'entities/a.decl': ref }, { kind: 'entity', name: 'reap' });
+    await uploadUnit(request, signer, unit);
+    await claimRef(ref, unit.hash);
+    const prefix = 'pack/' + unit.hash + '/';
+    const object = (await bucket.list({ prefix })).objects[0].key;
+    await cut(await send('/mods/map/release', 'POST', { ref, secret: sha(ref), rev: 2 }, { 'x-cut': label }));
+    await s2();
+    if (label === 'before registry.release') {
+      assert.ok(await bucket.head(object));
+      await releaseRef(ref);
+    } else {
+      assert.equal((await request('/mods/unit/' + unit.hash + '/manifest')).status, 404);
+      if (label === 'before r2.delete') assert.ok(await bucket.head(object));
+    }
+    await expect(await request('/purge'), [200]);
+    assert.equal(await bucket.head(object), null);
+    await releaseRef(ref);
+    await s2();
+  });
+}
+
+test('a blocked release survives final claim loss and purge until moderation clears it', async () => {
+  const ref = caseId(), blob = sha(ref);
+  const unit = makeUnit({ 'entities/a.decl': ref }, { kind: 'entity', name: 'blocked' });
+  await uploadUnit(request, signer, unit);
+  await claimRef(ref, unit.hash);
+  const block = (blocked, fence) => request('/block', { method: 'POST', body: JSON.stringify({ sha: blob, blocked, fence }) });
+  await expect(await block(true, 1), [200]);
+  await releaseRef(ref);
+  await expect(await request('/purge'), [200]);
+  assert.equal((await request('/mods/blob/' + blob)).status, 451);
+  await expect(await block(false, 2), [200]);
+  assert.equal(await (await request('/mods/blob/' + blob)).text(), ref);
+  await expect(await request('/purge'), [200]);
+  assert.equal((await request('/mods/blob/' + blob)).status, 404);
+});
+
 const compaction = [
   ...edges('compact', ['registry.purgeUnits', 'registry.compactionPlan', 'r2.put', 'registry.switchPack']),
   ...edges('delete', ['registry.dueDead', 'r2.delete', 'registry.forgetDead']),
@@ -113,7 +153,7 @@ for (const [phase, label] of compaction) {
 // D1 stands in for two systems outside this repository: the client's durable journal and Bethesda's listing.
 // Only the protocol driver simulates those systems. All store calls go to the real Worker and registry.
 const mapSteps = ['persist pending', 'claim pending', 'Bethesda accepts', 'persist item', 'claim item', 'release pending', 'clear journal'];
-const day = 86400000;
+const provisionalMargin = 10 * 60 * 1000;
 async function mapFixture() {
   const owner = caseId(), ref = 'pending:' + caseId(), item = 'item-' + caseId();
   const unit = makeUnit({}, {kind:'stock',name:owner});
@@ -140,7 +180,7 @@ async function publishMap(m, stop) {
     if (mapSteps[index] === stop) return;
   }
 }
-async function reconcile(m, age, interruptListing = false) {
+async function reconcile(m, age, { interruptListing = false, inFlight = false } = {}) {
   let after = '';
   for (;;) {
     const page = await world.prepare('SELECT id,unit FROM item WHERE owner=? AND id>? ORDER BY id LIMIT 1').bind(m.owner,after).first();
@@ -149,7 +189,7 @@ async function reconcile(m, age, interruptListing = false) {
     after = page.id;
     if (interruptListing) return;
   }
-  if (age <= 7 * day) return;
+  if (inFlight || age <= provisionalMargin) return;
   await releaseRef(m.ref);
   await world.prepare('DELETE FROM journal WHERE ref=?').bind(m.ref).run();
 }
@@ -164,11 +204,12 @@ for (const stop of mapSteps) {
     const firstPageItem = '0-' + caseId();
     await claimRef(firstPageItem,m.unit);
     await world.prepare('INSERT INTO item VALUES(?,?,?)').bind(firstPageItem,m.owner,m.unit).run();
-    await reconcile(m,8*day,true);
-    await reconcile(m,6*day);
+    await reconcile(m, provisionalMargin + 1, { interruptListing: true });
+    await reconcile(m, provisionalMargin - 1);
+    await reconcile(m, provisionalMargin + 1, { inFlight: true });
     const protectedBefore = claims.some(c => c.ref===m.ref && c.state==='active');
     if (protectedBefore) assert.ok((await inspect()).claims.some(c => c.ref===m.ref && c.state==='active'), 'margin/listing');
-    await reconcile(m,8*day);
+    await reconcile(m, provisionalMargin + 1);
     const final = (await inspect()).claims;
     assert.ok(!final.some(c => c.ref===m.ref && c.state==='active'), 'L1');
     if (item) assert.ok(final.some(c => c.ref===m.item && c.unit===item.unit && c.state==='active'), 'S1 item');
@@ -208,12 +249,12 @@ test('edge-cached blobs and archives still consult moderation on every hit', asy
     assert.equal(hit.headers.get('x-cut-reached'),'false');
   }
   const block=(blocked,fence)=>request('/block',{method:'POST',body:JSON.stringify({sha:blob,blocked,fence})});
-  await expect(await block(true,2),[200]);
+  await expect(await block(true,4),[200]);
   for(const route of routes) assert.equal((await request(route)).status,451);
   assert.equal((await send('/mods/unit/'+unit.hash+'/complete','POST',{})).status,451);
   assert.equal((await send('/mods/map/claim','POST',{ref:'blocked',secret:sha('blocked'),rev:1,units:[unit.hash]})).status,451);
   assert.deepEqual(await (await block(false,1)).json(),{stale:true});
   for(const route of routes) assert.equal((await request(route)).status,451);
-  await expect(await block(false,3),[200]);
+  await expect(await block(false,5),[200]);
   for(const route of routes) assert.equal((await request(route)).status,200);
 });

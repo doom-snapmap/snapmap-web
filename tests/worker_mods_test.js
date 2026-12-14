@@ -1,7 +1,7 @@
 'use strict';
 /* The mod store's unit routes (SPEC-distribution section 10) against in-memory R2, SQLite-backed
  * Durable Object doubles and the Worker itself: begin, archive upload, parts, status, the manifest,
- * blob and archive reads with ranges, claims with signatures and revs, release, the deletion delay
+ * blob and archive reads with ranges, claims with signatures and revs, release, upload staging
  * and purge, remixes, moderation, forget-key, the first-come name, asked paths, per-key limits and
  * the retired routes. */
 const assert = require('node:assert/strict');
@@ -206,7 +206,8 @@ async function modsEnv(extra = {}) {
     commitUnitArchive: (h, o, n, b) => r.commitUnitArchive(s, h, o, n, b, now()), completeUnit: h => r.completeUnit(s, h, now()),
     blobWanted: (sha, n) => r.blobWanted(s, sha, n), commitBlob: (sha, n, c, o) => r.commitBlob(s, sha, n, c, o, now()),
     blobLocation: sha => r.blobLocation(s, sha), markBroken: o => r.markBroken(s, o, now()), purgeUnits: l => r.purgeUnits(s, now(), l),
-    compactionPlan: l => r.compactionPlan(s, l), switchPack: q => r.switchPack(s, q, now()), dueDead: l => r.dueDead(s, now(), l),
+    compactionPlan: (l, ids) => r.compactionPlan(s, l, ids), switchPack: q => r.switchPack(s, q, now()), dueDead: l => r.dueDead(s, now(), l),
+    workshopClaim: (id, units, fence, holds) => r.workshopClaim(s, id, units, fence, now(), holds),
     claim: q => r.claimUnits(s, q, now(), maxKeyClaimed), release: q => r.releaseClaim(s, q, now()),
     releaseRef: ref => r.releaseRef(s, ref, now()), releaseByKey: k => r.releaseByKey(s, k, now()),
     publisherSeen: (k, n, f) => r.publisherSeen(s, k, n, f, now()), forgetKey: k => r.forgetKey(s, k),
@@ -630,6 +631,13 @@ test('a file over one request goes up in parts, resumes, is checked whole and co
   const zipRes = await fetchWorker(env, call('GET', '/mods/unit/' + unit.hash + '/archive'));
   const entries = unzip(Buffer.from(await zipRes.arrayBuffer()));
   assert.equal(sha(entries.find(e => e.name === 'virtual-textures/big_sq1.mega2').data), bigSha);
+  const { replaceWorkshopClaim } = await modsModule;
+  assert.equal(env.MODS.objects.size, 2);
+  assert.ok([...env.MODS.objects.keys()].some(k => k.startsWith('blob/')));
+  assert.deepEqual(await replaceWorkshopClaim(env, 'workshop', [unit.hash], 1), { ok: true });
+  assert.deepEqual(await replaceWorkshopClaim(env, 'workshop', [], 2), { ok: true });
+  assert.equal(env.MODS.objects.size, 0, 'multipart object and ZIP pack deleted in the same request');
+  assert.equal((await (await admin(env, 'stats')).json()).dead, 0);
 });
 
 test('claims: rev 1 makes, rev + 1 replaces, a stale rev and a missing unit change nothing; release', async () => {
@@ -653,11 +661,12 @@ test('claims: rev 1 makes, rev + 1 replaces, a stale rev and a missing unit chan
   /* An unsigned claim is refused. */
   res = await fetchWorker(env, call('POST', '/mods/map/claim', { body: JSON.stringify({ ref: 'item-1', units: [a.hash], secret: SECRET_A, rev: 2 }) }));
   assert.equal(res.status, 403);
-  /* The republish leaves b out: b starts its deletion delay and is still served during it. */
+  /* The republish leaves b out. Only a remains. */
   res = await claim(env, key, 'item-1', [a.hash], SECRET_A, 2);
   assert.equal(res.status, 200);
-  assert.equal(env.storage.sql.exec('SELECT claims, unclaimed_at FROM unit WHERE hash = ?', b.hash).toArray()[0].claims, 0);
-  assert.deepEqual(await status(env, [b.hash]), { [b.hash]: 'held' });
+  assert.equal(env.storage.sql.exec('SELECT hash FROM unit WHERE hash = ?', b.hash).toArray().length, 0);
+  assert.deepEqual(await status(env, [b.hash]), { [b.hash]: 'missing' });
+  assert.equal(env.MODS.objects.size, 1);
   /* A release needs the secret and rev + 1. */
   res = await fetchWorker(env, signedJson(key, '/mods/map/release', { ref: 'item-1', secret: SECRET_B, rev: 3 }));
   assert.equal(res.status, 404);
@@ -665,10 +674,12 @@ test('claims: rev 1 makes, rev + 1 replaces, a stale rev and a missing unit chan
   assert.equal(res.status, 409);
   res = await fetchWorker(env, signedJson(key, '/mods/map/release', { ref: 'item-1', secret: SECRET_A, rev: 3 }));
   assert.equal(res.status, 204);
+  assert.equal(env.MODS.objects.size, 0);
 });
 
-test('the deletion delay: an unclaimed unit is kept and served 24 hours, a claim within it keeps it, then purge deletes it', async () => {
+test('staging lasts a day, release compacts immediately and only the previous key drains for 15 minutes', async () => {
   const env = await modsEnv();
+  env.clock.base = Date.now();
   const key = makeKey();
   const shared = Buffer.from('shared bytes');
   const a = makeUnit({ 'entities/a.decl': 'a', 'images/s.bimage': shared });
@@ -685,19 +696,26 @@ test('the deletion delay: an unclaimed unit is kept and served 24 hours, a claim
   env.clock.offset = 49 * HOUR;
   await purgeMods(env);
   assert.deepEqual(await status(env, [a.hash, b.hash]), { [a.hash]: 'held', [b.hash]: 'held' });
-  /* Unpublish map-a: a is deleted at the first purge after 24 hours; the shared file stays for b. */
+  const previous = [...env.MODS.objects.keys()].find(k => k.startsWith('pack/' + a.hash + '/'));
+  const path = '/mods/unit/' + b.hash + '/archive';
+  const archive = Buffer.from(await (await fetchWorker(env, call('GET', path))).arrayBuffer());
+  const inFlight = await fetchWorker(env, call('GET', path));
   assert.equal((await fetchWorker(env, signedJson(key, '/mods/map/release', { ref: 'map-a', secret: SECRET_A, rev: 2 }))).status, 204);
-  env.clock.offset = 49 * HOUR + DAY - 1000;
-  await purgeMods(env);
-  assert.deepEqual(await status(env, [a.hash]), { [a.hash]: 'held' });
-  env.clock.offset = 49 * HOUR + DAY + 1000;
-  const purged = await purgeMods(env);
-  assert.equal(purged.units, 1);
+  assert.ok([...env.MODS.objects.keys()].some(k => k.startsWith(previous + '.')));
+  assert.equal(env.MODS.objects.size, 3);
+  assert.deepEqual(Buffer.from(await inFlight.arrayBuffer()), archive);
+  env.clock.offset += 15 * 60 * 1000 - 1;
+  assert.equal((await purgeMods(env)).released, 0);
+  assert.ok(env.MODS.objects.has(previous));
+  env.clock.offset++;
+  assert.equal((await purgeMods(env)).released, 1);
+  assert.ok(!env.MODS.objects.has(previous));
+  assert.deepEqual(Buffer.from(await (await fetchWorker(env, call('GET', path))).arrayBuffer()), archive);
   assert.deepEqual(await status(env, [a.hash, b.hash]), { [a.hash]: 'missing', [b.hash]: 'held' });
   assert.equal((await fetchWorker(env, call('GET', '/mods/unit/' + a.hash + '/archive'))).status, 404);
   assert.equal((await fetchWorker(env, call('GET', '/mods/blob/' + sha(shared)))).status, 200);
   assert.equal((await fetchWorker(env, call('GET', '/mods/blob/' + sha(Buffer.from('a'))))).status, 404);
-  /* A unit begun and never claimed goes the same way. */
+  /* The staging TTL still expires when no claim arrives. */
   const c = makeUnit({ 'entities/c.decl': 'c' });
   await publishUnit(env, key, c);
   env.clock.offset += DAY + 1000;
@@ -748,16 +766,16 @@ test('compaction: slack is counted where blobs leave or arrive twice; a switch c
   assert.equal(r.storeStats(s).slackBytes, 140, "packC's copy of S is still slack until it is compacted");
 });
 
-test('the deletion delay is MODS_DELETE_DELAY_MS only when it is a positive whole number, else 24 hours', async () => {
-  const { deleteDelayMs, DELETE_DELAY_MS } = await registryModule;
-  assert.equal(DELETE_DELAY_MS, DAY);
+test('only staging uses the local delay override, defaulting to a day', async () => {
+  const { stagingDelayMs, SHARED_PACK_DRAIN_MS } = await registryModule;
+  assert.equal(SHARED_PACK_DRAIN_MS, 900000);
   for (const unset of [undefined, {}, { MODS_DELETE_DELAY_MS: '' }, { MODS_DELETE_DELAY_MS: '0' }, { MODS_DELETE_DELAY_MS: '-5' },
     { MODS_DELETE_DELAY_MS: '1.5' }, { MODS_DELETE_DELAY_MS: '60s' }, { MODS_DELETE_DELAY_MS: 0 }, { MODS_DELETE_DELAY_MS: NaN }]) {
-    assert.equal(deleteDelayMs(unset), DAY, JSON.stringify(unset));
+    assert.equal(stagingDelayMs(unset), DAY, JSON.stringify(unset));
   }
-  assert.equal(deleteDelayMs({ MODS_DELETE_DELAY_MS: '60000' }), 60000);
-  assert.equal(deleteDelayMs({ MODS_DELETE_DELAY_MS: ' 60000\n' }), 60000);
-  assert.equal(deleteDelayMs({ MODS_DELETE_DELAY_MS: 60000 }), 60000);
+  assert.equal(stagingDelayMs({ MODS_DELETE_DELAY_MS: '60000' }), 60000);
+  assert.equal(stagingDelayMs({ MODS_DELETE_DELAY_MS: ' 60000\n' }), 60000);
+  assert.equal(stagingDelayMs({ MODS_DELETE_DELAY_MS: 60000 }), 60000);
 });
 
 test('a remix by another publisher claims the same unit; each claim keeps it; a deleted unit is uploaded again', async () => {
@@ -946,11 +964,7 @@ test('admin release-by-key releases every claim of an abusive key in one operati
   assert.equal(res.status, 200);
   assert.deepEqual(await res.json(), { claims: 2 });
   assert.deepEqual(await (await admin(env, 'release-by-key', { key: abusive.pub })).json(), { claims: 0 });
-  // Honest claim and shared unit stay claimed; abusive-only units enter deletion delay and purge after 24h.
-  const { purgeMods } = await modsModule;
-  env.clock.offset = DAY + 1000;
-  const purged = await purgeMods(env);
-  assert.equal(purged.units, 2);
+  assert.equal(env.MODS.objects.size, 1, 'only the shared content remains');
   assert.deepEqual(await status(env, [u1.hash, u2.hash, shared.hash]), { [u1.hash]: 'missing', [u2.hash]: 'missing', [shared.hash]: 'held' });
   assert.equal(env.storage.sql.exec("SELECT count(*) AS n FROM map_claim WHERE state = 'active'").toArray()[0].n, 1);
 });
@@ -1165,7 +1179,7 @@ test('a pack found missing breaks its files until an upload repairs them', async
   assert.equal((await claim(env, key, 'r', [u.hash], SECRET_A, 2)).status, 200);
 });
 
-test('upgrading unit registry from schema 5 to 7 drops asked, adds retention columns and preserves existing rows', async () => {
+test('upgrading unit registry from schema 5 drops asked, adds retention columns and preserves existing rows', async () => {
   const r = await registryModule;
   const storage = sqliteStorage();
   try {
@@ -1185,13 +1199,13 @@ test('upgrading unit registry from schema 5 to 7 drops asked, adds retention col
     r.initializeRegistry(storage);
     const tables = storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table'").toArray().map(row => row.name);
     assert.equal(tables.includes('asked'), false, 'asked table dropped');
-    assert.equal(storage.sql.exec("SELECT value FROM store_meta WHERE key = 'schema'").toArray()[0].value, '7');
+    assert.equal(storage.sql.exec("SELECT value FROM store_meta WHERE key = 'schema'").toArray()[0].value, '8');
     assert.equal(storage.sql.exec('SELECT hash, last_wanted FROM unit WHERE id = 1').toArray()[0].hash, h);
     assert.equal(storage.sql.exec('SELECT hash, last_wanted FROM unit WHERE id = 1').toArray()[0].last_wanted, null);
     assert.equal(storage.sql.exec('SELECT ref, last_asserted FROM map_claim').toArray()[0].ref, 'map-1');
     assert.equal(storage.sql.exec('SELECT ref, last_asserted FROM map_claim').toArray()[0].last_asserted, null);
 
-    // Second initializeRegistry on schema 7 is idempotent and writes nothing to store_meta.
+    // Second initializeRegistry is idempotent and writes nothing to store_meta.
     storage.writes.length = 0;
     r.initializeRegistry(storage);
     assert.equal(storage.writes.length, 0);
@@ -1205,9 +1219,53 @@ test('upgrading unit registry from schema 5 to 7 drops asked, adds retention col
   } finally { storage.db.close(); }
 });
 
+test('a failed reference update rolls back claim, unit, blob and pack together', async () => {
+  const env = await modsEnv(), key = makeKey(), r = await registryModule;
+  const unit = makeUnit({ 'entities/rollback.decl': 'shared transaction' });
+  await publishUnit(env, key, unit);
+  await claim(env, key, 'rollback', [unit.hash], SECRET_A, 1);
+  const s = env.storage;
+  s.db.exec("CREATE TRIGGER interrupt BEFORE DELETE ON blob BEGIN SELECT RAISE(ABORT,'reference failure'); END");
+  const q = { ref: 'rollback', secretHash: sha(SECRET_A), rev: 2 };
+  assert.throws(() => r.releaseClaim(s, q, env.clock.now()), /reference failure/);
+  assert.deepEqual(r.inspectClaim(s, q.ref, q.secretHash), { state: 'active', rev: 1, units: [unit.hash] });
+  assert.equal(r.unitRow(s, unit.hash).claims, 1);
+  assert.equal(r.storeStats(s).dead, 0);
+  assert.equal(r.unitServed(s, unit.hash).state, 'held');
+  s.db.exec('DROP TRIGGER interrupt');
+  assert.equal((await fetchWorker(env, signedJson(key, '/mods/map/release', { ref: q.ref, secret: SECRET_A, rev: 2 }))).status, 204);
+  assert.equal(env.MODS.objects.size, 0);
+});
+
+test('schema 7 first purge reaps a recent release and keeps new, renewed and pending stages', async () => {
+  const env = await modsEnv(), r = await registryModule, key = makeKey();
+  const [old, fresh, renewed, pending] = ['old', 'fresh', 'renewed', 'pending'].map(n => makeUnit({ 'entities/x.decl': n }));
+  env.clock.base = Date.now();
+  for (const u of [old, fresh, renewed]) await publishUnit(env, key, u);
+  await fetchWorker(env, signedCall(key, 'POST', '/mods/unit/' + pending.hash + '/begin', pending.manifest));
+  env.clock.offset = 100;
+  await publishUnit(env, key, renewed);
+  // Recreate the rows written by the old final-release transaction, 23h59m before expiry.
+  const s = env.storage;
+  s.sql.exec("UPDATE store_meta SET value='7' WHERE key='schema'");
+  s.sql.exec('UPDATE unit SET unclaimed_at=? WHERE hash=?', env.clock.base + 200, old.hash);
+  s.sql.exec("INSERT INTO map_claim(id,ref,secret,state,rev,created,updated) VALUES('a','old',?,'released',2,?,?)",
+    SECRET_A, env.clock.base + 1, env.clock.base + 200);
+  s.sql.exec("INSERT INTO dead_later VALUES('old-pack',?)", env.clock.base + DAY);
+  env.clock.offset = 60000;
+  r.initializeRegistry(s);
+  r.initializeRegistry(s);
+  assert.equal(s.sql.exec('SELECT after FROM dead_later').toArray()[0].after, env.clock.base + 900000);
+  assert.equal((await (await modsModule).purgeMods(env)).units, 1);
+  assert.equal(r.unitRow(s, old.hash), null);
+  assert.equal(env.MODS.objects.size, 2);
+  for (const u of [fresh, renewed, pending]) assert.ok(r.unitRow(s, u.hash));
+  assert.equal((await claim(env, key, 'fresh', [fresh.hash], SECRET_A, 1)).status, 201);
+});
+
 test('the unit registry refuses an incompatible database without changing its rows or version', async () => {
   const r = await registryModule;
-  for (const version of [null, '3', '4', '8']) {
+  for (const version of [null, '3', '4', '9']) {
     const storage = sqliteStorage();
     try {
       storage.sql.exec('CREATE TABLE mod_claim (id TEXT PRIMARY KEY)');
@@ -1377,6 +1435,8 @@ test('claim lookup, revision tombstones, reserved refs and key transfer caps', a
   assert.equal((await fetchWorker(env,signedJson(first,'/mods/map/release',{ref,secret:SECRET_A,rev:2}))).status,204);
   assert.deepEqual(await (await get(SECRET_A)).json(),{rev:2,state:'released',digest:sha('')});
   assert.equal((await claim(env, first, ref, [a.hash], SECRET_A, 1)).status,409);
+  assert.equal((await claim(env, first, ref, [a.hash], SECRET_A, 3)).status,409);
+  await publishUnit(env, first, a);
   assert.equal((await (await claim(env, first, ref, [a.hash], SECRET_A, 3)).json()).rev,3);
 });
 
@@ -1393,6 +1453,8 @@ test('large external manifest repair preserves its claim, archive and digest', a
   assert.notEqual(row().manifest_object,original);
   const archive = await fetchWorker(env,call('GET','/mods/unit/'+unit.hash+'/archive'));
   assert.equal(sha(unzip(Buffer.from(await archive.arrayBuffer()))[0].data),unit.hash);
+  assert.deepEqual(await (await admin(env, 'release-ref', { ref: 'huge' })).json(), { claims: 1 });
+  assert.equal(env.MODS.objects.size, 0, 'external manifest removed with its last claim');
 });
 
 test('readiness checks manifest byte length when two pending units disagree',async () => {

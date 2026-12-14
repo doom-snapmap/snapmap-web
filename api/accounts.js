@@ -451,6 +451,7 @@ async function linkCallback(req, env, provider, attempt, user, site) {
                AND NOT EXISTS (SELECT 1 FROM device WHERE account=a.id)
                AND NOT EXISTS (SELECT 1 FROM device_link WHERE account=a.id)
                AND NOT EXISTS (SELECT 1 FROM mod WHERE owner=a.id)
+               AND NOT EXISTS (SELECT 1 FROM workshop_generation WHERE owner=a.id)
                AND NOT EXISTS (SELECT 1 FROM subscription WHERE account=a.id)
                AND NOT EXISTS (SELECT 1 FROM post WHERE author=a.id)
                AND NOT EXISTS (SELECT 1 FROM comment WHERE author=a.id)
@@ -470,6 +471,7 @@ async function linkCallback(req, env, provider, attempt, user, site) {
            AND NOT EXISTS (SELECT 1 FROM device WHERE account=?)
            AND NOT EXISTS (SELECT 1 FROM device_link WHERE account=?)
            AND NOT EXISTS (SELECT 1 FROM mod WHERE owner=?)
+           AND NOT EXISTS (SELECT 1 FROM workshop_generation WHERE owner=account.id)
            AND NOT EXISTS (SELECT 1 FROM subscription WHERE account=?)
            AND NOT EXISTS (SELECT 1 FROM post WHERE author=?)
            AND NOT EXISTS (SELECT 1 FROM comment WHERE author=?)
@@ -1102,11 +1104,14 @@ const MAX_SUBSCRIPTIONS = 500;
 async function unsubscribe(env, user, mod) {
   if (!/^[a-z][a-z0-9]{7}$/.test(mod)) fail(400, 'subscription');
   await checkRate(env, user, 'subscriptions');
-  await env.DB.prepare(
-    "INSERT INTO subscription VALUES(?,?,'unsubscribed',?) ON CONFLICT(account,mod) DO UPDATE SET state='unsubscribed',changed_at=MAX(excluded.changed_at,subscription.changed_at+1)"
-  )
-    .bind(user.id, mod, Date.now())
-    .run();
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO subscription SELECT ?,id,'unsubscribed',? FROM mod WHERE id=? " +
+      "ON CONFLICT(account,mod) DO UPDATE SET state='unsubscribed',changed_at=MAX(excluded.changed_at,subscription.changed_at+1)"
+    ).bind(user.id, Date.now(), mod),
+    env.DB.prepare('DELETE FROM subscription WHERE account=? AND mod=? AND NOT EXISTS(SELECT 1 FROM mod WHERE id=?)')
+      .bind(user.id, mod, mod)
+  ]);
 }
 async function unlinkDevice(env, user, key) {
   if (typeof key !== 'string') fail(400, 'key');
@@ -1135,30 +1140,29 @@ async function subscriptions(req, env) {
         fail(400, 'subscription');
     }
     if (subscriptions.length) {
-      const existing = (await env.DB.prepare('SELECT mod FROM subscription WHERE account=?').bind(user.id).all()).results;
-      const known = new Set(existing.map((r) => r.mod));
-      let added = 0;
-      for (const item of subscriptions) {
-        if (!known.has(item.mod)) {
-          known.add(item.mod);
-          added++;
-        }
-      }
-      if (existing.length + added > MAX_SUBSCRIPTIONS) fail(400, 'subscription_limit');
+      const items = JSON.stringify(subscriptions.map(({ mod, state, changed_at }) =>
+        [mod, state, isBrowser ? Math.max(nowMs, changed_at) : changed_at]));
+      // Count only existing listings. Repeat the join inside the write so a concurrent
+      // unpublish between the limit check and the merge cannot recreate an orphan.
+      const { n } = await env.DB.prepare(
+        `SELECT count(*) AS n FROM mod WHERE id IN (
+          SELECT mod FROM subscription WHERE account=? UNION SELECT json_extract(value,'$[0]') FROM json_each(?))`
+      ).bind(user.id, items).first();
+      if (n > MAX_SUBSCRIPTIONS) fail(400, 'subscription_limit');
+      // Equal timestamps converge to unsubscribed on every linked device.
+      const merge = isBrowser
+        ? 'changed_at=MAX(excluded.changed_at,subscription.changed_at+1)'
+        : 'changed_at=excluded.changed_at WHERE excluded.changed_at>subscription.changed_at ' +
+          'OR (excluded.changed_at=subscription.changed_at AND excluded.state>subscription.state)';
+      await env.DB.prepare(
+        `INSERT INTO subscription(account,mod,state,changed_at)
+         SELECT ?,m.id,json_extract(j.value,'$[1]'),json_extract(j.value,'$[2]')
+         FROM json_each(?) j JOIN mod m ON m.id=json_extract(j.value,'$[0]') WHERE true
+         ON CONFLICT(account,mod) DO UPDATE SET state=excluded.state,` + merge
+      ).bind(user.id, items).run();
     }
-    const statements = subscriptions.map((item) =>
-      isBrowser
-        ? env.DB.prepare(
-            'INSERT INTO subscription VALUES(?,?,?,?) ON CONFLICT(account,mod) DO UPDATE SET state=excluded.state,changed_at=MAX(?,excluded.changed_at,subscription.changed_at+1)'
-          ).bind(user.id, item.mod, item.state, Math.max(nowMs, item.changed_at), nowMs)
-        : // Equal timestamps converge to unsubscribed on every linked device.
-          env.DB.prepare(
-            'INSERT INTO subscription VALUES(?,?,?,?) ON CONFLICT(account,mod) DO UPDATE SET state=excluded.state,changed_at=excluded.changed_at WHERE excluded.changed_at>subscription.changed_at OR (excluded.changed_at=subscription.changed_at AND excluded.state>subscription.state)'
-          ).bind(user.id, item.mod, item.state, item.changed_at)
-    );
-    if (statements.length) await env.DB.batch(statements);
   }
-  const rows = await env.DB.prepare('SELECT mod,state,changed_at FROM subscription WHERE account=? ORDER BY mod LIMIT 500')
+  const rows = await env.DB.prepare('SELECT s.mod,s.state,s.changed_at FROM subscription s JOIN mod m ON m.id=s.mod WHERE s.account=? ORDER BY s.mod LIMIT 500')
     .bind(user.id)
     .all();
   return json({ subscriptions: rows.results });

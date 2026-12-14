@@ -37,7 +37,7 @@ function string(value, limit, allowEmpty = true) {
   return value.trim();
 }
 function requiredId(id) {
-  if (!ID.test(id)) fail('Invalid mod id.', 400);
+  if (typeof id !== 'string' || !ID.test(id)) fail('Invalid mod id.', 400);
   return id;
 }
 function summarize(r) {
@@ -257,33 +257,31 @@ export function compareWorkshopReleases(previous, current) {
     changed_bytes: changedBytes
   };
 }
-async function generation(db, id) {
+async function generation(db, id, owner = null, expected = null) {
   const row = await first(
     db,
-    `INSERT INTO workshop_generation(id,gen,dirty) VALUES(?,1,1)
-    ON CONFLICT(id) DO UPDATE SET gen=gen+1,dirty=1 RETURNING gen`,
-    id
+    `INSERT INTO workshop_generation(id,gen,dirty,owner) VALUES(?,1,1,?)
+    ON CONFLICT(id) DO UPDATE SET gen=gen+1,dirty=1,owner=COALESCE(owner,excluded.owner)
+    WHERE (excluded.owner IS NULL OR owner IS NULL OR owner=excluded.owner)
+      AND (? IS NULL OR gen=?) RETURNING gen`,
+    id, owner, expected, expected
   );
-  return row.gen;
+  return row?.gen;
 }
 const guard = (db, id, gen) => stmt(db, 'INSERT INTO workshop_guard(id,gen) VALUES(?,?)', id, gen);
 const live = (db, id) =>
   rows(db, "SELECT seq,unit,bytes FROM release WHERE mod=? AND state='live' ORDER BY seq DESC", id);
-async function claim(env, id, units, fence) {
-  const result = await replaceWorkshopClaim(env, id, units, fence);
+async function claim(env, id, units, fence, holds = null) {
+  const result = await replaceWorkshopClaim(env, id, units, fence, holds);
   if (result?.ok) return;
   if (result?.removed?.length || result?.removed === true) fail('removed', 451);
   if (result?.missing?.length) fail('Release unit is no longer held.', 409, { missing: result.missing });
   fail('The mod changed during this operation. Refresh and retry.', 409);
 }
 async function cleanClaim(env, id, gen) {
-  const retained = await live(env.DB, id);
-  await claim(
-    env,
-    id,
-    retained.map((r) => r.unit),
-    gen * 2 + 1
-  );
+  const releases = await rows(env.DB, "SELECT unit,state FROM release WHERE mod=? AND state IN ('live','removed')", id);
+  const units = state => releases.filter(r => r.state === state).map(r => r.unit);
+  await claim(env, id, units('live'), gen * 2 + 1, units('removed'));
   await stmt(
     env.DB,
     'UPDATE workshop_generation SET dirty=0,checked_at=? WHERE id=? AND gen=?',
@@ -293,10 +291,26 @@ async function cleanClaim(env, id, gen) {
   ).run();
 }
 
-async function publish(req, env, id) {
+async function publish(req, env, routeId = null) {
   const account = await principal(req, env, { signedOnly: true });
   const input = await body(req);
+  const id = routeId ?? requiredId(input.id);
   if (typeof input.unit !== 'string' || !SHA.test(input.unit)) fail('Invalid release unit.', 400);
+  const db = env.DB;
+  function collision() {
+    // The desktop releases route triggers a rebuild only on this specific conflict.
+    if (routeId) fail('This salt belongs to another author.', 409);
+    fail('That mod id belongs to another publisher.', 403);
+  }
+  async function checkOwner() {
+    const m = await first(db, `SELECT m.id,m.owner,m.state,m.moderated,m.head_seq,g.owner AS reserved
+      FROM (SELECT ? AS id) salt LEFT JOIN mod m ON m.id=salt.id
+      LEFT JOIN workshop_generation g ON g.id=salt.id`, id);
+    if ((m.id && m.owner !== account.id) || (m.reserved && m.reserved !== account.id)) collision();
+    if (m.state === 'removed' || m.moderated) fail('This listing is under moderation.', 403);
+    return m.id ? m : null;
+  }
+  const previous = await checkOwner();
   const label = string(input.label ?? '', 80),
     notes = string(input.notes ?? '', 32768),
     minimum = string(input.product_min ?? '', 40);
@@ -311,16 +325,11 @@ async function publish(req, env, id) {
     fail('This salt needs its own held release unit.', 409);
   const bytes = manifest.files.reduce((n, f) => n + f.size, 0);
   if (!Number.isSafeInteger(bytes) || bytes > CAPS.release) quota('release');
-  const db = env.DB;
-  async function checkOwner() {
-    const m = await first(db, 'SELECT * FROM mod WHERE id=?', id);
-    if (m && m.owner !== account.id) fail('This salt belongs to another author.', 409);
-    if (m?.state === 'removed' || m?.moderated) fail('This listing is under moderation.', 403);
-    return m;
-  }
-  await checkOwner();
-  const gen = await generation(db, id);
+  if (previous?.state === 'unpublished') await deleteListing(env, id, account.id, true);
+  const gen = await generation(db, id, account.id);
+  if (!gen) collision();
   const m = await checkOwner();
+  if (m?.state === 'unpublished') fail('The mod changed during this operation. Refresh and retry.', 409);
   const existing = m
     ? await first(
         db,
@@ -329,7 +338,7 @@ async function publish(req, env, id) {
         input.unit
       )
     : null;
-  if (existing && existing.seq === m.head_seq && m.state !== 'unpublished') {
+  if (existing && existing.seq === m.head_seq) {
     await cleanClaim(env, id, gen);
     if (existing.state !== 'live') fail('This release was retired. Publish a new release unit.', 409);
     await loadSections(db, [existing]);
@@ -402,14 +411,9 @@ async function publish(req, env, id) {
     stmt(
       db,
       `UPDATE mod SET head_seq=?,updated=?,
-      name=CASE WHEN state='unpublished' THEN ? ELSE name END,
-      summary=CASE WHEN state='unpublished' THEN ? ELSE summary END,
-      state=CASE WHEN state='unpublished' THEN 'listed' ELSE state END,
       retained_bytes=(SELECT COALESCE(SUM(bytes),0) FROM workshop_blob WHERE mod=? AND last_seq>=?) WHERE id=?`,
       seq,
       now,
-      String(manifest.mod.name || id).slice(0, 100),
-      String(manifest.mod.description || '').slice(0, 500),
       id,
       floor,
       id
@@ -420,11 +424,50 @@ async function publish(req, env, id) {
   return json({ mod: id, seq, unit: input.unit, bytes, ...diff, product_min: minimum, state: 'live' }, 201);
 }
 
+const BLOCKED = `(m.moderated OR m.state='removed'
+  OR EXISTS(SELECT 1 FROM workshop_block_job WHERE mod=m.id)
+  OR EXISTS(SELECT 1 FROM workshop_block WHERE mod=m.id))`;
+const OPEN_REPORT = "EXISTS(SELECT 1 FROM report WHERE mod=m.id AND state='open')";
+
+// The same deletion path handles author requests and pre-migration stubs. A stale
+// scan must never delete a listing that has since been republished.
+async function deleteListing(env, id, owner, legacy = false) {
+  const db = env.DB;
+  const m = await first(db, `SELECT m.owner,m.state,COALESCE(g.gen,0) AS gen,
+    ${BLOCKED} AS blocked,${OPEN_REPORT} AS reported
+    FROM mod m LEFT JOIN workshop_generation g ON g.id=m.id WHERE m.id=?`, id);
+  if (legacy && m?.state !== 'unpublished') return;
+  if (!m) fail('Mod not found.', 404);
+  if (m.owner !== owner) fail('This account cannot edit this listing.', 403);
+  if (m.blocked) fail('This listing is under moderation.', 403);
+  if (m.reported) fail('This listing has an open report pending review.', 409);
+  const gen = await generation(db, id, owner, m.gen);
+  if (!gen) fail('The mod changed during this operation. Refresh and retry.', 409);
+  const [, , media] = await db.batch([
+    guard(db, id, gen),
+    stmt(db, 'UPDATE workshop_generation SET owner=? WHERE id=?', owner, id),
+    stmt(db, 'DELETE FROM mod_media WHERE mod=? RETURNING key', id),
+    stmt(db, 'DELETE FROM release_section WHERE mod=?', id),
+    stmt(db, 'DELETE FROM release WHERE mod=?', id),
+    stmt(db, 'DELETE FROM workshop_blob WHERE mod=?', id),
+    stmt(db, "DELETE FROM report WHERE mod=? AND state<>'open'", id),
+    stmt(db, 'DELETE FROM subscription WHERE mod=?', id),
+    stmt(db, 'DELETE FROM mod WHERE id=?', id)
+  ]);
+  const keys = media.results.map(r => r.key);
+  if (keys.length && env.MEDIA) await env.MEDIA.delete(keys).catch(() => {});
+  await cleanClaim(env, id, gen);
+}
+
 async function patchListing(req, env, id) {
   const account = await principal(req, env),
     db = env.DB;
   await checkRate(env, account, 'workshop_edit');
   const input = await body(req);
+  if (input.state === 'unpublished') {
+    await deleteListing(env, id, account.id);
+    return json({ id, state: 'unpublished', deleted: true });
+  }
   const changes = {};
   const limits = { name: 100, slug: 80, summary: 500, body_md: 32768, homepage: 1000 };
   if (Object.keys(input).some((k) => !Object.hasOwn(limits, k) && k !== 'tags' && k !== 'state'))
@@ -446,41 +489,26 @@ async function patchListing(req, env, id) {
     if (!Array.isArray(input.tags) || input.tags.length > 12) fail('Provide up to twelve tags.', 400);
     changes.tags = JSON.stringify([...new Set(input.tags.map((t) => string(t, 40, false).toLowerCase()))].sort());
   }
-  if (input.state !== undefined && !['listed', 'unlisted', 'unpublished'].includes(input.state))
+  if (input.state !== undefined && !['listed', 'unlisted'].includes(input.state))
     fail('Unknown listing state.', 400);
   const m = await first(db, 'SELECT * FROM mod WHERE id=?', id);
   if (!m) fail('Mod not found.', 404);
   if (m.owner !== account.id || m.moderated || m.state === 'removed')
     fail('This account cannot edit this listing.', 403);
-  if (m.state === 'unpublished' && input.state !== 'unpublished')
+  if (m.state === 'unpublished')
     fail('Publish a new release before listing the mod.', 409);
-  const gen = await generation(db, id);
+  const gen = await generation(db, id, account.id);
+  if (!gen) fail('This account cannot edit this listing.', 403);
   // Recheck after acquiring the generation in case a moderator took the listing down.
   const current = await first(db, 'SELECT state,moderated FROM mod WHERE id=?', id);
+  if (!current) fail('Mod not found.', 404);
   if (current.moderated || current.state === 'removed') fail('This listing is under moderation.', 403);
-  if (current.state === 'unpublished' && input.state !== 'unpublished')
+  if (current.state === 'unpublished')
     fail('Publish a new release before listing the mod.', 409);
-  const mediaKeys =
-    input.state === 'unpublished'
-      ? (await rows(db, 'SELECT key FROM mod_media WHERE mod=?', id)).map((r) => r.key)
-      : [];
   if (input.state) changes.state = input.state;
   changes.updated = Date.now();
-  const updates = [guard(db, id, gen)];
-  if (input.state === 'unpublished') {
-    changes.retained_bytes = 0;
-    changes.summary = '';
-    changes.body_md = '';
-    changes.body_html = '';
-    changes.homepage = '';
-    changes.tags = '[]';
-    updates.push(
-      stmt(db, 'DELETE FROM mod_media WHERE mod=?', id),
-      stmt(db, 'DELETE FROM release_section WHERE mod=?', id),
-      stmt(db, 'DELETE FROM release WHERE mod=?', id)
-    );
-  }
-  updates.push(
+  await db.batch([
+    guard(db, id, gen),
     stmt(
       db,
       'UPDATE mod SET ' +
@@ -491,9 +519,7 @@ async function patchListing(req, env, id) {
       ...Object.values(changes),
       id
     )
-  );
-  await db.batch(updates);
-  if (mediaKeys.length && env.MEDIA) await env.MEDIA.delete(mediaKeys).catch(() => {});
+  ]);
   await cleanClaim(env, id, gen);
   return json(summarize(await first(db, 'SELECT * FROM mod WHERE id=?', id)));
 }
@@ -547,7 +573,7 @@ async function finishBlocks(env, id) {
       if (!(err instanceof Response && err.status === 451)) throw err;
     }
   }
-  // A restore after the retention delay can put back only units still in the registry.
+  // A restore can put back only units still in the registry.
   let state = retained.length && retained[0].seq === mod.head_seq ? mod.prior_state || 'unlisted' : 'unpublished';
   if (state === 'unpublished') retained = [];
   // An older cron may resume after another moderator has already acted.
@@ -672,8 +698,9 @@ async function moderate(req, env, action) {
   await db.batch(ops);
   if (action === 'restore' && mod.state === 'removed') await finishBlocks(env, id);
   else {
-    await cleanClaim(env, id, gen);
+    // Install moderation holds before releasing the final Workshop references.
     await finishBlocks(env, id);
+    await cleanClaim(env, id, gen);
   }
   return json({ id, action, state: (await first(db, 'SELECT state FROM mod WHERE id=?', id)).state });
 }
@@ -682,12 +709,23 @@ export async function reconcileWorkshop(env) {
   const db = env.DB;
   const jobs = await rows(db, 'SELECT mod FROM workshop_block_job ORDER BY mod LIMIT 8');
   for (const { mod } of jobs) await finishBlocks(env, mod);
+  const legacy = await rows(db, `SELECT m.id,m.owner FROM mod m WHERE m.state='unpublished'
+    AND NOT ${BLOCKED} AND NOT ${OPEN_REPORT} ORDER BY m.updated,m.id LIMIT 16`);
+  for (const { id, owner } of legacy) {
+    try {
+      await deleteListing(env, id, owner, true);
+    } catch (err) {
+      if (!(err instanceof Response && [403, 409].includes(err.status)) &&
+          !/stale workshop operation|workshop moderation hold|workshop open report/.test(err.message)) throw err;
+    }
+  }
   // Ten-minute ticks allow 18,432 checks per day. Split the scans so both use
   // the index. A lost first publication still has a generation without a mod.
   const budget = 128;
   const dirty = await rows(
     db,
-    'SELECT id,gen FROM workshop_generation WHERE dirty=1 ORDER BY checked_at,id LIMIT ?',
+    'SELECT id,gen FROM workshop_generation WHERE dirty=1 AND NOT EXISTS ' +
+      '(SELECT 1 FROM workshop_block_job WHERE mod=workshop_generation.id) ORDER BY checked_at,id LIMIT ?',
     budget
   );
   const due =
@@ -695,7 +733,8 @@ export async function reconcileWorkshop(env) {
       ? []
       : await rows(
           db,
-          'SELECT id,gen FROM workshop_generation WHERE dirty=0 AND checked_at<? ORDER BY checked_at,id LIMIT ?',
+          'SELECT id,gen FROM workshop_generation WHERE dirty=0 AND checked_at<? AND EXISTS ' +
+            '(SELECT 1 FROM mod WHERE mod.id=workshop_generation.id) ORDER BY checked_at,id LIMIT ?',
           Date.now() - 86400000,
           budget - dirty.length
         );
@@ -1012,6 +1051,7 @@ export async function handleWorkshop(req, env, ctx) {
     const read = req.method === 'GET' || req.method === 'HEAD';
     if (!area && read) return await publicHtml(req, env, ctx, null);
     if (area === 'heads' && !id && req.method === 'POST') return json(await heads(req, env.DB));
+    if (area === 'publish' && !id && req.method === 'POST') return await publish(req, env);
     if (area === 'admin' && id && !action && req.method === 'POST') return await moderate(req, env, id);
     if (area === 'mods') {
       if (!id && read) return json(await browse(env.DB, url));
@@ -1081,6 +1121,8 @@ export async function handleWorkshop(req, env, ctx) {
     if (err instanceof Response) return err;
     if (err instanceof RequestError) return json({ error: err.message }, err.status);
     const message = String(err?.message);
+    if (message.includes('workshop open report')) return json({ error: 'This listing has an open report pending review.' }, 409);
+    if (message.includes('workshop moderation hold')) return json({ error: 'This listing is under moderation.' }, 403);
     if (message.includes('workshop mod quota'))
       return json({ error: 'quota', scope: 'mod', limit: CAPS.mod, caps: CAPS }, 403);
     if (message.includes('workshop account quota'))

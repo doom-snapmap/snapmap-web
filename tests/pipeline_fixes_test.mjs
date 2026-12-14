@@ -303,7 +303,7 @@ test('publishing pipeline, API security, media lifecycle, and UX regressions on 
       assert.equal(stalePc.subscriptions.find((s) => s.mod === modId).state, 'unsubscribed');
     });
 
-    await t.test('unpublish purges R2 MEDIA screenshots, mod_media, releases, and listing fields while keeping salt tombstone', async () => {
+    await t.test('unpublish deletes the entire listing and both R2 payloads while preserving the salt owner', async () => {
       const modId = 'deriv001';
       await checked(
         await signed(authorKey, 'PATCH', '/workshop/mods/' + modId, {
@@ -327,7 +327,15 @@ test('publishing pipeline, API security, media lifecycle, and UX regressions on 
       );
       assert.notEqual(await mediaBucket.head(up.key), null);
 
-      await checked(await signed(authorKey, 'PATCH', '/workshop/mods/' + modId, { state: 'unpublished' }), 200);
+      const packs = await stack.mf.getR2Bucket('MODS');
+      const units = (await db.prepare('SELECT DISTINCT unit FROM release WHERE mod=?').bind(modId).all()).results;
+      const before = (await packs.list()).objects.map(o => o.key);
+      const ours = k => units.some(r => k.startsWith('pack/' + r.unit + '/'));
+      assert.equal(before.filter(ours).length, 2);
+      const deleted = await checked(await signed(authorKey, 'PATCH', '/workshop/mods/' + modId,
+        { state: 'unpublished', name: 'Ignored field' }), 200);
+      assert.deepEqual(deleted, { id: modId, state: 'unpublished', deleted: true });
+      assert.deepEqual((await packs.list()).objects.map(o => o.key), before.filter(k => !ours(k)));
 
       // R2 MEDIA object and D1 media/release/listing payloads are wiped
       assert.equal(await mediaBucket.head(up.key), null, 'R2 screenshot object deleted on unpublish');
@@ -337,32 +345,19 @@ test('publishing pipeline, API security, media lifecycle, and UX regressions on 
       assert.equal((await get('/workshop/mods/' + modId + '/media')).status, 404);
       assert.equal((await get(up.url)).status, 404);
 
-      // Linked-PC owner sees clean empty tombstone and /workshop/heads reports unpublished at head_seq=3
-      const mRes = await checked(await signed(authorKey, 'GET', '/workshop/mods/' + modId + '/media'), 200);
-      assert.deepEqual(mRes.media, []);
-      const dRes = await checked(await signed(authorKey, 'GET', '/workshop/mods/' + modId), 200);
-      assert.equal(dRes.state, 'unpublished');
-      assert.equal(dRes.name, 'Pillar Pack');
-      assert.equal(dRes.head_seq, 3);
-      assert.equal(dRes.summary, '');
-      assert.equal(dRes.body_md, '');
-      assert.deepEqual(dRes.tags, []);
-      assert.deepEqual(dRes.media, []);
-      assert.deepEqual(dRes.releases, []);
+      for (const table of ['workshop_blob', 'report', 'subscription'])
+        assert.equal(await db.prepare('SELECT 1 FROM ' + table + ' WHERE mod=?').bind(modId).first(), null);
+      assert.equal(await db.prepare('SELECT * FROM mod WHERE id=?').bind(modId).first(), null);
+      assert.equal((await signed(authorKey, 'GET', '/workshop/mods/' + modId + '/media')).status, 404);
+      assert.equal((await signed(authorKey, 'GET', '/workshop/mods/' + modId)).status, 404);
+      const html = await (await get('/account', { headers: { Cookie: authorCookie } })).text();
+      assert.ok(html.includes('id="mods-empty"'));
+      assert.ok(!html.includes('Pillar Pack'));
       const heads = await checked(
         await get('/workshop/heads', { method: 'POST', body: JSON.stringify({ mods: [modId] }) }),
         200
       );
-      assert.deepEqual(heads[modId], {
-        seq: 3,
-        unit: null,
-        bytes: 0,
-        name: 'Pillar Pack',
-        state: 'unpublished',
-        removed_roots: [],
-        changed_roots: [],
-        product_min: ''
-      });
+      assert.deepEqual(heads[modId], { state: 'missing' });
     });
 
     await t.test('/link renders HTML error pages for browser and JSON for Accept: application/json; OAuth cancel redirects to /auth/signin', async () => {
@@ -411,6 +406,12 @@ test('publishing pipeline, API security, media lifecycle, and UX regressions on 
 
     await t.test('open-report deduplication and community media cleanup + orphan sweep', async () => {
       const modId = 'deriv001';
+      const fresh = makeUnit({ 'entities/pillar.decl': 'new pillar' },
+        { kind: 'release', name: modId, mod: { name: 'Pillar Pack' } });
+      await uploadUnit(get, authorKey, fresh);
+      const published = await checked(await signed(authorKey, 'POST', '/workshop/publish', { id: modId, unit: fresh.hash }), 201);
+      assert.equal(published.seq, 1);
+      await checked(await signed(authorKey, 'PATCH', '/workshop/mods/' + modId, { state: 'unlisted' }), 200);
       const rep1 = await cookieWrite('/workshop/mods/' + modId + '/report', visitorCookie, { reason: 'First report' });
       assert.equal(rep1.status, 201);
       const rep2 = await cookieWrite('/workshop/mods/' + modId + '/report', visitorCookie, { reason: 'Duplicate report' });
@@ -474,7 +475,7 @@ test('publishing pipeline, API security, media lifecycle, and UX regressions on 
       const html = await (await get('/account', { headers: { Cookie: authorCookie } })).text();
       assert.ok(html.includes('id="mods"'), 'Your Mods section present');
       assert.ok(html.includes('Pillar Pack'), 'owned mod listed');
-      assert.ok(html.includes('Unpublished'), 'non-listed status badge shown');
+      assert.ok(html.includes('Unlisted'), 'non-listed status badge shown');
       assert.ok(html.includes('href="/workshop/deriv001"'), 'Manage link points to mod page');
     });
 
@@ -520,6 +521,10 @@ test('publishing pipeline, API security, media lifecycle, and UX regressions on 
       assert.equal(refusedSub.headers.get('location'), url + '/account?error=provider_in_use#sign-in');
       assert.notEqual(await db.prepare('SELECT 1 FROM account WHERE id=?').bind(busyAcct.account).first(), null);
       assert.equal((await get('/auth/me', { headers: { Cookie: busyCookie } })).status, 200);
+      await db.prepare('DELETE FROM subscription WHERE account=?').bind(busyAcct.account).run();
+      await db.prepare("INSERT INTO workshop_generation(id,gen,dirty,owner) VALUES('owned001',3,0,?)").bind(busyAcct.account).run();
+      const reserved = await linkProvider('steam', '76561198000099103', mainCookie);
+      assert.equal(reserved.headers.get('location'), url + '/account?error=provider_in_use#sign-in');
 
       // Suspended account with zero rows still refuses with provider_in_use.
       await signIn('github', '99104');

@@ -11,7 +11,7 @@
  * the publisher's key (mods_publisher.js). Every byte is checked in a MOD_CHECKER Durable Object
  * (every file's SHA-256, size and CRC-32 against the manifest, the manifest against its hash), so the
  * Worker only moves bytes; the UNIT_REGISTRY Durable Object indexes units, blobs, packs, claims, the
- * deletion delay and uploads in parts (mods_registry_store.js).
+ * staging windows and uploads in parts (mods_registry_store.js).
  *
  * The store imposes no limit of its own on a unit: not its size, its file count, one file's size, or
  * the units one claim names. What remains is what the platform fixes (one request body, which is why
@@ -1070,8 +1070,8 @@ export async function readWorkshopManifest(env, hash) {
   return bytes ? JSON.parse(new TextDecoder().decode(bytes)) : null;
 }
 
-export function replaceWorkshopClaim(env, id, units, fence) {
-  return registry(env, 'workshopClaim', id, units, fence);
+export function replaceWorkshopClaim(env, id, units, fence, holds = null) {
+  return changeClaim(env, 'workshopClaim', id, units, fence, holds);
 }
 
 export function setWorkshopBlockedBlobs(env, id, hashes, reason, blocked, fence) {
@@ -1117,6 +1117,23 @@ async function deleteQueued(env, objects) {
     console.log('mods: deleting ' + keys.length + ' object(s) failed; they stay queued:', String(error && error.message).slice(0, 200));
     return 0;
   }
+}
+
+/* The registry has committed. Its dead and pack_slack rows survive any failure here.
+ * Only copy packs touched by this transaction, in batches that fit SQLite's bind limit. */
+async function changeClaim(env, method, ...args) {
+  const { cleanup, ...result } = await registry(env, method, ...args);
+  if (cleanup) {
+    await deleteQueued(env, cleanup.objects);
+    for (let i = 0; i < cleanup.compact.length; i += COMPACT_PACKS) {
+      try {
+        await compactPacks(env, { only: cleanup.compact.slice(i, i + COMPACT_PACKS), maxReads: Infinity });
+      } catch (error) {
+        console.log('mods: release compaction deferred to purge:', String(error?.message).slice(0, 200));
+      }
+    }
+  }
+  return result;
 }
 
 /* ---------------- reads ---------------- */
@@ -1646,7 +1663,7 @@ async function postClaim(req, env, path) {
   if (!Array.isArray(body.units) || !body.units.every(h => typeof h === 'string' && HEX64.test(h))) return refuse('The claim does not list its units by hash.', 400);
   if (typeof body.secret !== 'string' || !HEX64.test(body.secret)) return refuse(BAD_SECRET, 400);
   if (!Number.isSafeInteger(body.rev) || body.rev < 1) return refuse('The claim names no revision.', 400);
-  const result = await registry(env, 'claim', { ref: body.ref, units: body.units, secretHash: await sha256Hex(body.secret), rev: body.rev,
+  const result = await changeClaim(env, 'claim', { ref: body.ref, units: body.units, secretHash: await sha256Hex(body.secret), rev: body.rev,
     key: signed.key, id: randomHex(16) });
   await seen(env, signed);
   if (result.stale !== undefined) return refuse('This map\'s claim changed since this computer last saw it.', 409, { rev: result.stale });
@@ -1684,7 +1701,7 @@ async function postRelease(req, env, path) {
   if (!validRef(body.ref)) return refuse('The release names no published item.', 400);
   if (typeof body.secret !== 'string' || !HEX64.test(body.secret)) return refuse(BAD_SECRET, 400);
   if (!Number.isSafeInteger(body.rev) || body.rev < 1) return refuse('The release names no revision.', 400);
-  const result = await registry(env, 'release', { ref: body.ref, secretHash: await sha256Hex(body.secret), rev: body.rev });
+  const result = await changeClaim(env, 'release', { ref: body.ref, secretHash: await sha256Hex(body.secret), rev: body.rev });
   await seen(env, signed);
   if (result.notFound) return refuse('The mod store has no claim of this item with this secret.', 404);
   if (result.stale !== undefined) return refuse('This map\'s claim changed since this computer last saw it.', 409, { rev: result.stale });
@@ -1732,14 +1749,14 @@ async function adminUnblock(req, env) {
 async function adminReleaseRef(req, env) {
   const body = await readRequestJson(req);
   if (!validRef(body.ref)) return refuse('The request names no published item.', 400);
-  return reply(await registry(env, 'releaseRef', body.ref));
+  return reply(await changeClaim(env, 'releaseRef', body.ref));
 }
 
 /* POST /mods/admin/release-by-key {"key"}: releases every claim created or last updated by one publishing key. */
 async function adminReleaseByKey(req, env) {
   const body = await readRequestJson(req);
   if (typeof body.key !== 'string' || !claimedKey({ key: body.key })) return refuse('The request names no publishing key.', 400);
-  return reply(await registry(env, 'releaseByKey', body.key));
+  return reply(await changeClaim(env, 'releaseByKey', body.key));
 }
 
 /* POST /mods/admin/forget-key {"key"}: the key's record and its name binding go (4.4). */
@@ -1859,10 +1876,10 @@ async function abortUploads(env, rounds) {
  * directly via planStream; more fragmented packs stream one sequential R2 read through compactPackStream
  * in constant memory (1 subrequest) so no fragmented pack is ever permanently skipped. The registry
  * switches the rows only if the pack still holds what was copied, and keeps the old object for the
- * deletion delay. Bounded per run (maxPacks packs, maxReads range reads); any remaining packs compact
+ * stream drain. Bounded per purge (maxPacks packs, maxReads range reads); any remaining packs compact
  * on subsequent runs. Returns { packs, bytes }. */
-async function compactPacks(env, { maxPacks = COMPACT_PACKS, maxReads = COMPACT_READS, streamRanges = COMPACT_STREAM_RANGES } = {}) {
-  const plan = await registry(env, 'compactionPlan', maxPacks);
+async function compactPacks(env, { maxPacks = COMPACT_PACKS, maxReads = COMPACT_READS, streamRanges = COMPACT_STREAM_RANGES, only = null } = {}) {
+  const plan = await registry(env, 'compactionPlan', maxPacks, only);
   let packs = 0, bytes = 0, reads = 0;
   for (const c of plan) {
     const ranges = [];
@@ -1902,12 +1919,12 @@ async function compactPacks(env, { maxPacks = COMPACT_PACKS, maxReads = COMPACT_
   return { packs, bytes };
 }
 
-/* Deletes the units past their deletion delay (D40), abandoned uploads in parts, what the delete
+/* Deletes units past staging or no longer protected, abandoned uploads in parts, what the delete
  * queue still holds and objects no row names. Bounded per run; the next run continues. The daily
  * cron runs it. Returns what it deleted: units, blobs and packs
  * (rows), dead (delete-queue entries whose objects were deleted), uploads (abandoned uploads in
  * parts), queued (of `dead`, the entries an earlier request left), orphans (objects no row named)
- * and delayMs (the deletion delay the registry applied). */
+ * and delayMs (the staging window the registry applied). */
 export async function purgeMods(env, { batch = PURGE_BATCH, rounds = PURGE_ROUNDS, sweepPages = SWEEP_PAGES,
   compactPacks: maxCompactPacks = COMPACT_PACKS, compactReads = COMPACT_READS, streamRanges = COMPACT_STREAM_RANGES,
   now = Date.now() } = {}) {

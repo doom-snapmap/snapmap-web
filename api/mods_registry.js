@@ -4,7 +4,7 @@ import {
   commitBlob, blobLocation, markBroken, purgeUnits, claimUnits, releaseClaim, releaseRef, releaseByKey,
   publisherSeen, forgetKey, blockUnit, unblockUnit, uploadSession, openUpload, recordPart,
   touchUpload, failUpload, inspectClaim, workshopClaim, workshopBlocks,
-  abandonUploads, deadObjects, forgetDead, unnamedObjects, storeStats, deleteDelayMs, keyClaimedBytesMax, compactionPlan, switchPack, dueDead,
+  abandonUploads, deadObjects, forgetDead, unnamedObjects, storeStats, stagingDelayMs, keyClaimedBytesMax, compactionPlan, switchPack, dueDead,
 } from './mods_registry_store.js';
 import { beginIn, checkUnitArchiveIn, checkBlobIn, archivePlanIn } from './mods_store.js';
 import { meteredStorage } from './sql_meter.js';
@@ -15,7 +15,8 @@ export class UnitRegistry extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.metered = meteredStorage(this.ctx.storage);
-    initializeRegistry(this.metered.storage);
+    const upgraded = initializeRegistry(this.metered.storage);
+    if (upgraded) ctx.blockConcurrencyWhile(() => this.scheduleDrain());
   }
 
   /* Every call's storage, counted (sql_meter.js): what the calls before it spent is settled first. */
@@ -33,13 +34,35 @@ export class UnitRegistry extends DurableObject {
   commitBlob(sha, size, crc, object) { return commitBlob(this.s, sha, size, crc, object, Date.now()); }
   blobLocation(sha) { return blobLocation(this.s, sha); }
   markBroken(object) { return markBroken(this.s, object, Date.now()); }
-  purgeUnits(limit) { return purgeUnits(this.s, Date.now(), limit, deleteDelayMs(this.env)); }
-  compactionPlan(limit) { return compactionPlan(this.s, limit); }
-  switchPack(request) { return switchPack(this.s, request, Date.now(), deleteDelayMs(this.env)); }
+  purgeUnits(limit) { return purgeUnits(this.s, Date.now(), limit, stagingDelayMs(this.env)); }
+  compactionPlan(limit, only) { return compactionPlan(this.s, limit, only); }
+  async switchPack(request) {
+    const result = switchPack(this.s, request, Date.now());
+    if (result.switched) await this.scheduleDrain();
+    return result;
+  }
+  // The daily purge is a fallback. Wake at the earliest stream deadline even on an idle store.
+  async scheduleDrain() {
+    const next = this.s.sql.exec('SELECT min(after) AS at FROM dead_later').toArray()[0].at;
+    if (next !== null) await this.ctx.storage.setAlarm(next);
+  }
+  async alarm() {
+    const keys = this.s.sql.exec('SELECT object FROM dead_later WHERE after<=? LIMIT 1000', Date.now())
+      .toArray().map(row => row.object);
+    if (keys.length) {
+      // Keys are immutable. Leave them scheduled across a crash or an R2 error.
+      await this.env.MODS.delete(keys);
+      const storage = this.s;
+      storage.transactionSync(() => {
+        for (const key of keys) storage.sql.exec('DELETE FROM dead_later WHERE object=?', key);
+      });
+    }
+    await this.scheduleDrain();
+  }
   dueDead(limit) { return dueDead(this.s, Date.now(), limit); }
   claim(request) { return claimUnits(this.s, request, Date.now(), keyClaimedBytesMax(this.env)); }
   inspectClaim(ref, secretHash) { return inspectClaim(this.s, ref, secretHash); }
-  workshopClaim(id, units, fence) { return workshopClaim(this.s, id, units, fence, Date.now()); }
+  workshopClaim(id, units, fence, holds) { return workshopClaim(this.s, id, units, fence, Date.now(), holds); }
   workshopBlocks(id, hashes, reason, blocked, fence) { return workshopBlocks(this.s, id, hashes, reason, blocked, fence, Date.now()); }
   touchUpload(sha, size) { return touchUpload(this.s, sha, size, Date.now()); }
   failUpload(sha, size, object) { return failUpload(this.s, sha, size, object, Date.now()); }

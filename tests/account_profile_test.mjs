@@ -4,6 +4,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { Miniflare } from 'miniflare';
+import { unstable_splitSqlQuery } from 'wrangler';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startLocalStack } from '../scripts/local_stack.mjs';
@@ -49,6 +51,28 @@ test('migration 0004 gives provider-derived usernames neutral ones and makes use
   } finally {
     db.close();
   }
+});
+
+test('migration 0005 preserves known publishers and invalidates FTS and page caches on delete', async () => {
+  const mf = new Miniflare({ modules: true, script: 'export default {}', d1Databases: ['DB'] });
+  try {
+    const db = await mf.getD1Database('DB');
+    const apply = name => db.batch(unstable_splitSqlQuery(migration(name)).map(sql => db.prepare(sql)));
+    await apply('0001_accounts.sql');
+    await apply('0002_workshop.sql');
+    await db.exec("INSERT INTO account(id,handle,display,created) VALUES('owner','owner','Owner',1)");
+    await db.exec("INSERT INTO mod(id,owner,slug,name,state,created,updated) VALUES('legacy01','owner','legacy','Oldtitle','unpublished',1,1)");
+    await db.exec("INSERT INTO workshop_generation(id,gen,dirty) VALUES('legacy01',8,0),('pending1',1,1)");
+    await apply('0005_workshop_unpublish_delete.sql');
+    assert.equal((await db.prepare("SELECT owner FROM workshop_generation WHERE id='legacy01'").first()).owner, 'owner');
+    assert.equal((await db.prepare("SELECT owner FROM workshop_generation WHERE id='pending1'").first()).owner, null);
+    const hits = db.prepare("SELECT rowid FROM mod_fts WHERE mod_fts MATCH 'Oldtitle'");
+    assert.ok(await hits.first());
+    await db.exec("DELETE FROM mod WHERE id='legacy01'");
+    assert.equal(await hits.first(), null);
+    assert.equal((await db.prepare('SELECT revision FROM workshop_revision').first()).revision, 2);
+    assert.equal((await db.prepare("SELECT gen FROM workshop_generation WHERE id='legacy01'").first()).gen, 8);
+  } finally { await mf.dispose(); }
 });
 
 test('profiles, pictures, linked sign-in methods, sessions and privacy on the live stack', async (t) => {
@@ -449,6 +473,11 @@ test('profiles, pictures, linked sign-in methods, sessions and privacy on the li
       assert.equal(r.headers.get('location'), '/account?notice=unsubscribed#subscriptions');
       assert.equal((await db.prepare("SELECT state FROM subscription WHERE account=? AND mod='modcccc1'").bind(id).first()).state, 'unsubscribed');
       assert.equal((await db.prepare("SELECT subscribers FROM mod WHERE id='modcccc1'").first()).subscribers, 0);
+      await db.prepare("DELETE FROM mod WHERE id='modcccc1'").run();
+      for (let i = 0; i < 2; i++) {
+        assert.equal((await form('/account/subscriptions/modcccc1/unsubscribe', here, {})).status, 303);
+        assert.equal(await db.prepare("SELECT * FROM subscription WHERE account=? AND mod='modcccc1'").bind(id).first(), null);
+      }
       r = await form('/account/device/unlink', here, { key: 'P'.repeat(86) + 'A' });
       assert.equal(r.headers.get('location'), '/account?notice=device_unlinked#devices');
       assert.ok((await db.prepare('SELECT revoked FROM device WHERE key=?').bind('P'.repeat(86) + 'A').first()).revoked);
