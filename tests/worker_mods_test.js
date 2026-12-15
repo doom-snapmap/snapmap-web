@@ -5,25 +5,15 @@
  * and purge, remixes, moderation, forget-key, the first-come name, asked paths, per-key limits and
  * the retired routes. */
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const zlib = require('node:zlib');
 const { createHash, generateKeyPairSync, sign: nodeSign } = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { test } = require('node:test');
 
-const root = path.join(__dirname, '..');
-const dataURL = source => 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
-const read = name => fs.readFileSync(path.join(root, 'api', name), 'utf8');
-const bodyURL = dataURL(read('request_body.js'));
-const packURL = dataURL(read('mods_pack.js'));
-const publisherURL = dataURL(read('mods_publisher.js'));
-const modsURL = dataURL(read('mods_store.js').replace('./request_body.js', bodyURL).replace('./mods_pack.js', packURL)
-  .replace('./mods_publisher.js', publisherURL));
-const modsModule = import(modsURL);
-const quotaModule = import(dataURL(read('quota_store.js')));
-const registryModule = import(dataURL(read('mods_registry_store.js')));
-const packModule = import(packURL);
+const modsModule = import('../api/mods_store.js');
+const quotaModule = import('../api/quota_store.js');
+const registryModule = import('../api/mods_registry_store.js');
+const packModule = import('../api/mods_pack.js');
 
 const DAY = 86400000;
 const HOUR = 3600000;

@@ -37,6 +37,8 @@ $Config = Join-Path $RepoRoot 'api\wrangler.toml'
 # Clear any narrow D1-only token so Wrangler always uses the full OAuth login.
 Remove-Item Env:CLOUDFLARE_API_TOKEN -ErrorAction SilentlyContinue
 
+$DirectSecrets = @('R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY')
+
 function Invoke-Status {
     Write-Host "=== Live Endpoints ==="
     foreach ($u in @(
@@ -80,7 +82,14 @@ function Invoke-Status {
         $ErrorActionPreference = $prevEap
         $secStart = $sec.IndexOf('[')
         $secObj = $sec.Substring($secStart) | ConvertFrom-Json
-        Write-Host ("  " + (($secObj | ForEach-Object { $_.name }) -join ', '))
+        $names = @($secObj | ForEach-Object { $_.name })
+        Write-Host ("  " + ($names -join ', '))
+        $missing = @($DirectSecrets | Where-Object { $names -cnotcontains $_ })
+        if ($missing.Count) {
+            Write-Host ("  Streaming tickets. Direct R2 needs " + ($missing -join ', '))
+        } else {
+            Write-Host "  Direct R2 configured. All three signing secrets are present."
+        }
     } finally {
         Pop-Location
     }
@@ -210,6 +219,36 @@ function Invoke-CheckOAuth {
     }
 }
 
+function Test-R2Candidate([string]$Name, [string]$Value) {
+    if ($Name -notin ($DirectSecrets + 'R2_MODS_BUCKET')) { return }
+    if ($Name -cne $Name.ToUpperInvariant()) { throw 'Use the exact uppercase binding name.' }
+    # Existing remote values are write-only. Use local companion values solely
+    # for this preflight. Wrangler still receives just the requested binding.
+    $values = @{}
+    foreach ($field in ($DirectSecrets + 'R2_MODS_BUCKET')) {
+        if ($field -eq $Name) {
+            $values[$field] = $Value
+        } elseif ($field -eq 'R2_MODS_BUCKET') {
+            $values[$field] = $env:R2_MODS_BUCKET
+        } else {
+            $values[$field] = [Environment]::GetEnvironmentVariable($field)
+            if (-not $values[$field]) {
+                $secure = Read-Host -AsSecureString "Enter $field for R2 validation only"
+                $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+                try { $values[$field] = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr).Trim() }
+                finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr) }
+            }
+        }
+    }
+    try {
+        ($values | ConvertTo-Json -Compress) | node "$RepoRoot\scripts\check_r2.mjs"
+        if ($LASTEXITCODE -ne 0) { throw 'R2 preflight failed. Nothing uploaded.' }
+        Write-Host '  R2 accepted the signed bucket HEAD request.'
+    } finally {
+        $values.Clear()
+    }
+}
+
 function Invoke-Secret {
     if ($Arg1 -notmatch '^[A-Z][A-Z0-9_]{1,63}$') {
         throw "Provide a valid uppercase secret name, e.g.: .\scripts\ops.ps1 secret GOOGLE_CLIENT_SECRET"
@@ -257,6 +296,7 @@ function Invoke-Secret {
         throw "That looks like a shell command rather than a secret; nothing uploaded."
     }
 
+    Test-R2Candidate $Arg1 $plain
     Test-OAuthClientSecret -SecretName $Arg1 -SecretValue $plain
 
     $wranglerJs = Join-Path $RepoRoot 'node_modules\wrangler\bin\wrangler.js'

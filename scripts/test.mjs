@@ -19,6 +19,7 @@ const suites = [
   ['tests/worker_body_test.js'],
   ['tests/worker_quota_test.js'],
   ['tests/worker_mods_test.js'],
+  ['tests/worker_transfer_test.mjs'],
   ['tests/worker_timestamp_test.mjs'],
   ['tests/community_test.mjs'],
   ['tests/site_shell_test.mjs'],

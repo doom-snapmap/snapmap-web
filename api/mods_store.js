@@ -4,7 +4,9 @@
  * named by their SHA-256 and stored once however many units carry them. Nothing is browsable:
  * every object is reachable only by hash, and any player fetches any unit by hash.
  *
- * Publishing a map (the product's modpublish.c): POST /mods/units says which units the store holds;
+ * Modern clients exchange batched upload and download plans (mods_transfer.js) and
+ * transfer signed parts and ranges (mods_transport.js). The legacy path follows.
+ * Publishing a map: POST /mods/units says which units the store holds;
  * for each it lacks, POST /mods/unit/<hash>/begin sends the manifest and learns which blobs the store
  * lacks; PUT /mods/unit/<hash>/archive sends them in one ZIP (a blob over one request goes in parts,
  * /mods/blob/<sha>/parts); then POST /mods/map/claim names the map's units. Writes are signed with
@@ -19,8 +21,10 @@
  * (WRITE_QUOTAS, D45) protect the bucket and its bill from abuse; a single upload of any size is
  * admitted. Every refusal is one plain sentence in "error". */
 
+import { layout, makeTargets, verifyTransfer, stripe } from './mods_transfer.js';
+import { transport, transferBytes, PRIVATE_KEY_OBJECT } from './mods_transport.js';
 import { RequestError, readJsonObject, readBody } from './request_body.js';
-import { planStream, compactPackStream, unitArchive, crc32, newObjectKey } from './mods_pack.js';
+import { planStream, compressedSpans, compactPackStream, unitArchive, crc32, newObjectKey } from './mods_pack.js';
 import { authOf, verifySigned, verifyBody, claimedKey, foldedName } from './mods_publisher.js';
 
 /* The largest body one PUT takes, and one part of a larger blob. The platform refuses a request body
@@ -1013,6 +1017,31 @@ export function wantedFiles(files, want) {
 
 /* The serving plan of a unit's archive: unit.json and every file, or (`want`) the files a mask names, so a player who
  * holds most of a unit's files already still gets the rest in one request. */
+// A large multipart upload has no ZIP metadata. Compute its IEEE CRC only
+// when an old client actually requests that member, and remember it across
+// subsequent ranges. The same pass independently checks its manifest digest.
+async function legacyCRC(env, sha, loc) {
+  const obj = await env.MODS.get(loc.object);
+  const hash = new StreamHash();
+  let crc = 0;
+  if (obj && obj.size === loc.size) {
+    const reader = obj.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      await hash.write(value);
+      crc = crc32(value, crc);
+    }
+    if (await hash.end() === sha) {
+      await registry(env, 'rememberCRC', sha, loc.object, crc);
+      loc.crc = crc;
+      return;
+    }
+  }
+  await registry(env, 'markBroken', loc.object);
+  throw new RequestError('This file needs to be uploaded again.', 409);
+}
+
 export async function archivePlanIn(env, hash, want = null, release = null, preloaded = null) {
   const served = preloaded || await registry(env, 'unitServed', hash, true);
   if (!served || served.state !== 'held') return null;
@@ -1021,6 +1050,10 @@ export async function archivePlanIn(env, hash, want = null, release = null, prel
   if (!verdict || verdict.error) return null;
   const files = wantedFiles(verdict.files, want);
   if (files === 'bad') return { bad: true };
+  for (const file of files) {
+    const loc = served.blobs[file.sha256];
+    if (loc?.crc === -1) await legacyCRC(env, file.sha256, loc);
+  }
   if (release !== null) {
     if (want !== null || verdict.root.kind !== 'release' || verdict.root.name !== release || !SALT_RE.test(release)) return null;
     const doc = JSON.parse(new TextDecoder().decode(mbytes));
@@ -1321,6 +1354,7 @@ async function getBlob(req, env, sha, ctx) {
   const key = edgeKey(req, null, ctx);
   const cached = await edgeHit(key);
   if (cached) return cached;
+  if (loc.crc === -1) await legacyCRC(env, sha, loc);
   const range = req.method === 'GET' ? wantedRange(req, loc.size, sha) : null;
   if (range === 'unsatisfiable') return unsatisfiable(loc.size);
   const start = range ? range.start : 0, end = range ? range.end : loc.size;
@@ -1328,6 +1362,11 @@ async function getBlob(req, env, sha, ctx) {
   if (range) headers.set('Content-Range', 'bytes ' + start + '-' + (end - 1) + '/' + loc.size);
   if (req.method === 'HEAD') return new Response(null, { status: range ? 206 : 200, headers });
   if (end === start) return new Response(new Uint8Array(0), { status: range ? 206 : 200, headers });
+  if (loc.codec === 'zstd') {
+    const body = planStream(env, compressedSpans(loc), new Uint8Array(), start, end,
+      object => registry(env, 'markBroken', object));
+    return fillEdge(key, new Response(body, { status: range ? 206 : 200, headers }), ctx);
+  }
   const obj = await env.MODS.get(loc.object, { range: { offset: loc.at + start, length: end - start } });
   if (!obj) { await registry(env, 'markBroken', loc.object); return refuse(NO_BLOB, 404); }
   return fillEdge(key, new Response(obj.body, { status: range ? 206 : 200, headers }), ctx);
@@ -1400,8 +1439,12 @@ async function postBeginUnits(req, env, path) {
   try { body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plainBytes)); }
   catch { body = null; }
   if (!plainObject(body)) return refuse('The request body is not a JSON object.', 400);
-  if (!Array.isArray(body.units)) return refuse('The request does not list units to begin.', 400);
-  if (body.units.length > BEGIN_UNITS_MAX) {
+  return beginBatch(env, body, signed);
+}
+
+async function beginBatch(env, body, signed, plan = null) {
+  if (!Array.isArray(body.units) || (plan && !body.units.length)) return refuse('The request does not list units to begin.', 400);
+  if (!plan && body.units.length > BEGIN_UNITS_MAX) {
     return refuse('The request names more than ' + BEGIN_UNITS_MAX + ' units; begin them in several requests.', 400);
   }
   for (const item of body.units) {
@@ -1434,6 +1477,16 @@ async function postBeginUnits(req, env, path) {
     toPrepare.push({ hash: item.hash, bytes, verdict });
   }
 
+  if (plan && Object.keys(out).length) return refuse(Object.values(out)[0].why, 422);
+  if (plan) {
+    const sizes = new Map();
+    for (const { verdict } of toPrepare) {
+      for (const [sha, size] of verdict.distinct) {
+        if (sizes.has(sha) && sizes.get(sha) !== size) return refuse('The manifests disagree about the size of a shared file.', 422);
+        sizes.set(sha, size);
+      }
+    }
+  }
   const prepared = [];
   const uploadedManifests = [];
   try {
@@ -1458,7 +1511,10 @@ async function postBeginUnits(req, env, path) {
     throw error;
   }
 
+  const scripts = plan ? [...new Set(toPrepare.flatMap(({ verdict }) =>
+    verdict.files.filter(f => isScript(f.path)).map(f => f.sha256)))] : [];
   const result = await registry(env, 'beginUnits', {
+    transfer: plan ? { id: plan, scripts } : null,
     units: prepared,
     publisher: { key: signed.key, name: signed.name, folded: foldedName(signed.name) },
   });
@@ -1469,6 +1525,15 @@ async function postBeginUnits(req, env, path) {
     else if (r.conflict) out[hash] = { refused: true, why: 'The unit\'s manifest names a file at another size than the bytes of that SHA-256.' };
     else if (r.held) out[hash] = { held: true, missing: [] };
     else out[hash] = { held: false, missing: r.missing };
+  }
+  if (plan) {
+    const hashes = Object.keys(out);
+    const removed = hashes.filter(h => out[h].removed);
+    if (removed.length) return refuse(REMOVED, 451, { removed });
+    const bad = hashes.find(h => out[h].refused);
+    if (bad) return refuse(out[bad].why, 422);
+    const missing = [...new Set(hashes.flatMap(h => out[h].missing))];
+    return reply({ plan, missing, held: hashes.filter(h => out[h].held) }, 200, { 'Cache-Control': 'no-store' });
   }
   return reply({ units: out }, 200);
 }
@@ -1636,14 +1701,80 @@ async function readRequestJson(req) {
 }
 
 /* A signed JSON body: { body, signed } or { refusal }. */
-async function signedJson(req, path) {
-  const bytes = await modsBody(req, PART_SIZE);
+async function signedJson(req, path, max = PART_SIZE) {
+  const bytes = await modsBody(req, max);
   const signed = await verifyBody(authOf(req, path), bytes);
   if (signed.refusal) return { refusal: refuse(signed.refusal, 403) };
   let body;
   try { body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); } catch { body = null; }
   if (!plainObject(body)) return { refusal: refuse('The request body is not a JSON object.', 400) };
   return { body, signed };
+}
+
+function planError(result) {
+  if (result.removed) return refuse(REMOVED, 451, { removed: result.removed });
+  if (result.gone || result.changed) return refuse('The transfer plan is out of date. Request a new plan.', 409);
+  return null;
+}
+
+async function postTransfer(req, env, path) {
+  const { signed, body, refusal } = await signedJson(req, path, ONE_REQUEST_MAX);
+  if (refusal) return refusal;
+  const { plan } = body;
+  if (path === '/mods/upload-plan' && plan === undefined) {
+    const limit = await admit(req, env, [['mod_build_put', 1]], false, signed.key);
+    if (!limit.allowed) return rateLimited(limit);
+    return beginBatch(env, body, signed, randomHex(16));
+  }
+  if (typeof plan !== 'string' || !/^[0-9a-f]{32}$/.test(plan)) return refuse('Supply an upload plan.', 400);
+  const batch = await registry(env, 'transferState', plan, signed.key);
+  const fault = planError(batch);
+  if (fault) return fault;
+  if (path === '/mods/upload-plan') {
+    if (batch.state !== 'planned') return refuse('This plan already has upload targets.', 409);
+    const { bytes, objects } = layout(body.objects, batch.missing);
+    if (bytes) {
+      const limit = await admit(req, env, [['mod_bytes', bytes]], false, signed.key, [['mod_daily_bytes', bytes]]);
+      if (!limit.allowed) return rateLimited(limit);
+    }
+    const targets = await makeTargets(req, env, objects, batch.scripts,
+      spec => registry(env, 'bindTransfer', plan, signed.key, spec));
+    return planError(targets) || reply({ plan, puts: targets.puts }, 200, { 'Cache-Control': 'no-store' });
+  }
+  if (batch.committed) return reply({ held: true });
+  if (batch.state !== 'bound' && batch.missing.length) return refuse('Upload every missing file before committing.', 409);
+  const packs = await verifyTransfer(env, batch, body.receipts, { StreamHash, ScriptCheck });
+  const committed = await registry(env, 'commitTransfer', plan, signed.key, packs);
+  await deleteQueued(env, committed.discard);
+  return planError(committed) || reply({ held: true });
+}
+
+async function downloadPlan(req, env, single) {
+  const limit = await admit(req, env, [['mod_get', 1]], true);
+  if (!limit.allowed) return rateLimited(limit);
+  const { units: hashes, exclude = [] } = single ? { units: [single] } : await readRequestJson(req);
+  if (![hashes, exclude].every(a => Array.isArray(a) && a.every(h => typeof h === 'string' && HEX64.test(h)))) {
+    return refuse('List units and any excluded files by SHA-256.', 400);
+  }
+  const { units, entries } = await registry(env, 'transferDownload', hashes, exclude);
+  if (single && units[0].state === 'removed') return refuse(REMOVED, 451, { removed: [single] });
+  if (single && units[0].state !== 'held') return refuse(NO_UNIT, 404);
+  for (const u of units) {
+    if (!u.manifestObject) continue;
+    const bytes = await manifestBytes(env, u);
+    if (!bytes || await sha256Hex(bytes) !== u.hash) return refuse(UNAVAILABLE, 503);
+    u.manifest = new TextDecoder().decode(bytes);
+    delete u.manifestObject;
+  }
+  const ranges = stripe(entries);
+  if (ranges.length) {
+    const plane = await transport(req, env);
+    await Promise.all(ranges.map(async r => {
+      const { offset, size, total } = r;
+      r.url = await plane.url('GET', r.object, { offset, size, total });
+    }));
+  }
+  return reply({ units, ranges }, 200, { 'Cache-Control': 'no-store' });
 }
 
 function validRef(ref) {
@@ -1811,6 +1942,15 @@ function retired(req, path) {
 
 async function routeMods(req, env, path, ctx) {
   if (!env.MODS || !env.UNIT_REGISTRY || !env.WRITE_QUOTAS) { await discard(req); return refuse(UNAVAILABLE, 503); }
+  if (path.startsWith('/mods/transfer/')) {
+    return transferBytes(req, env, path, ctx, object => registry(env, 'markBroken', object));
+  }
+  const single = path.match(/^\/mods\/unit\/([0-9a-f]{64})\/download-plan$/);
+  if (single) return req.method === 'GET' ? downloadPlan(req, env, single[1]) : notAllowed(req, 'GET');
+  if (path === '/mods/download-plan') return req.method === 'POST' ? downloadPlan(req, env) : notAllowed(req, 'POST');
+  if (path === '/mods/upload-plan' || path === '/mods/upload-commit') {
+    return req.method === 'POST' ? postTransfer(req, env, path) : notAllowed(req, 'POST');
+  }
   if (retired(req, path)) { await discard(req); return refuse(RETIRED, 410); }
   const unit = path.match(/^\/mods\/unit\/([0-9a-fA-F]{64})\/(archive|manifest|begin|complete)$/);
   if (unit) {
@@ -1860,7 +2000,9 @@ async function abortUploads(env, rounds) {
   for (let i = 0; i < rounds; i++) {
     const doomed = await registry(env, 'abandonUploads', PURGE_BATCH);
     for (const { object, upload } of doomed) {
-      try { await env.MODS.resumeMultipartUpload(object, upload).abort(); } catch { /* Completed or aborted already. */ }
+      if (upload) {
+        try { await env.MODS.resumeMultipartUpload(object, upload).abort(); } catch { /* Completed or aborted already. */ }
+      }
     }
     await deleteObjects(env, doomed.map(d => d.object));
     count += doomed.length;
@@ -1968,7 +2110,7 @@ async function sweepOrphans(env, pages, now) {
   let deleted = 0;
   for (let i = 0; i < pages; i++) {
     const page = await env.MODS.list({ limit: 1000, cursor });
-    const old = page.objects.filter(o => !o.uploaded || now - new Date(o.uploaded).getTime() > ORPHAN_AGE_MS).map(o => o.key);
+    const old = page.objects.filter(o => o.key !== PRIVATE_KEY_OBJECT && (!o.uploaded || now - new Date(o.uploaded).getTime() > ORPHAN_AGE_MS)).map(o => o.key);
     const unnamed = old.length ? await registry(env, 'unnamedObjects', old) : [];
     if (unnamed.length) { await deleteObjects(env, unnamed); deleted += unnamed.length; }
     cursor = page.truncated ? page.cursor : undefined;

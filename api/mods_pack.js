@@ -12,6 +12,8 @@
  * [object, at, length] (pack bytes) and [null, at, length] (bytes of the written headers), and a GET
  * pipes the ranges it asks for to the response without the Worker touching the files' bytes. */
 
+import { frameBlocks } from './vendor/fzstd.js';
+
 const M32 = 0xffffffff, M16 = 0xffff;
 const SIG_LOCAL = 0x04034b50, SIG_CENTRAL = 0x02014b50, SIG_END = 0x06054b50;
 const SIG_ZIP64_END = 0x06064b50, SIG_ZIP64_LOCATOR = 0x07064b50;
@@ -83,6 +85,17 @@ function hexBytes(hex) {
   return out;
 }
 
+// Each independently compressed frame occupies one contiguous physical run.
+// The legacy range planner can seek directly to the first frame it needs.
+export function compressedSpans(loc) {
+  let at = loc.at;
+  return (loc.frames || [{ raw_size: loc.size, stored_size: loc.stored_size }]).map(frame => {
+    const span = [loc.object, at, frame.raw_size, frame.stored_size];
+    at += frame.stored_size;
+    return span;
+  });
+}
+
 /* The archive of a unit: `manifest` (its exact bytes), `files` ([{ path, sha256, size }] in the
  * manifest's order) and `blobs` (sha -> { object, at, size, crc }: where each blob's bytes are).
  * Returns { size, plan, raw } or null when a blob has no location. Several files may hold one blob. */
@@ -92,7 +105,7 @@ export function unitArchive(manifest, files, blobs, descriptor = 'unit.json', ex
   const push = (object, at, length) => {
     if (!length) return;
     const last = plan[plan.length - 1];
-    if (last && last[0] === object && last[1] + last[2] === at) last[2] += length;
+    if (last && !last[3] && last[0] === object && last[1] + last[2] === at) last[2] += length;
     else plan.push([object, at, length]);
   };
   const entries = [{ name: descriptor, size: manifest.byteLength, crc: crc32(manifest), inline: manifest, flags: 0 }];
@@ -144,6 +157,9 @@ export function unitArchive(manifest, files, blobs, descriptor = 'unit.json', ex
     raw.push(header);
     push(null, rawAt, header.byteLength);
     if (e.inline) { const at = raw.length; raw.push(e.inline); push(null, at, e.inline.byteLength); }
+    else if (e.loc.codec === 'zstd') {
+      for (const span of compressedSpans(e.loc)) plan.push(span);
+    }
     else push(e.loc.object, e.loc.at, e.size);
     offset += header.byteLength + e.size;
   }
@@ -234,9 +250,11 @@ export function buildPlanOps(plan, from, to, {
 } = {}) {
   const parts = [];
   let pos = 0;
-  for (const [object, at, length] of plan) {
+  for (const [object, at, length, compressed] of plan) {
     const a = Math.max(from, pos), b = Math.min(to, pos + length);
-    if (a < b) parts.push({ object, at: at + (a - pos), length: b - a });
+    if (a < b) parts.push(compressed
+      ? { object, at, length: compressed, frame: { size: length, from: a - pos, to: b - pos } }
+      : { object, at: at + (a - pos), length: b - a });
     pos += length;
   }
   const sequence = [];
@@ -273,17 +291,17 @@ export function buildPlanOps(plan, from, to, {
       if (!prev) {
         for (const r of pendingRaw) sequence.push({ kind: 'raw', at: r.at, length: r.length });
         pendingRaw = [];
-        spans.push({ start: spanStart, end: spanEnd, beforeRaw: [], captureStart: Infinity, captureEnd: 0, after: [] });
+        spans.push({ start: spanStart, end: spanEnd, frame: p.frame, beforeRaw: [], captureStart: Infinity, captureEnd: 0, after: [] });
         continue;
       }
       if (spanStart >= prev.end) {
-        spans.push({ start: spanStart, end: spanEnd, beforeRaw: pendingRaw, captureStart: Infinity, captureEnd: 0, after: [] });
+        spans.push({ start: spanStart, end: spanEnd, frame: p.frame, beforeRaw: pendingRaw, captureStart: Infinity, captureEnd: 0, after: [] });
         pendingRaw = [];
         continue;
       }
       const nextCapStart = Math.min(prev.captureStart, spanStart);
       const nextCapEnd = Math.max(prev.captureEnd, spanEnd);
-      if (spanStart >= prev.start && spanEnd <= prev.end && nextCapEnd - nextCapStart <= MAX_REPEAT_CACHE) {
+      if (!p.frame && !prev.frame && spanStart >= prev.start && spanEnd <= prev.end && nextCapEnd - nextCapStart <= MAX_REPEAT_CACHE) {
         for (const r of pendingRaw) prev.after.push({ kind: 'raw', at: r.at, length: r.length });
         pendingRaw = [];
         prev.after.push({ kind: 'repeat', start: spanStart, end: spanEnd });
@@ -294,7 +312,7 @@ export function buildPlanOps(plan, from, to, {
       flushChunk();
       for (const r of pendingRaw) sequence.push({ kind: 'raw', at: r.at, length: r.length });
       pendingRaw = [];
-      spans.push({ start: spanStart, end: spanEnd, beforeRaw: [], captureStart: Infinity, captureEnd: 0, after: [] });
+      spans.push({ start: spanStart, end: spanEnd, frame: p.frame, beforeRaw: [], captureStart: Infinity, captureEnd: 0, after: [] });
     }
     flushChunk();
     i = lastObj + 1;
@@ -364,19 +382,32 @@ async function streamGroup(body, op, raw, writable) {
         if (!beforeEmitted) {
           for (const r of span.beforeRaw) await writer.write(raw.subarray(r.at, r.at + r.length));
           beforeEmitted = true;
-          if (span.captureEnd > span.captureStart) capture = new Uint8Array(span.captureEnd - span.captureStart);
+          if (span.frame) capture = new Uint8Array(span.end - span.start);
+          else if (span.captureEnd > span.captureStart) capture = new Uint8Array(span.captureEnd - span.captureStart);
         }
         const absStart = Math.max(pos, span.start);
         const absEnd = Math.min(chunkEnd, span.end);
         if (absEnd > absStart) {
-          if (capture) {
+          if (span.frame) {
+            capture.set(chunk.subarray(absStart - pos, absEnd - pos), absStart - span.start);
+          } else if (capture) {
             const capA = Math.max(absStart, span.captureStart);
             const capB = Math.min(absEnd, span.captureEnd);
             if (capB > capA) capture.set(chunk.subarray(capA - pos, capB - pos), capA - span.captureStart);
           }
-          await writer.write(chunk.subarray(absStart - pos, absEnd - pos));
+          if (!span.frame) await writer.write(chunk.subarray(absStart - pos, absEnd - pos));
         }
         if (span.end <= chunkEnd) {
+          if (span.frame) {
+            // A legacy ZIP range can begin and end inside a compressed file.
+            const { size, from, to } = span.frame;
+            let at = 0;
+            for (const block of frameBlocks(capture, size)) {
+              const a = Math.max(0, from - at), b = Math.min(block.length, to - at);
+              if (b > a) await writer.write(block.subarray(a, b));
+              at += block.length;
+            }
+          }
           for (const item of span.after) {
             if (item.kind === 'raw') await writer.write(raw.subarray(item.at, item.at + item.length));
             else await writer.write(capture.subarray(item.start - span.captureStart, item.end - span.captureStart));
@@ -424,7 +455,7 @@ export function planStream(env, plan, raw, from, to, onMissing, window = DEFAULT
         } else if (got.obj.missing) {
           await onMissing(got.obj.missing);
           throw new Error('a stored pack is missing');
-        } else if (got.op.spans.length === 1 && !got.op.spans[0].after.length) {
+        } else if (got.op.spans.length === 1 && !got.op.spans[0].frame && !got.op.spans[0].after.length) {
           const before = got.op.spans[0].beforeRaw;
           if (before.length) {
             const w = writable.getWriter();

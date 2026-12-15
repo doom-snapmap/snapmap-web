@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
+  transferState, bindTransfer, commitTransfer, transferDownload,
   initializeRegistry, unitStatus, unitManifests, unitRow, unitServed, beginUnit, beginUnits, unitBlobs, commitUnitArchive, completeUnit, blobWanted,
   commitBlob, blobLocation, markBroken, purgeUnits, claimUnits, releaseClaim, releaseRef, releaseByKey,
   publisherSeen, forgetKey, blockUnit, unblockUnit, uploadSession, openUpload, recordPart,
@@ -27,12 +28,19 @@ export class UnitRegistry extends DurableObject {
   unitServed(hash, withBlobs) { return unitServed(this.s, hash, withBlobs, Date.now()); }
   beginUnit(u) { return beginUnit(this.s, u, Date.now()); }
   beginUnits(request) { return beginUnits(this.s, request, Date.now()); }
+  transferState(id, key) { return transferState(this.s, id, key, Date.now()); }
+  bindTransfer(id, key, spec) { return bindTransfer(this.s, id, key, spec, Date.now()); }
+  commitTransfer(id, key, packs) { return commitTransfer(this.s, id, key, packs, Date.now()); }
+  transferDownload(hashes, exclude) { return transferDownload(this.s, hashes, exclude, Date.now()); }
   unitBlobs(hash) { return unitBlobs(this.s, hash); }
   commitUnitArchive(hash, object, size, blobs) { return commitUnitArchive(this.s, hash, object, size, blobs, Date.now()); }
   completeUnit(hash) { return completeUnit(this.s, hash, Date.now()); }
   blobWanted(sha, size) { return blobWanted(this.s, sha, size); }
   commitBlob(sha, size, crc, object) { return commitBlob(this.s, sha, size, crc, object, Date.now()); }
   blobLocation(sha) { return blobLocation(this.s, sha); }
+  rememberCRC(sha, object, crc) {
+    this.s.sql.exec('UPDATE blob SET crc=? WHERE sha=? AND crc=-1 AND pack=(SELECT id FROM pack WHERE object=?)', crc, sha, object);
+  }
   markBroken(object) { return markBroken(this.s, object, Date.now()); }
   purgeUnits(limit) { return purgeUnits(this.s, Date.now(), limit, stagingDelayMs(this.env)); }
   compactionPlan(limit, only) { return compactionPlan(this.s, limit, only); }

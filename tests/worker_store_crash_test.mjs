@@ -258,3 +258,40 @@ test('edge-cached blobs and archives still consult moderation on every hit', asy
   await expect(await block(false,5),[200]);
   for(const route of routes) assert.equal((await request(route)).status,200);
 });
+
+for (const point of ['before registry.commitTransfer', 'after registry.commitTransfer']) {
+  test('batched commit interrupted ' + point + ' is atomic and repeatable', async () => {
+    const files = [Buffer.from(caseId()), Buffer.from(caseId())];
+    const units = files.map((data, i) => makeUnit({ 'entities/x.decl': data }, { kind: 'entity', name: 'transfer-' + i }));
+    const planPath = '/mods/upload-plan', commitPath = '/mods/upload-commit';
+    const { plan } = await expect(await send(planPath, 'POST', {
+      units: units.map(u => ({ hash: u.hash, manifest: u.manifest.toString() }))
+    }), [200]);
+    const objects = files.map(data => {
+      const part = { size: data.length, sha256: sha(data) };
+      return { ...part, parts: [part], entries: [{ offset: 0, codec: 'raw', raw_sha256: part.sha256, stored_sha256: part.sha256,
+        raw_size: part.size, stored_size: part.size }] };
+    });
+    const { puts } = await expect(await send(planPath, 'POST', { plan, objects }), [200]);
+    const receipts = [];
+    for (const [i, target] of puts.entries()) {
+      const result = await request(new URL(target.url).pathname, {
+        method: 'PUT', body: files[i], headers: { 'Content-Length': String(files[i].length),
+          'x-cut': 'before registry.touchUpload' }
+      });
+      assert.equal(result.status, 200, await result.text());
+      receipts.push({ etag: result.headers.get('etag'), receipt: result.headers.get('x-transfer-receipt') });
+    }
+    const commit = headers => send(commitPath, 'POST', { plan, receipts }, headers);
+    await cut(await commit({ 'x-cut': point }));
+    const snapshot = async () => (await expect(await send('/mods/download-plan', 'POST', {
+      units: units.map(u => u.hash)
+    }), [200])).units.map(u => u.state);
+    assert.deepEqual(await snapshot(), Array(2).fill(point.startsWith('before') ? 'missing' : 'held'));
+    // Even a simulated stale R2 listing may not delete a still-leased object.
+    await expect(await request('/purge'), [200]);
+    await expect(await commit(), [200]);
+    assert.deepEqual(await snapshot(), ['held', 'held']);
+    await s2();
+  });
+}

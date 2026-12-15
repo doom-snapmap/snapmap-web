@@ -26,9 +26,90 @@ readable by hash without a session. Workshop accesses the store through three
 operations in `mods_store.js` to read held manifests, replace its own claims
 and apply or remove blob sanctions.
 
+### Batched transfers
+
+Map publishers and Workshop authors use the same protocol. A plan applies
+to one signing key. Use the version 1 signature below for the three write
+requests. The unit address remains the SHA-256 of the exact format-2 manifest.
+
+1. Send `POST /mods/upload-plan` with `{"units":[{"hash":"...","manifest":"..."}]}`.
+   The manifest is a UTF-8 JSON string. The response names a `plan`, the
+   already `held` unit hashes and the distinct `missing` file hashes. Assemble
+   only those files. With none missing, go straight to commit.
+2. Send the same route `{"plan":"...","objects":[...]}`. Each object has
+   `size`, `sha256`, `parts` (each with `size` and `sha256`) and `entries`.
+   Each entry specifies `offset`, `codec` (`raw` or `zstd`), `raw_size`,
+   `raw_sha256`, `stored_size` and `stored_sha256`. Offsets are absolute
+   within the stored object. Entries cover the object once in order.
+   A pack up to 32 MiB uses one part. A larger object contains one file
+   with 32 MiB parts and a possibly shorter last part. A large compressed
+   file has an ordered `frames` array on its entry. Each frame gives
+   `raw_size` (16 MiB except the tail), `stored_size` and `stored_sha256`.
+   The concatenated frames have one stored hash and may cross PUT part
+   boundaries. The store charges the missing stored bytes once and assigns
+   immutable random keys.
+3. Send the returned `puts` concurrently. The order in the array is object
+   order then part order. PUT the exact `size` as `Content-Length` and the
+   standard Base64 digest of those bytes as `x-amz-checksum-sha256`.
+   Keep the ETag and, when present, `X-Transfer-Receipt`. On a transient
+   failure retry just that request.
+4. Send `POST /mods/upload-commit` with
+   `{"plan":"...","receipts":[{"etag":"...","receipt":"..."}]}` in the same
+   order. Use an empty receipt string for direct PUTs. The store checks
+   the results, completes multipart uploads and validates the stored and
+   decoded hashes of packed members before adopting their locations together.
+   A successful retry returns the same `{"held":true}`. Publish the claim
+   as usual. Plans expire after a day. Unclaimed content stays staged for
+   the ordinary upload window.
+
+`POST /mods/download-plan` takes `{"units":["..."],"exclude":["..."]}`.
+The optional exclusions are known raw file hashes. The equivalent single
+unit route is `GET /mods/unit/<hash>/download-plan`. The response carries
+`units` with each hash, state and held manifest, and `ranges` with the object
+key, `offset`, `size`, signed `url` and member `entries`. Request exactly
+`Range: bytes=offset-(offset+size-1)`, using the calculated decimal bounds.
+Expect HTTP 206. Each raw stripe repeats the whole entry descriptor and
+includes a slice `sha256` when available. Each indexed compressed frame
+gets its own range, stored length, offset and digest. Its entry keeps
+the file's raw hash and total size and specifies the destination in
+`raw_offset` and the decoded length in `frame_size`.
+Verify the manifest and all raw file hashes before using a file. Multipart
+checksums authenticate the parts individually. They cannot establish a
+whole-file SHA-256 independently of the publisher. The receiving client
+checks the complete staged file. A legacy reader triggers a whole-file
+check and caches the ZIP CRC on first use.
+
+Direct transfers require all three Worker secrets `R2_ACCOUNT_ID`,
+`R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`. The optional `R2_MODS_BUCKET`
+must match the MODS binding (default `snapmap-plus-mods`). The operations
+helper reports the selected mode in `status`. Its `secret` command tests
+a signed bucket HEAD before uploading one setting. It takes companion
+values from the process environment or secure prompts. A successful HEAD
+checks bucket access only. Verify checksum rejection and multipart
+completion on a disposable staging bucket before enabling direct transfers.
+
+Without the tuple, the Worker issues signed streaming tickets. Set
+`MODS_TRANSFER_KEY` to a random secret to manage rotation. Otherwise the
+Worker uses a separate key derived from `MODS_ADDRESS_KEY` when available,
+or creates a private key in the MODS bucket under `internal/`. The local
+stack and tests need no production credentials. Links are bearer grants
+valid for 15 minutes. Moderation applies to new plans and commits. Previously
+issued URLs can remain usable through expiry. Keep URLs out of logs.
+The Worker caches complete immutable slices internally and answers the
+client with the corresponding range. The slice size stays bounded regardless
+of the size of the release.
+
+Raw ZIP packs and loose blobs already in the store keep their existing
+addresses and offsets. The additive schema-8 columns default to raw
+semantics. The legacy archive route decodes compressed members using
+[fzstd 0.1.1](https://github.com/101arrowz/fzstd) with a local block
+iterator (license in `api/vendor/fzstd.LICENSE`). Shared-pack compaction
+copies the stored frames unchanged. HTTP 404 on a plan route tells a new
+client to use the legacy routes below.
+
 ### Publishing and recovering a map claim
 
-1. Send the format-2 manifest to `POST /mods/unit/<hash>/begin`. The response
+1. For legacy uploads, send the format-2 manifest to `POST /mods/unit/<hash>/begin`. The response
    gives `held: true` or the missing blob hashes, part size and request bound.
    Upload missing files to `PUT /mods/unit/<hash>/archive` in stored ZIPs
    with the original `unit.json`. Upload larger files through signed multipart
@@ -66,7 +147,7 @@ Sign five UTF-8 fields joined with LF in this order.
 4. Name header or empty string
 5. Lowercase hex SHA-256 of the body
 
-Each multipart PUT signs the part bytes and includes `X-Blob-Size`,
+Each legacy multipart PUT signs the part bytes and includes `X-Blob-Size`,
 `Content-Length` and `Content-Type: application/octet-stream`. The joined file
 is checked again at completion. Account and Workshop device signatures include
 a timestamp and use the separate version 2 message described in the
@@ -137,7 +218,7 @@ object limit, range reads and masked archives stream directly from R2.
 
 ### Limits
 
-A single archive PUT accepts 95 MiB. A multipart PUT accepts up to 16 MiB,
+A single archive PUT accepts 95 MiB. A legacy multipart PUT accepts up to 16 MiB,
 and a multipart upload holds up to 10,000 parts. Manifests and claim bodies
 are limited to 16 MiB. `WRITE_QUOTAS` meters signed writes by publishing key
 and hashed client address. The hourly limits are 1,024 begins, 20,000 reads
@@ -147,7 +228,7 @@ HTTP 429 with `Retry-After`.
 
 The hard caps are 200 GiB uploaded per address per UTC day and 20 GiB of
 distinct claimed unit bytes per publishing key, including manifest lengths.
-Every signed part transmission spends its actual length, including retries.
+Every legacy signed part transmission spends its actual length, including retries.
 The registry checks the receiving key's usage during a claim transfer.
 Hard-cap refusals answer HTTP 403 with `error: "quota"`, `claimedBytes`,
 `projectedBytes` and `limitBytes`. Local tests override the caps with

@@ -56,6 +56,14 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS blob (sha TEXT PRIMARY KEY, size INTEGER NOT NULL, ' +
     'crc INTEGER NOT NULL, pack INTEGER NOT NULL, at INTEGER NOT NULL, hlen INTEGER NOT NULL, hdr TEXT NOT NULL, ' +
     'broken INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID',
+  // Additive schema 8 metadata. A transfer owns the lease until the commit, even
+  // if a separate map drops the last existing claim between plan and commit.
+  'CREATE TABLE IF NOT EXISTS transfer (id TEXT PRIMARY KEY, publisher TEXT NOT NULL, expires INTEGER NOT NULL, state TEXT NOT NULL) WITHOUT ROWID',
+  'CREATE TABLE IF NOT EXISTS transfer_unit (id TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY(hash,id)) WITHOUT ROWID',
+  'CREATE INDEX IF NOT EXISTS transfer_id ON transfer_unit(id)',
+  'CREATE TABLE IF NOT EXISTS transfer_object (object TEXT PRIMARY KEY, id TEXT NOT NULL, upload TEXT) WITHOUT ROWID',
+  'CREATE INDEX IF NOT EXISTS transfer_object_id ON transfer_object(id)',
+  'CREATE TABLE IF NOT EXISTS transfer_spec (id TEXT NOT NULL, seq INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(id,seq)) WITHOUT ROWID',
   /* A pack: an R2 object of blobs. live counts the blob rows pointing into it. */
   'CREATE TABLE IF NOT EXISTS pack (id INTEGER PRIMARY KEY, object TEXT NOT NULL UNIQUE, size INTEGER NOT NULL, ' +
     'live INTEGER NOT NULL, live_bytes INTEGER NOT NULL, created INTEGER NOT NULL)',
@@ -137,6 +145,15 @@ function tableColumns(storage, table) {
   return new Set(rows(storage, 'PRAGMA table_info(' + table + ')').map(row => row.name));
 }
 
+function ensureRegistryTables(storage) {
+  for (const statement of SCHEMA) storage.sql.exec(statement);
+  const columns = tableColumns(storage, 'blob');
+  // Existing rows are always raw, with stored size and digest equal to the canonical ones.
+  for (const [name, type] of [['codec', 'TEXT'], ['stored_size', 'INTEGER'], ['stored_sha256', 'TEXT'], ['part_sha256', 'TEXT'], ['frames', 'TEXT']]) {
+    if (!columns.has(name)) storage.sql.exec('ALTER TABLE blob ADD COLUMN ' + name + ' ' + type);
+  }
+}
+
 export function initializeRegistry(storage) {
   return storage.transactionSync(() => {
     const tables = rows(storage, "SELECT name FROM sqlite_master WHERE type = 'table'")
@@ -153,7 +170,7 @@ export function initializeRegistry(storage) {
       if (!tableColumns(storage, 'map_claim').has('state')) {
         storage.sql.exec("ALTER TABLE map_claim ADD COLUMN state TEXT NOT NULL DEFAULT 'active'");
       }
-      for (const statement of SCHEMA) storage.sql.exec(statement);
+      ensureRegistryTables(storage);
       // Earlier registries reused unclaimed_at for begin, retry and release. A final release
       // stamped the claim and its units with the same clock reading in one transaction.
       // Preserve pending uploads, original begins and renewals without a matching release.
@@ -164,7 +181,7 @@ export function initializeRegistry(storage) {
       return true;
     }
     if (tables.length && version?.value !== String(SCHEMA_VERSION)) throw new Error('Unexpected unit registry schema');
-    for (const statement of SCHEMA) storage.sql.exec(statement);
+    ensureRegistryTables(storage);
     if (!version) storage.sql.exec("INSERT INTO store_meta (key, value) VALUES ('schema', ?)", String(SCHEMA_VERSION));
     return false;
   });
@@ -197,6 +214,7 @@ export function unnamedObjects(storage, keys) {
   return keys.filter(key => !(
     one(storage, 'SELECT 1 AS hit FROM pack WHERE object = ?', key) ||
     one(storage, 'SELECT 1 AS hit FROM upload WHERE object = ?', key) ||
+    one(storage, 'SELECT 1 AS hit FROM transfer_object WHERE object = ?', key) ||
     one(storage, 'SELECT 1 AS hit FROM unit WHERE manifest_object = ?', key) ||
     one(storage, 'SELECT 1 AS hit FROM dead WHERE object = ?', key) ||
     one(storage, 'SELECT 1 AS hit FROM dead_later WHERE object = ?', key)));
@@ -259,7 +277,7 @@ function dropUnnamedBlobs(storage, shas, now, tally = null) {
   const left = new Map();
   for (const sha of new Set(shas)) {
     if (one(storage, 'SELECT 1 AS hit FROM unit_blob WHERE sha = ? LIMIT 1', sha)) continue;
-    const blob = one(storage, 'SELECT pack, size, hlen FROM blob WHERE sha = ?', sha);
+    const blob = one(storage, 'SELECT pack, coalesce(stored_size,size) AS size, hlen FROM blob WHERE sha = ?', sha);
     if (!blob) continue;
     storage.sql.exec('DELETE FROM blob WHERE sha = ?', sha);
     leaving(left, blob.pack, blob.size, blob.hlen);
@@ -278,8 +296,11 @@ function missingOf(storage, unitId) {
 function promote(storage, shas, now) {
   const held = [];
   const seen = new Set();
-  for (const sha of new Set(shas)) {
-    for (const r of rows(storage, "SELECT u.id AS id, u.hash AS hash FROM unit_blob x JOIN unit u ON u.id = x.unit WHERE x.sha = ? AND u.state = 'pending'", sha)) {
+  const unique = [...new Set(shas)];
+  for (let i = 0; i < unique.length; i += SQL_VARS_MAX) {
+    const chunk = unique.slice(i, i + SQL_VARS_MAX);
+    for (const r of rows(storage, "SELECT DISTINCT u.id AS id, u.hash AS hash FROM unit_blob x JOIN unit u ON u.id = x.unit " +
+      "WHERE x.sha IN (" + placeholders(chunk.length) + ") AND u.state = 'pending'", ...chunk)) {
       if (seen.has(r.id)) continue;
       seen.add(r.id);
       if (!isBlocked(storage, r.hash) && !missingOf(storage, r.id).length) {
@@ -306,17 +327,18 @@ function recordPack(storage, object, size, blobs, now) {
   for (const b of blobs) {
     if (!HEX64.test(b.sha) || !Number.isSafeInteger(b.size) || !Number.isSafeInteger(b.at) || !Number.isSafeInteger(b.hlen) ||
         !Number.isSafeInteger(b.crc) || typeof b.hdr !== 'string') throw new Error('bad blob');
-    const blob = one(storage, 'SELECT broken, pack, size, hlen FROM blob WHERE sha = ?', b.sha);
-    if (blob && !blob.broken) { slack += b.hlen + b.size; continue; }   // held already: its copy here is slack
+    const blob = one(storage, 'SELECT broken, pack, coalesce(stored_size,size) AS size, hlen FROM blob WHERE sha = ?', b.sha);
+    const stored = b.stored_size ?? b.size;
+    if (blob && !blob.broken) { slack += b.hlen + stored; continue; }   // held already: its copy here is slack
     if (blob) {
-      storage.sql.exec('UPDATE blob SET size = ?, crc = ?, pack = ?, at = ?, hlen = ?, hdr = ?, broken = 0 WHERE sha = ?',
-        b.size, b.crc, packId, b.at, b.hlen, b.hdr, b.sha);
+      storage.sql.exec('UPDATE blob SET size = ?, crc = ?, pack = ?, at = ?, hlen = ?, hdr = ?, broken = 0, codec = ?, stored_size = ?, stored_sha256 = ?, part_sha256 = ?, frames = ? WHERE sha = ?',
+        b.size, b.crc, packId, b.at, b.hlen, b.hdr, b.codec ?? null, stored, b.stored_sha256 ?? b.sha, b.part_sha256 ?? null, b.frames ?? null, b.sha);
       leaving(left, blob.pack, blob.size, blob.hlen);
     } else {
-      storage.sql.exec('INSERT INTO blob (sha, size, crc, pack, at, hlen, hdr) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        b.sha, b.size, b.crc, packId, b.at, b.hlen, b.hdr);
+      storage.sql.exec('INSERT INTO blob (sha, size, crc, pack, at, hlen, hdr, codec, stored_size, stored_sha256, part_sha256, frames) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        b.sha, b.size, b.crc, packId, b.at, b.hlen, b.hdr, b.codec ?? null, stored, b.stored_sha256 ?? b.sha, b.part_sha256 ?? null, b.frames ?? null);
     }
-    live++; liveBytes += b.size;
+    live++; liveBytes += stored;
     added.push(b.sha);
   }
   discard.push(...unlinkFromPacks(storage, left, now));
@@ -352,7 +374,7 @@ export function compactionPlan(storage, limit, only = null) {
     'HAVING max(b.broken) = 0 AND count(*) = p.live ORDER BY s.pack LIMIT ?', ...(only || []), limit);
   if (!packs.length) return [];
   const blobs = new Map(packs.map(p => [p.id, []]));
-  for (const b of rows(storage, 'SELECT sha, pack, at, hlen, size, broken FROM blob WHERE pack IN (' + packs.map(() => '?').join(', ') +
+  for (const b of rows(storage, 'SELECT sha, pack, at, hlen, coalesce(stored_size,size) AS size, broken FROM blob WHERE pack IN (' + packs.map(() => '?').join(', ') +
     ') ORDER BY pack, at', ...packs.map(p => p.id))) {
     blobs.get(b.pack).push({ sha: b.sha, at: b.at, hlen: b.hlen, size: b.size });
   }
@@ -388,12 +410,17 @@ export function switchPack(storage, { pack, object, newObject, newSize, blobs },
 
 /* Where a blob's bytes are, for GET /mods/blob/<sha>: { object, at, size, crc }, or null when it is
  * not held or no held unit names it. */
+function encoding(row) {
+  return row.codec ? { codec: row.codec, stored_size: row.stored_size, stored_sha256: row.stored_sha256,
+    ...(row.frames && { frames: JSON.parse(row.frames) }) } : {};
+}
+
 export function blobLocation(storage, sha) {
   if (!HEX64.test(sha)) return null;
   if (one(storage, 'SELECT 1 FROM blocked_blob WHERE sha = ?', sha)) return { blocked: true };
-  const r = one(storage, "SELECT b.size AS size, b.crc AS crc, b.at AS at, b.hlen AS hlen, p.object AS object FROM blob b JOIN pack p ON p.id = b.pack " +
+  const r = one(storage, "SELECT b.size AS size, b.crc AS crc, b.codec, b.stored_size, b.stored_sha256, b.frames, b.at AS at, b.hlen AS hlen, p.object AS object FROM blob b JOIN pack p ON p.id = b.pack " +
     "WHERE b.sha = ? AND b.broken = 0 AND EXISTS (SELECT 1 FROM unit_blob x JOIN unit u ON u.id = x.unit WHERE x.sha = b.sha AND u.state = 'held')", sha);
-  return r ? { object: r.object, at: r.at + r.hlen, size: r.size, crc: r.crc } : null;
+  return r ? { object: r.object, at: r.at + r.hlen, size: r.size, crc: r.crc, ...encoding(r) } : null;
 }
 
 /* ---------------- units ---------------- */
@@ -485,9 +512,9 @@ export function unitServed(storage, hash, withBlobs = false, now = null) {
     const out = { state: 'held', manifest: u.manifest, manifestObject: u.manifest_object, mlen: u.mlen, size: u.size };
     if (withBlobs) {
       out.blobs = {};
-      for (const r of rows(storage, 'SELECT b.sha AS sha, b.size AS size, b.crc AS crc, b.at AS at, b.hlen AS hlen, b.hdr AS hdr, p.object AS object ' +
+      for (const r of rows(storage, 'SELECT b.sha AS sha, b.size AS size, b.crc AS crc, b.codec, b.stored_size, b.stored_sha256, b.frames, b.at AS at, b.hlen AS hlen, b.hdr AS hdr, p.object AS object ' +
         'FROM unit_blob x JOIN blob b ON b.sha = x.sha JOIN pack p ON p.id = b.pack WHERE x.unit = ?', u.id)) {
-        out.blobs[r.sha] = { object: r.object, at: r.at + r.hlen, size: r.size, crc: r.crc, hlen: r.hlen, hdr: r.hdr };
+        out.blobs[r.sha] = { object: r.object, at: r.at + r.hlen, size: r.size, crc: r.crc, ...encoding(r), hlen: r.hlen, hdr: r.hdr };
       }
     }
     return out;
@@ -723,8 +750,121 @@ export function beginUnits(storage, request, now) {
     }
 
     for (const [key, hashes] of assertedByKey) touchAssertedForUnits(storage, hashes, key, now);
+    if (spec.transfer && !Object.values(out).some(r => r.blocked || r.conflict)) {
+      const { id, scripts } = spec.transfer;
+      storage.sql.exec("INSERT INTO transfer VALUES (?,?,?,'planned')", id, publisher.key, now + DAY_MS);
+      for (const hash of unitHashes) storage.sql.exec('INSERT INTO transfer_unit VALUES (?,?)', id, hash);
+      if (unitHashes.every(hash => out[hash].held)) storage.sql.exec("UPDATE transfer SET state='ready' WHERE id=?", id);
+      saveSpec(storage, id, { scripts });
+    }
     const bound = publisher ? recordPublisherSeen(storage, publisher.key, publisher.name || '', publisher.folded || '', now) : null;
     return { units: out, discard: bury(storage, allDiscard, now), ...(bound ? { publisher: bound } : {}) };
+  });
+}
+
+// Retain the frozen server-selected keys and part layout across isolate restarts.
+// Keep each SQLite row well below the 2 MB per-row limit. Only ASCII identifiers,
+// offsets, sizes and digests are in these records.
+function saveSpec(storage, id, spec) {
+  storage.sql.exec('DELETE FROM transfer_spec WHERE id=?', id);
+  const data = JSON.stringify(spec);
+  for (let start = 0; start < data.length; start += 512 * 1024) {
+    storage.sql.exec('INSERT INTO transfer_spec VALUES (?,?,?)', id, start, data.slice(start, start + 512 * 1024));
+  }
+}
+
+function batchState(storage, id, key, now) {
+  const batch = one(storage, 'SELECT state FROM transfer WHERE id=? AND publisher=? AND expires>?', id, key, now);
+  if (!batch) return { gone: true };
+  if (batch.state === 'committed') return { committed: true };
+  const units = rows(storage, 'SELECT l.hash,u.id FROM transfer_unit l LEFT JOIN unit u ON u.hash=l.hash WHERE l.id=?', id);
+  const removed = units.filter(u => isBlocked(storage, u.hash)).map(u => u.hash);
+  if (removed.length) return { removed };
+  if (!units.length || units.some(u => !u.id)) return { gone: true };
+  const missing = rows(storage, 'SELECT DISTINCT x.sha,x.size FROM transfer_unit l JOIN unit u ON u.hash=l.hash ' +
+    'JOIN unit_blob x ON x.unit=u.id LEFT JOIN blob b ON b.sha=x.sha AND b.size=x.size AND b.broken=0 ' +
+    'WHERE l.id=? AND b.sha IS NULL', id);
+  return { state: batch.state, units, missing };
+}
+
+export function transferState(storage, id, key, now) {
+  const state = batchState(storage, id, key, now);
+  if (!state.units) return state;
+  const spec = rows(storage, 'SELECT data FROM transfer_spec WHERE id=? ORDER BY seq', id);
+  return { ...state, ...JSON.parse(spec.map(row => row.data).join('')) };
+}
+
+export function bindTransfer(storage, id, key, spec, now) {
+  return storage.transactionSync(() => {
+    const state = batchState(storage, id, key, now);
+    if (state.state !== 'planned') return state.removed ? state : { gone: true };
+    const needed = new Map(state.missing.map(row => [row.sha, row.size]));
+    for (const { entries } of spec.objects) {
+      for (const e of entries) {
+        if (needed.get(e.raw_sha256) !== e.raw_size) return { changed: true };
+        needed.delete(e.raw_sha256);
+      }
+    }
+    if (needed.size) return { changed: true };
+    for (const o of spec.objects) {
+      storage.sql.exec('INSERT INTO transfer_object VALUES (?,?,?)', o.object, id, o.uploadId ?? null);
+    }
+    saveSpec(storage, id, spec);
+    storage.sql.exec("UPDATE transfer SET state='bound' WHERE id=?", id);
+    return { ok: true };
+  });
+}
+
+// The Worker has checked the objects, and sends only its verified locations. A
+// release, repair, or moderation change can still have raced those R2 operations.
+export function commitTransfer(storage, id, key, packs, now) {
+  return storage.transactionSync(() => {
+    const state = batchState(storage, id, key, now);
+    if (!state.units) return state;
+    const provided = new Map(packs.flatMap(p => p.blobs.map(b => [b.sha, b.size])));
+    if (state.missing.some(b => provided.get(b.sha) !== b.size)) return { changed: true };
+    const discard = [], added = [];
+    for (const { object, size, blobs } of packs) {
+      checkObject(object);
+      const result = recordPack(storage, object, size, blobs, now);
+      for (const sha of result.added) added.push(sha);
+      discard.push(...result.discard);
+    }
+    for (const unit of state.units) {
+      if (missingOf(storage, unit.id).length) throw new Error('Incomplete batch');
+      storage.sql.exec("UPDATE unit SET state='held', unclaimed_at=? WHERE id=?", now, unit.id);
+    }
+    promote(storage, added, now);
+    storage.sql.exec('DELETE FROM transfer_unit WHERE id=?', id);
+    storage.sql.exec('DELETE FROM transfer_object WHERE id=?', id);
+    storage.sql.exec('DELETE FROM transfer_spec WHERE id=?', id);
+    storage.sql.exec("UPDATE transfer SET state='committed' WHERE id=?", id);
+    return { committed: true, discard };
+  });
+}
+
+// One consistent snapshot for the entire join, including every shared blob just once.
+export function transferDownload(storage, hashes, exclude, now) {
+  const list = hashList(hashes);
+  const skip = new Set(hashList(exclude));
+  return storage.transactionSync(() => {
+    const units = [], entries = [];
+    for (const hash of list) {
+      if (isBlocked(storage, hash)) { units.push({ hash, state: 'removed' }); continue; }
+      const u = one(storage, "SELECT id,manifest,manifest_object,last_wanted FROM unit WHERE hash=? AND state='held'", hash);
+      if (!u || missingOf(storage, u.id).length) { units.push({ hash, state: 'missing' }); continue; }
+      touchWanted(storage, u.id, u.last_wanted, now);
+      units.push({ hash, state: 'held', manifest: u.manifest, manifestObject: u.manifest_object });
+      for (const r of rows(storage, 'SELECT b.sha,b.size,b.codec,b.stored_size,b.stored_sha256,b.part_sha256,b.frames,b.hlen,b.at+b.hlen AS start,' +
+        'p.object,p.size AS total FROM unit_blob x JOIN blob b ON b.sha=x.sha JOIN pack p ON p.id=b.pack WHERE x.unit=?', u.id)) {
+        if (skip.has(r.sha)) continue;
+        skip.add(r.sha);
+        entries.push({ object: r.object, total: r.total, header: r.hlen, parts: r.part_sha256 && JSON.parse(r.part_sha256),
+          frames: r.frames && JSON.parse(r.frames), raw_sha256: r.sha, raw_size: r.size, codec: r.codec ?? 'raw',
+          stored_sha256: r.stored_sha256 ?? r.sha, stored_size: r.stored_size ?? r.size, offset: r.start });
+      }
+    }
+    return { units, entries };
   });
 }
 
@@ -808,6 +948,7 @@ function dropUnit(storage, u, now, tally = null) {
 
 // The same holds apply to the last-claim transaction and to its recovery path.
 const REAPABLE = 'claims=0 AND NOT EXISTS (SELECT 1 FROM blocked WHERE hash=unit.hash) ' +
+  'AND NOT EXISTS (SELECT 1 FROM transfer_unit l JOIN transfer t ON t.id=l.id WHERE l.hash=unit.hash AND t.expires>?) ' +
   'AND NOT EXISTS (SELECT 1 FROM moderation_hold h WHERE h.unit=unit.hash) ' +
   'AND NOT EXISTS (SELECT 1 FROM unit_blob x JOIN blocked_blob b ON b.sha=x.sha WHERE x.unit=unit.id) ' +
   'AND NOT EXISTS (SELECT 1 FROM unit_blob x JOIN upload a ON a.sha=x.sha AND a.size=x.size ' +
@@ -816,8 +957,11 @@ const REAPABLE = 'claims=0 AND NOT EXISTS (SELECT 1 FROM blocked WHERE hash=unit
 /* Expired staging and released units whose holds have cleared. */
 export function purgeUnits(storage, now, limit, delay = DAY_MS) {
   return storage.transactionSync(() => {
+    storage.sql.exec('DELETE FROM transfer_unit WHERE id IN (SELECT id FROM transfer WHERE expires<=?)', now);
+    storage.sql.exec('DELETE FROM transfer_spec WHERE id IN (SELECT id FROM transfer WHERE expires<=?)', now);
+    storage.sql.exec('DELETE FROM transfer WHERE expires<=?', now);
     const doomed = rows(storage, 'SELECT id, manifest_object FROM unit WHERE ' + REAPABLE +
-      ' AND (unclaimed_at IS NULL OR unclaimed_at<=?) ORDER BY unclaimed_at LIMIT ?', now - UPLOAD_IDLE_MS, now - delay, limit);
+      ' AND (unclaimed_at IS NULL OR unclaimed_at<=?) ORDER BY unclaimed_at LIMIT ?', now, now - UPLOAD_IDLE_MS, now - delay, limit);
     const objects = [];
     const tally = { blobs: 0, packs: 0 };
     for (const u of doomed) objects.push(...dropUnit(storage, u, now, tally));
@@ -837,7 +981,7 @@ function cleanupBatch() {
 
 function reapReleased(storage, hash, now, cleanup) {
   const u = one(storage, 'SELECT id, manifest_object FROM unit WHERE hash=? AND unclaimed_at IS NULL AND ' +
-    REAPABLE, hash, now - UPLOAD_IDLE_MS);
+    REAPABLE, hash, now, now - UPLOAD_IDLE_MS);
   if (u) cleanup.objects.push(...dropUnit(storage, u, now, cleanup));
 }
 
@@ -918,6 +1062,17 @@ export function claimUnits(storage, { ref, units, secretHash, rev, key = null, i
     const claim = found ? found.id : id;
     const after = new Set(kept);
     const today = utcDayStart(now);
+    // Map planning can proceed directly to a claim if all units are held.
+    // End only that publisher's ready leases. Uploading batches keep theirs.
+    if (key) {
+      for (const hash of after) storage.sql.exec("DELETE FROM transfer_unit WHERE hash=? AND EXISTS " +
+        "(SELECT 1 FROM transfer WHERE id=transfer_unit.id AND publisher=? AND state='ready')", hash, key);
+    }
+    // A completed plan renews staging until the matching publication
+    // (including an unchanged claim) confirms that the unit is protected.
+    for (const hash of after) {
+      if (before.has(hash)) storage.sql.exec('UPDATE unit SET unclaimed_at=NULL WHERE hash=? AND unclaimed_at IS NOT NULL', hash);
+    }
     if (same && found.key === key && !workshop) {
       // An exact-set retry acknowledges the current revision, including after other PCs advanced it.
       storage.sql.exec('UPDATE map_claim SET last_asserted = ? WHERE id = ? AND (last_asserted IS NULL OR last_asserted < ?)', today, claim, today);
@@ -1159,6 +1314,14 @@ export function abandonUploads(storage, now, limit) {
     const doomed = rows(storage, 'SELECT sha, size, object, upload FROM upload WHERE updated <= ? ORDER BY updated LIMIT ?',
       now - UPLOAD_IDLE_MS - 1, limit);
     for (const { sha, size } of doomed) storage.sql.exec('DELETE FROM upload WHERE sha = ? AND size = ?', sha, size);
+    // Expiry drops the lease before a key can be reclaimed. The same purge
+    // aborts open multipart sessions and clears uncommitted single PUTs.
+    const expired = rows(storage, 'SELECT object,upload FROM transfer_object o WHERE NOT EXISTS ' +
+      '(SELECT 1 FROM transfer t WHERE t.id=o.id AND t.expires>?) LIMIT ?', now, limit - doomed.length);
+    for (const row of expired) {
+      storage.sql.exec('DELETE FROM transfer_object WHERE object=?', row.object);
+      doomed.push(row);
+    }
     return doomed.filter(({ object }) => !one(storage, 'SELECT 1 FROM pack WHERE object = ?', object)).map(({ object, upload }) => ({ object, upload }));
   });
 }
