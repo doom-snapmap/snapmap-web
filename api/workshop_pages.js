@@ -1,10 +1,10 @@
-import { escapeHtml as e, renderMarkdown } from './markdown.js';
+import { escapeHtml as e } from './markdown.js';
 import { SITE, avatar, htmlResponse, icon, renderPage, returnOf, tone } from './site_shell.js';
 
 // Mod Workshop pages: the public catalog (/workshop) and a listing (/workshop/<slug>).
 // extra carries the display-only data publicHtml loads on a cache miss (authors, media,
 // popular tags); the JSON API shapes in workshop.js never include it.
-const GUIDE = '/snapmap-plus-guide.html#publishing-a-map-that-uses-mods';
+const GUIDE = '/snapmap-plus-guide.html#using-the-workshop';
 const DATE = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', year: 'numeric', month: 'short', day: 'numeric' });
 const NUMBER = new Intl.NumberFormat('en');
 const SORTS = [
@@ -113,7 +113,6 @@ function card(m, cover) {
     (m.summary ? '<p class="wk-summary">' + e(m.summary) + '</p>' : '') +
     tagPills(m.tags, 3) +
     '</div><footer class="wk-card-foot">' +
-    (m.head_seq ? '<span class="st-badge st-badge-mono" title="Latest release">v' + Number(m.head_seq) + '</span>' : '') +
     '<span class="wk-stat" title="Subscribers">' +
     icon('users', 'ic-sm') +
     NUMBER.format(Number(m.subscribers) || 0) +
@@ -132,9 +131,9 @@ function emptyState(filtered) {
   return (
     '<div class="st-empty"><span class="st-empty-icon">' +
     icon('package') +
-    '</span><h2>No mods published yet</h2><p>The Workshop fills up as authors publish from Snapmap+. Be the first.</p><ol class="st-steps"><li>Open the Mods tab in Snapmap+ and create or import a mod.</li><li>Sign in, then choose Publish to Workshop and add a name, summary and tags.</li><li>Your mod appears here once its first release uploads.</li></ol><div class="st-actions"><a class="st-btn st-btn-secondary" href="' +
+    '</span><h2>No mods published yet</h2><p>The Workshop fills up as authors publish from Snapmap+. Be the first.</p><ol class="st-steps"><li>Open the Mods tab in Snapmap+ and create or import a mod.</li><li>Sign in, then choose Publish to Workshop and add a name, summary and tags.</li><li>Your mod appears here once it finishes uploading.</li></ol><div class="st-actions"><a class="st-btn st-btn-secondary" href="' +
     GUIDE +
-    '">Read the publishing guide</a></div></div>'
+    '">Read the Workshop guide</a></div></div>'
   );
 }
 function catalog(data, url, extra) {
@@ -220,60 +219,6 @@ function catalog(data, url, extra) {
 }
 
 /* ---------- listing ---------- */
-function roots(label, list, kind) {
-  if (!list.length) return '';
-  const pill = (x) => '<li><code class="wk-root">' + e(x) + '</code></li>';
-  const shown = list.slice(0, 12),
-    rest = list.slice(12);
-  return (
-    '<div class="wk-roots"><span class="wk-roots-label wk-roots-' +
-    kind +
-    '">' +
-    label +
-    '</span><div class="wk-roots-body"><ul class="wk-root-list">' +
-    shown.map(pill).join('') +
-    '</ul>' +
-    (rest.length
-      ? '<details class="wk-more"><summary>Show ' + rest.length + ' more</summary><ul class="wk-root-list">' + rest.map(pill).join('') + '</ul></details>'
-      : '') +
-    '</div></div>'
-  );
-}
-function history(releases, head) {
-  return releases
-    .map((r) => {
-      const breaking = r.removed_roots.length || r.changed_roots.length;
-      const notes = String(r.notes_md || '').trim() ? '<div class="st-md wk-notes">' + renderMarkdown(r.notes_md) + '</div>' : '';
-      const stateBadge =
-        r.state === 'live'
-          ? ''
-          : '<span class="st-badge ' + (r.state === 'removed' ? 'st-badge-danger' : '') + '">' + e(r.state) + '</span>';
-      return (
-        '<li class="wk-release' +
-        (r.seq === head ? ' is-head' : '') +
-        '"><div class="st-panel wk-rel-card"><div class="wk-rel-head"><h3 class="wk-rel-title">' +
-        e(r.label || 'Release ' + r.seq) +
-        '</h3><span class="st-badge st-badge-mono">#' +
-        Number(r.seq) +
-        '</span>' +
-        (r.seq === head ? '<span class="st-badge st-badge-accent">Latest</span>' : '') +
-        stateBadge +
-        (breaking ? '<span class="st-badge st-badge-warn">' + icon('alert') + 'Breaking changes</span>' : '') +
-        '</div><div class="st-meta"><span>' +
-        icon('calendar') +
-        when(r.created) +
-        '</span><span class="st-sep"></span><span>' +
-        icon('hard-drive') +
-        e(size(r.bytes)) +
-        '</span></div>' +
-        notes +
-        roots('Removed', r.removed_roots, 'removed') +
-        roots('Changed', r.changed_roots, 'changed') +
-        '</div></li>'
-      );
-    })
-    .join('');
-}
 function gallery(items, name, alwaysRender = false) {
   if (!items.length && !alwaysRender) return '';
   return (
@@ -470,11 +415,9 @@ function railActions(data, account, url, available, headRelease, isOwner, canMan
   const row = (label, value) => '<dt>' + label + '</dt><dd>' + value + '</dd>';
   const meta = available
     ? '<dl class="st-kv wk-kv">' +
-      row('Latest release', data.head_seq ? 'v' + Number(data.head_seq) : 'None') +
       (headRelease ? row('Size', e(size(headRelease.bytes))) : '') +
       row('Subscribers', NUMBER.format(Number(data.subscribers) || 0)) +
-      row('Updated', when(data.updated)) +
-      row('Min Snapmap+', headRelease && headRelease.product_min ? e(headRelease.product_min) : 'Any version') +
+      (headRelease && headRelease.product_min ? row('Min Snapmap+', e(headRelease.product_min)) : '') +
       (host
         ? row(
             'Homepage',
@@ -554,9 +497,9 @@ function manageDialog(data) {
         '>Unlisted — accessible only by direct link</option>' +
         '</select></div>' +
         '<div class="wk-manage-danger"><div><span class="st-label">Unpublish mod</span>' +
-        '<p class="st-hint">Deletes this listing, releases, screenshots and subscriptions. You keep the mod ID and can publish again at v1.</p></div>' +
+        '<p class="st-hint">Deletes this listing, files, screenshots and subscriptions. You keep the mod ID if you publish it again later.</p></div>' +
         '<button type="button" class="st-btn st-btn-danger st-btn-sm" data-unpublish>Unpublish mod</button></div>'
-      : '<p class="st-hint">This mod is unpublished. Publish a new release from Snapmap+ to list it again.</p>') +
+      : '<p class="st-hint">This mod is unpublished. Publish it again from Snapmap+ to relist it.</p>') +
     '</div>' +
     '<p class="st-status wk-manage-status" id="ws-manage-status" role="status" aria-live="polite"></p>' +
     '</div>' +
@@ -583,7 +526,7 @@ function listing(data, account, url, extra) {
     available && account && (isMod || (isOwner && !data.moderated))
   );
   const items = galleryItems(extra.media);
-  const head = data.releases.find((r) => r.seq === data.head_seq) || data.releases[0] || null;
+  const head = data.releases[0];
   const author = extra.author;
   const banner =
     data.state === 'removed'
@@ -611,9 +554,6 @@ function listing(data, account, url, extra) {
         '</span></span>'
     );
   }
-  if (available && data.head_seq) {
-    bylineParts.push('<span class="wk-byline-item mono">v' + Number(data.head_seq) + '</span>');
-  }
   if (available) {
     bylineParts.push('<span class="wk-byline-item">Updated ' + when(data.updated) + '</span>');
   }
@@ -628,19 +568,10 @@ function listing(data, account, url, extra) {
     '</header>';
   const readme =
     available && data.body_html
-      ? '<section class="st-panel wk-readme" aria-labelledby="ws-readme"><div class="st-panel-head"><h2 class="st-h3" id="ws-readme">README</h2></div><div class="st-panel-pad"><div class="st-md">' +
+      ? '<section class="wk-readme" aria-labelledby="ws-readme"><h2 class="st-h3" id="ws-readme">README</h2><div class="st-md">' +
         data.body_html +
-        '</div></div></section>'
+        '</div></section>'
       : '';
-  const releases = available
-    ? '<section class="wk-history" aria-labelledby="ws-history"><div class="st-section-head"><h2 class="st-h2" id="ws-history">Release history</h2><span class="st-count">' +
-      plural(data.releases.length, 'release') +
-      '</span></div>' +
-      (data.releases.length
-        ? '<ol class="wk-timeline">' + history(data.releases, data.head_seq) + '</ol>'
-        : '<div class="st-empty wk-empty-small"><p>No releases yet.</p></div>') +
-      '</section>'
-    : '';
   const galleryHtml = available || canManageMedia ? gallery(items, data.name, canManageMedia) : '';
   return (
     '<div class="st-wrap"><nav aria-label="Breadcrumb"><ol class="st-crumbs"><li><a href="/workshop">Workshop</a></li><li aria-hidden="true">' +
@@ -657,7 +588,6 @@ function listing(data, account, url, extra) {
     '<div class="wk-content">' +
     (canManageMedia ? mediaManager(data, items, url) : '') +
     readme +
-    releases +
     '</div></div></div>' +
     (canManageListing ? manageDialog(data) : '') +
     (account && !isOwner ? reportDialog(data) : '')

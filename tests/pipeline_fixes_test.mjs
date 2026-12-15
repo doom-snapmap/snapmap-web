@@ -146,7 +146,8 @@ test('publishing pipeline, API security, media lifecycle, and UX regressions on 
       assert.equal((await get('/workshop/')).status, 200);
     });
 
-    await t.test('collision/ upload, derivative resalted mod (spelled !== id), revert to N-1, and unfolded Download ZIP', async () => {
+    let drainingPack;
+    await t.test('collision/ upload, derivative resalted mod (spelled !== id), republish previous files, and unfolded Download ZIP', async () => {
       const modId = 'deriv001';
       const u1 = makeUnit(
         {
@@ -181,6 +182,10 @@ test('publishing pipeline, API security, media lifecycle, and UX regressions on 
       );
       await uploadUnit((p, init) => fetch(url + p, init), authorKey, u1);
       await uploadUnit((p, init) => fetch(url + p, init), authorKey, u2);
+      const packs = await stack.mf.getR2Bucket('MODS');
+      const original = await packs.list({ prefix: 'pack/' + u1.hash + '/' });
+      assert.equal(original.objects.length, 1);
+      drainingPack = original.objects[0].key;
 
       // Publish v1 with spelled='orig0001' !== modId='deriv001' and collision/ asset
       const r1 = await checked(
@@ -221,7 +226,12 @@ test('publishing pipeline, API security, media lifecycle, and UX regressions on 
       );
       assert.equal(r2Again.seq, 2);
 
-      // Revert back to u1 -> creates seq=3 and advances head_seq!
+      // Overwriting retired u1. The shared collision model survives, so only the
+      // old private decl needs to be reuploaded before publishing it as seq 3.
+      assert.equal((await signed(authorKey, 'POST', '/workshop/mods/' + modId + '/releases',
+        { unit: u1.hash, label: 'v1 revert' })).status, 409);
+      const restored = await uploadUnit((p, init) => fetch(url + p, init), authorKey, u1);
+      assert.deepEqual(restored.missing, [u1.list.find(f => f.path === 'entities/pillar.decl').sha256]);
       const r3 = await checked(
         await signed(authorKey, 'POST', '/workshop/mods/' + modId + '/releases', { unit: u1.hash, label: 'v1 revert' }),
         201
@@ -303,7 +313,7 @@ test('publishing pipeline, API security, media lifecycle, and UX regressions on 
       assert.equal(stalePc.subscriptions.find((s) => s.mod === modId).state, 'unsubscribed');
     });
 
-    await t.test('unpublish deletes the entire listing and both R2 payloads while preserving the salt owner', async () => {
+    await t.test('unpublish deletes the listing and live R2 packs while preserving the salt owner', async () => {
       const modId = 'deriv001';
       await checked(
         await signed(authorKey, 'PATCH', '/workshop/mods/' + modId, {
@@ -331,11 +341,16 @@ test('publishing pipeline, API security, media lifecycle, and UX regressions on 
       const units = (await db.prepare('SELECT DISTINCT unit FROM release WHERE mod=?').bind(modId).all()).results;
       const before = (await packs.list()).objects.map(o => o.key);
       const ours = k => units.some(r => k.startsWith('pack/' + r.unit + '/'));
-      assert.equal(before.filter(ours).length, 2);
+      // Compaction of the original shared model pack keeps its previous key
+      // for in-flight downloads. worker_purge_test covers the drain alarm.
+      assert.ok(before.includes(drainingPack));
+      assert.equal(before.filter(k => ours(k) && k !== drainingPack).length, 2);
       const deleted = await checked(await signed(authorKey, 'PATCH', '/workshop/mods/' + modId,
         { state: 'unpublished', name: 'Ignored field' }), 200);
       assert.deepEqual(deleted, { id: modId, state: 'unpublished', deleted: true });
-      assert.deepEqual((await packs.list()).objects.map(o => o.key), before.filter(k => !ours(k)));
+      assert.deepEqual((await packs.list()).objects.map(o => o.key), before.filter(k => !ours(k) || k === drainingPack));
+      const ns = await stack.mf.getDurableObjectNamespace('UNIT_REGISTRY');
+      assert.equal((await ns.get(ns.idFromName('registry')).stats()).deadLater, 1);
 
       // R2 MEDIA object and D1 media/release/listing payloads are wiped
       assert.equal(await mediaBucket.head(up.key), null, 'R2 screenshot object deleted on unpublish');

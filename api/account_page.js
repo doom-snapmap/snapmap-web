@@ -199,7 +199,6 @@ function modsSection(mods) {
           : '<a class="acct-row-title" href="/workshop/' + e(m.slug) + '">' + e(m.name) + '</a>') +
         stateBadge(m.state) +
         '</div><div class="st-meta">' +
-        (m.head_seq ? '<span class="mono">v' + Number(m.head_seq) + '</span><span class="st-sep" aria-hidden="true"></span>' : '') +
         '<span>' +
         subsLabel +
         '</span></div></div><div class="acct-row-side">' +
@@ -217,7 +216,7 @@ function modsSection(mods) {
       ? '<ul class="st-panel acct-list" id="mods-list">' + rows + '</ul>'
       : '<div class="st-empty acct-empty" id="mods-empty"><span class="st-empty-icon">' +
         icon('package') +
-        '</span><h3>No mods published yet</h3><p>Mods you publish from Snapmap+ appear here so you can manage screenshots, descriptions and visibility.</p><div class="st-actions"><a class="st-btn st-btn-secondary" href="/snapmap-plus-guide.html#publishing-a-map-that-uses-mods">Read the publishing guide</a></div></div>') +
+        '</span><h3>No mods published yet</h3><p>Mods you publish from Snapmap+ appear here so you can manage screenshots, descriptions and visibility.</p><div class="st-actions"><a class="st-btn st-btn-secondary" href="/snapmap-plus-guide.html#using-the-workshop">Read the Workshop guide</a></div></div>') +
     '</section>'
   );
 }

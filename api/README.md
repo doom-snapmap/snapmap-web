@@ -26,6 +26,21 @@ readable by hash without a session. Workshop accesses the store through three
 operations in `mods_store.js` to read held manifests, replace its own claims
 and apply or remove blob sanctions.
 
+Each Workshop listing has one live release. A publish protects the incoming
+unit and the current unit until a single D1 batch retires the old release,
+moves the head and charges only the unique bytes in that head. The same
+request then replaces the Workshop claim with the new unit alone. If the
+request stops between those steps, the scheduled reconciler finishes the
+claim change. Published maps keep their independent claims. Historical
+blob hashes remain in D1 so moderation can still cover a map that uses an
+older file. A takedown holds removed units until review. A successful
+restore brings back only the head.
+
+For existing catalogs, apply D1 migration `0006_workshop_single_release.sql`
+with this Worker update. It retires older live rows, corrects storage totals
+and flags affected claims for the next scheduled reconciliation. Rolling
+back the Worker cannot recover unclaimed files after cleanup.
+
 ### Batched transfers
 
 Map publishers and Workshop authors use the same protocol. A plan applies

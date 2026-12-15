@@ -108,6 +108,7 @@ async function versions() {
     blobs = new Map();
   const bucket = await mf.getR2Bucket('MODS');
   let physical = 0,
+    prior,
     map,
     archive;
   const mapPath = () => '/mods/unit/' + map.hash + '/archive';
@@ -117,11 +118,23 @@ async function versions() {
     assert.equal(result.seq, version);
     const needed = u.list.filter((f) => !blobs.has(f.sha256));
     assert.deepEqual([...upload.missing].sort(), needed.map((f) => f.sha256).sort());
-    if (version === 1 || version >= 18) physical += zip([
+    if (version === 1 || version === 20) physical += zip([
       { name: 'unit.json', data: u.manifest },
       ...needed.map((f) => ({ name: f.path, data: Buffer.from(u.files[f.path]) }))
     ]).length;
     for (const f of needed) blobs.set(f.sha256, f.size);
+    const current = await db.prepare("SELECT head_seq,retained_bytes FROM mod WHERE id=?").bind(id).first();
+    assert.deepEqual(current, { head_seq: version, retained_bytes: result.bytes });
+    assert.deepEqual(await registry.claimed('ws:' + id), [u.hash]);
+    if (prior) {
+      assert.equal((await fetcher('/mods/unit/' + prior.hash + '/manifest')).status, 404);
+      if (version > 2) {
+        assert.equal((await fetcher('/mods/blob/' + sha(prior.files['images/skin.bimage']))).status, 404);
+        const old = await bucket.list({ prefix: 'pack/' + prior.hash + '/' });
+        assert.equal(old.objects.length, 0, 'empty pack is gone before the next publish');
+      }
+    }
+    prior = u;
     if (version === 1) {
       map = makeUnit({ 'images/skin.bimage': u.files['images/skin.bimage'] }, { kind: 'map', name: 'map/survival' });
       await uploadUnit(fetcher, author, map);
@@ -142,18 +155,18 @@ async function versions() {
     .bind(id)
     .all();
   assert.deepEqual(all.results, [
-    { state: 'live', n: 3 },
-    { state: 'retired', n: 17 }
+    { state: 'live', n: 1 },
+    { state: 'retired', n: 19 }
   ]);
   const stats = await registry.stats();
   assert.equal(
     stats.blobBytes,
-    [...new Map([1, 18, 19, 20].flatMap(v => release(id, v).list.map(f => [f.sha256, f.size]))).values()]
+    [...new Map([1, 20].flatMap(v => release(id, v).list.map(f => [f.sha256, f.size]))).values()]
       .reduce((a, b) => a + b, 0)
   );
-  assert.equal(stats.blobs, 5);
+  assert.equal(stats.blobs, 3);
   const stored = (await bucket.list()).objects.reduce((sum, o) => sum + o.size, 0);
-  assert.equal(stored, physical, 'R2 holds only the shared v1 pack and the last three deltas');
+  assert.equal(stored, physical, 'R2 holds only the shared v1 pack and the current delta');
   let res = await fetcher(mapPath());
   assert.equal(res.status, 200);
   assert.deepEqual(Buffer.from(await res.arrayBuffer()), archive);
@@ -168,12 +181,48 @@ async function versions() {
   assert.deepEqual(Buffer.from(await res.arrayBuffer()), archive);
   assert.equal((await registry.stats()).blobs, 1);
   console.log(
-    'PASS 20 releases, 17 retired, ' +
+    'PASS 20 releases, 19 retired, ' +
       stats.blobBytes +
       ' unique payload bytes, ' +
       stored +
       ' physical R2 bytes; v1 pinned map remains byte-identical after retirement and unpublish, takedown 451, restored 200'
   );
+}
+async function migrateRetainedReleases() {
+  const live = nextId(), removed = nextId();
+  const action = { id: removed, reason: 'Review pre-migration listing' };
+  for (const id of [live, removed]) {
+    await ok((await publish(id, 1)).response);
+    // Stop between the D1 commit and cleanup. Both units are protected here.
+    const cut = await publish(id, 2, { 'X-Test-Stop': '3' });
+    assert.equal(cut.response.status, 599);
+    await cut.response.text();
+    await db.batch([
+      db.prepare("UPDATE release SET state='live' WHERE mod=?").bind(id),
+      db.prepare('UPDATE mod SET retained_bytes=(SELECT SUM(bytes) FROM workshop_blob WHERE mod=?) WHERE id=?').bind(id, id),
+      db.prepare('UPDATE workshop_generation SET dirty=0 WHERE id=?').bind(id)
+    ]);
+    assert.equal((await registry.claimed('ws:' + id)).length, 2);
+    await s3(id, true);
+  }
+  await ok(await request('/workshop/admin/takedown', 'POST', action, modKey));
+  assert.equal((await registry.stats()).moderationHolds, 2);
+  await db.prepare("DELETE FROM d1_migrations WHERE name='0006_workshop_single_release.sql'").run();
+  await migrate(db);
+  assert.equal((await db.prepare('SELECT dirty FROM workshop_generation WHERE id=?').bind(live).first()).dirty, 1);
+  await ok(await reconcile());
+  assert.equal((await registry.stats()).moderationHolds, 2);
+  await ok(await request('/workshop/admin/restore', 'POST', action, modKey));
+  assert.equal((await registry.stats()).moderationHolds, 0);
+  for (const id of [live, removed]) {
+    const head = release(id, 2);
+    const expected = head.list.reduce((n, f) => n + f.size, 0);
+    assert.equal((await db.prepare('SELECT retained_bytes FROM mod WHERE id=?').bind(id).first()).retained_bytes, expected);
+    assert.deepEqual(await registry.claimed('ws:' + id), [head.hash]);
+    assert.equal((await fetcher('/mods/unit/' + release(id, 1).hash + '/archive')).status, 404);
+    await s3(id, true);
+  }
+  console.log('PASS pre-existing releases retire on migration or moderation restore, preserving holds until restore');
 }
 async function catalogAndPolicy() {
   const id = nextId(),
@@ -425,7 +474,13 @@ async function quotaLimits() {
   const middle = nextId();
   await ok((await publish(middle, 1)).response);
   await db.prepare('INSERT INTO workshop_blob(mod,sha,bytes,last_seq) VALUES(?,randomblob(32),?,1)').bind(middle,exact).run();
-  const overMod = (await publish(middle,2)).response;
+  const replaced = await ok((await publish(middle, 2)).response);
+  assert.equal((await db.prepare('SELECT retained_bytes FROM mod WHERE id=?').bind(middle).first()).retained_bytes,
+    replaced.bytes, 'historical data does not consume the mod quota');
+  // Simulate a full ledger on a blob reused by the incoming release to exercise the HTTP quota fault.
+  await db.prepare('UPDATE workshop_blob SET bytes=? WHERE mod=? AND sha=unhex(?)')
+    .bind(exact, middle, sha('champion-' + middle)).run();
+  const overMod = (await publish(middle, 3)).response;
   assert.equal(overMod.status,403);
   assert.equal((await overMod.json()).scope,'mod');
   await ok(await reconcile());
@@ -452,15 +507,21 @@ async function longRoots() {
   const found = await ok(await fetcher('/workshop/mods/' + id));
   assert.equal(found.releases[0].roots.length, 4000);
   assert.ok(JSON.stringify(found.releases[0].roots).length > 2e6);
+  assert.equal((await db.prepare('SELECT retained_bytes FROM mod WHERE id=?').bind(id).first()).retained_bytes,
+    Buffer.byteLength('one shared decl'), 'duplicate files count once toward quota');
   const next = release(id, 2);
   await uploadUnit(fetcher, author, next);
   await ok(await request('/workshop/mods/' + id + '/releases', 'POST', { unit: next.hash }));
   const result = await ok(await request('/workshop/heads', 'POST', { mods: [id] }));
-  assert.deepEqual(result[id].removed_roots, found.releases[0].roots);
+  assert.equal(result[id].unit, next.hash);
+  assert.ok(JSON.stringify(result).length < 256, 'heads does not carry multi-megabyte manifest sections');
+  const detail = await ok(await fetcher('/workshop/mods/' + id));
+  assert.equal(detail.releases.length, 1);
+  assert.deepEqual(detail.releases[0].removed_roots, found.releases[0].roots);
   assert.ok(await db.prepare('SELECT 1 FROM release_section WHERE mod=?').bind(id).first());
   await ok(await request('/workshop/mods/' + id, 'PATCH', { state: 'unpublished' }));
   assert.equal(await db.prepare('SELECT 1 FROM release_section WHERE mod=?').bind(id).first(), null);
-  console.log('PASS 4,000 placeable roots exceeding 2 MB in a release and heads diff, with one stored decl blob');
+  console.log('PASS 4,000 roots, one charged blob, head-only detail and compact background check');
 }
 async function concurrent() {
   for (const boundary of [1, 2, 3]) {
@@ -575,6 +636,7 @@ async function moderationRecovery() {
 try {
   await start();
   await versions();
+  await migrateRetainedReleases();
   await catalogAndPolicy();
   await fullySharedRestore();
   await legacyListings();

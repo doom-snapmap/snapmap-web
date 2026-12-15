@@ -86,9 +86,9 @@ Persist the pending journal entry before native publish. Wait for the pending cl
 | Route | Input | Output |
 |---|---|---|
 | GET /workshop/mods | q, tag, sort=updated/newest/subscribers, opaque cursor (URL-encode it) | {"mods":[listing...],"cursor":string or null}. Each listing includes cover ("/media/..." or "") and media_count |
-| GET /workshop/mods/<id> | Public | Listing, author (public handle, display name and avatar; never the account id), body_md, body_html, homepage, media ([{key,url,position}]) and releases in descending seq |
-| POST /workshop/heads | {"mods":["liftpack"]}, up to 256 | {"liftpack":{"seq":2,"unit":"<hex64>","bytes":123,"name":"Foundry Lift","state":"listed","removed_roots":[],"changed_roots":[],"product_min":"1.0.0"}}. Missing id gives {"state":"missing"}. Removed/unpublished heads have null unit. A removal can supply reason. |
-| POST /workshop/mods/<id>/releases | Linked signed key, {"unit":"<hex64>","label":"v2","notes":"New lift","product_min":"1.0.0"}. Only unit required. | 201 with seq/unit/bytes and computed changes; 200 for retained duplicate |
+| GET /workshop/mods/<id> | Public | Listing, author (public handle, display name and avatar; never the account id), body_md, body_html, homepage, media ([{key,url,position}]) and releases containing only the current live release |
+| POST /workshop/heads | {"mods":["liftpack"]}, up to 256 | {"liftpack":{"seq":2,"unit":"<hex64>","bytes":123,"name":"Foundry Lift","state":"listed","product_min":"1.0.0"}}. Missing id gives {"state":"missing"}. Removed/unpublished heads have null unit. A removal can supply reason. |
+| POST /workshop/mods/<id>/releases | Linked signed key, {"unit":"<hex64>","label":"v2","notes":"New lift","product_min":"1.0.0"}. Only unit required. | 201 with seq/unit/bytes and computed changes, 200 for a duplicate of the current release |
 | POST /workshop/publish | Linked signed key, same release body plus id | Same publish result. An ID reserved by another account returns 403. |
 | PATCH /workshop/mods/<id> | Owner cookie or key, fields name, slug, summary, body_md, homepage, tags, state | Updated listing for listed/unlisted. Unpublish returns {"id":"liftpack","state":"unpublished","deleted":true}. |
 | GET /workshop/mods/<id>/media | Public (451 if removed) | {"media":[{"key":"workshop/<id>/<32hex>.<ext>","url":"/media/workshop/<id>/<32hex>.<ext>","position":0}]} ordered by position, key |
@@ -99,7 +99,9 @@ Persist the pending journal entry before native publish. Wait for the pending cl
 | POST /workshop/mods/<id>/report | Browser session, {"reason":"..."} | Report acknowledgment |
 | POST /workshop/admin/delist, /takedown, /restore | Moderator or admin, {"id":"liftpack","reason":"...","report_id":1}. Report id optional. | {id,action,state}; audit record |
 
-Listing fields include id, slug, name, summary, tags[], state, head_seq, subscribers, created, updated, plus cover and media_count on browse and media[] on detail. Release records include seq, unit, label, notes_md, bytes, changed_bytes, roots[], removed_roots[], changed_roots[], requires, product_min, state, and created. Workshop times use Unix milliseconds. After restore, a release whose bytes have already been purged needs a fresh publish. A published map's independent claim can retain its own slice throughout author unpublish.
+Listing fields include id, slug, name, summary, tags[], state, head_seq, subscribers, created, updated, plus cover and media_count on browse and media[] on detail. Release records include seq, unit, label, notes_md, bytes, changed_bytes, roots[], removed_roots[], changed_roots[], requires, product_min, state, and created. The background heads check omits root lists. Workshop times use Unix milliseconds.
+
+Publishing replaces the Workshop download and charges each unique blob in the new release once toward the mod and account quotas. The prior release loses its Workshop claim immediately. A published map's independent claim keeps its own files through Workshop updates and author unpublish. A release whose bytes have already been purged needs a fresh publish after moderation restore.
 
 Unpublish deletes the listing, releases, screenshots, closed reports and subscriptions. Open reports return 409 and moderation holds return 403. The old slug and ID return 404, and heads returns "missing". The original publisher retains the ID and starts at sequence 1 on republish. Upload any missing units first. The desktop releases route preserves HTTP 409 with "This salt belongs to another author." so the client can rotate a conflicting salt. The body-ID publish route returns HTTP 403 with "That mod id belongs to another publisher." for the same conflict.
 

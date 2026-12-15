@@ -583,18 +583,15 @@ right away.
 
 **Sharing a prefab:** select it and click **Export** in the details pane. A Save As dialog opens, proposes
 `<name>.zip`, and writes the prefab with every mod it uses into that one `.zip` wherever you choose. Send
-that file. On the other end, **Import** at the top of the list opens a file dialog: pick the `.zip` (or,
-if it was already extracted, the `.json` inside the extracted folder) and Snapmap+ installs any mods they
-do not have yet and adds the prefab to their list. Importing the same export twice changes nothing; an
-export whose prefab has the same name but different contents lands as `<name> (2)`. The console does the
-same with `sh_prefab export "<name>" "<path.zip>"` and `sh_prefab import "<path.zip or path.json>"`.
+that file. Click **Import** and choose the ZIP or its extracted JSON file to add the prefab to your
+list. Importing the same export twice changes nothing. A different prefab with the same name
+appears as `<name> (2)`. The console commands are `sh_prefab export "<name>" "<path.zip>"`
+and `sh_prefab import "<path.zip or path.json>"`.
 
-**Prefabs that use mods:** the list shows **Mods:** with their names, or **Needs mods:** when one is not
-installed, and the details pane lists each mod as Installed or Not installed. **Load / Place** checks
-first: if the mod store has the missing mods, the game asks whether to download them, then places the
-prefab and adds the mods to the open map (the Mods tab's **Remove from map** takes them out again); if
-the store does not have them, nothing is placed and the message names each mod and asks for the
-prefab's export. A prefab whose mods you already have places as any other.
+**Load / Place** uses your installed mods for both object and module prefabs, including imported
+prefabs. If a mod is missing, a shared ZIP supplies the files the prefab needs. When placement
+upgrades a mod, look for a notice at the top right of the editor.
+[See what happens to removed objects](#when-a-mod-changes).
 
 ---
 
@@ -659,40 +656,40 @@ tell before they open one.
 
 ### The Mods tab
 
-The **Mods** tab lists every mod installed on this computer, sorted by name. Each row shows one
-icon, the mod's name, and its id, version and size:
+The **Mods** tab shows installed mods. Filter the list by name or folder. A map icon means
+the open map uses the mod. Hover over a yellow triangle to see what needs attention.
 
-- a **green check**: installed and working;
-- a **map icon**: the map open in the editor uses this mod;
-- a **yellow triangle**: the mod needs attention. Hover the icon to read why.
+Choose **Map > Installed Mods** to [review the open map](#the-map-window).
 
-You can sort `mods\` into subfolders of your own. A folder without a `mod.json` is only a grouping
-folder: the list shows it as a folder row with a count, and clicking it opens or closes it.
+You can group mods in subfolders under `mods\`. A folder without a `mod.json` is a group.
+Click its row to expand or collapse it.
 
-The buttons at the top of the list, by their hover text:
+### Using the Workshop
 
-- **Show only the mods that need attention** (the yellow triangle; shown only when a mod needs it).
-- **This map**: the open map's details and the mods it uses (see [The map window](#the-map-window)).
-- **Read the mods folder again**.
-- **Open mods folder**.
-- **New mod** (see [Making your own mod](#making-your-own-mod)).
-- **Install a mod folder** (the download icon).
+Open **Mods > Workshop > Browse**, pick a mod and choose **Subscribe**. To bring subscriptions
+from the [website](/workshop) to another computer, open **This PC > Link this PC** and confirm
+the code in your browser.
 
-Below them, **Filter by name or id...** narrows the list.
+- Snapmap+ downloads missing subscriptions automatically. Each has one folder under
+  `%LOCALAPPDATA%\snapmap-plus\workshop\`.
+- For a mod you already have, Snapmap+ checks for updates in the background. Choose **Update**
+  under **Subscribed** to download changed files. You can keep editing with your installed files
+  until you choose to update. If you're playing or in a lobby, the replacement waits until you
+  return to the editor or menus.
+- **Your copy in mods is used** means your own folder takes priority. Snapmap+ keeps the
+  subscription without a second copy. Move your copy out of `mods\` and press **Refresh** to
+  use the Workshop download.
 
-The installer moves anything left in an old `overrides` folder into `mods\` by itself: packaged
-mods become mods of their own, and loose editor tweaks join your **My overrides** mod together with
-the old `strings` file. If an `overrides` folder beside `mods` still holds mods when the game runs,
-a **Migrate** button takes New mod's place until you use it. **New mod...** stays on the list's
-right-click menu.
+To share your own mod, link this PC, select the mod and choose **Publish to the Workshop**.
+**Publish update** replaces the download on that same page. Only the current upload counts
+toward your Workshop storage. [Maps you've published](#publishing-a-map-that-uses-mods)
+keep their own files until you publish those maps again.
 
 ### Installing a mod
 
-Click **Install a mod folder** and pick a mod folder. You can pick several at once, or a folder that
-holds many mods: every mod found inside it is installed in one go. Snapmap+ checks each one, copies
-it into `mods\` and makes it available at once, with no restart.
-
-You can also copy a mod folder into `mods\` yourself. Snapmap+ notices it a moment later and lists it.
+Choose **Install mods** and select a mod ZIP or a folder's `mod.json`. Snapmap+ copies the mod
+into `mods\` and builds it. You can also organize folders under `mods\` yourself. Press **Refresh**
+after adding, moving or changing files there.
 
 ### The details pane
 
@@ -736,11 +733,8 @@ with an example crate you can place right away, and the Files window opens on th
 row.
 
 Place **Example crate** from the Toybox in your map, change the mod's files in its folder, and save.
-Snapmap+ notices every change in `mods\` by itself: the changed mod is built again and the running
-game takes the change, with no restart. New Toybox rows appear and removed ones disappear. A change
-made during Play applies when you return to the editor. A few changes, such as a changed sound bank,
-still need a restart; Snapmap+ says so when that happens. **Read the mods folder again** runs the
-same check at once.
+Press **Refresh** to build the changed mod and update the Toybox. Some changes, such as a
+new sound bank, need a restart. Snapmap+ tells you when that's the case.
 
 Your own maps follow your own mod. When you change it, a map that uses it picks up the change the
 next time you open, play or save it.
@@ -833,9 +827,27 @@ A mod that changes game files or sets console settings without adding objects ca
 whole map: select it and click **Use in this map**. The map lists it when you save. Once the open
 map uses the selected mod, the same button reads **Remove from map**.
 
+### When a mod changes
+
+Snapmap+ uses your installed version when you open or play a map from **My Maps**, load a
+rawmap or place a prefab, even if a ZIP includes an older version. Look for an update notice
+at the top right of the editor. Review the changes before you save.
+
+- Objects the author renamed follow the new name when the mod provides a replacement.
+- Removed objects become **Unknown** at their original positions. You can select, replace or
+  delete them. Saving makes that conversion permanent.
+- A Blocking Volume whose material disappeared returns to its default look. Removed map rules
+  drop out.
+- A missing room module stops the map or prefab from loading. Restore a copy of the mod that
+  includes the named room and try again.
+
+If a whole mod is missing, local objects can appear as temporary **Unknown** placeholders.
+Their original names stay in the save. Restore the mod and reopen the map to get them back.
+A rawmap or prefab ZIP can supply the missing mod's files.
+
 ### The map window
 
-The map icon at the top of the list opens a window about the map open in the editor: its name,
+**Map > Installed Mods** opens a window with details about the map you're editing, including its name,
 saved-map id, whether it is published and its mods uploaded, whether it carries the **mods** search
 tag, how many mods it uses and how much a player would download, and when it was last saved.
 
@@ -862,37 +874,25 @@ its published copy stays available.
 
 ### Playing a map that uses mods
 
-Open the map as usual. If you are missing a mod it uses, the game asks first, for example "This map
-needs 1 mod: Hell Guards (1.2 MB). Download and install now?". **Yes** downloads only what you
-approved, checks every file, installs it and starts the map. **No** leaves the map unloaded. Joining
-a lobby asks the same way. A map whose mods you have starts at once.
+Community maps and co-op lobbies use the exact files the author published, even if you have
+a newer version installed. Snapmap+ reuses matching files and asks before downloading missing
+content. Playing a map leaves your subscriptions alone.
 
-When a mod cannot be had, the map does not load, and the game says why:
-
-- its author unpublished it, or it was removed from the mod store;
-- the mod store could not be reached (try again later);
-- the map was never published and the mod's folder is gone: restore the folder from the Recycle
-  Bin, or load the map's rawmap ZIP;
-- the mod needs a file your copy of the game does not have.
-
-Opening such a map in the editor names the missing mod and what to do: restore its folder from the
-Recycle Bin, or play the map from My Maps to get the mod from the mod store.
+If the store is offline, try again later. If a moderator has removed required content, the
+author will need to publish a map that no longer requires it.
 
 ### Sharing a map that uses mods
 
 If your map uses mods, share the `.zip`, not the `.json`. Every time you save a rawmap, Snapmap+
 also saves a `.zip` next to it (for example `rawmap.zip` beside `rawmap.json`); **File > Save Rawmap
 As...** offers `.zip` first. The `.zip` holds the map and every mod it uses, so send that one file.
-Your friend opens it with **File > Load Rawmap...**, and the mods install by themselves. A published
-map needs none of this: the game offers its mods when someone opens it.
-
-If you open a rawmap and see "This map was not loaded. It needs mods you do not have...", the
-message names each missing mod; ask the map's author for the map's `.zip`. When the mod store has
-the mods, Snapmap+ offers to download them instead.
+Your friend opens it with **File > Load Rawmap...**. Installed mods take priority, and the ZIP
+fills in any missing ones. You can load a JSON file directly if you already have the mods.
+[See what happens when a mod changes](#when-a-mod-changes).
 
 A prefab that uses mods travels the same way: its **Export** writes one `.zip` with its mods (see
 [The Prefabs Tab](#the-prefabs-tab)). To share a mod on its own, send its folder; the other player
-installs it with **Install a mod folder**.
+selects its `mod.json` with **Install mods**.
 
 ### Uninstalling a mod
 
@@ -900,8 +900,8 @@ installs it with **Install a mod folder**.
 if the open map uses the mod, the map is cleaned of it first, with the same list as Remove from map;
 the mod's Toybox rows leave the editor; and its folder moves to the Windows Recycle Bin. When the
 editor's undo history has to be cleared, the confirmation says so. It also says how many of your
-saved maps use the mod: they will not open until a mod folder provides it again, for example the
-folder restored from the Recycle Bin.
+saved maps use the mod. Restore the folder from the Recycle Bin or subscribe to the mod to
+see its objects again in those maps.
 
 ### When something goes wrong
 

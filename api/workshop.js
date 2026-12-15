@@ -55,7 +55,11 @@ function summarize(r) {
     ...(r.removed_reason ? { reason: r.removed_reason } : {})
   };
 }
-function releaseRow(r) {
+async function releaseRow(db, r) {
+  if (SECTIONS.some((field) => r[field] === '')) {
+    const parts = await rows(db, 'SELECT field,value FROM release_section WHERE mod=? AND seq=? ORDER BY field,part', r.mod, r.seq);
+    for (const { field, value } of parts) r[field] += value;
+  }
   return {
     ...r,
     roots: JSON.parse(r.roots),
@@ -93,23 +97,6 @@ function releaseSections(db, id, seq, values) {
     }
   }
   return { inline, overflow };
-}
-async function loadSections(db, releases, fields = SECTIONS) {
-  const lookup = new Map();
-  for (const r of releases) {
-    if (fields.some((f) => r[f] === '')) lookup.set(r.mod + '/' + r.seq, r);
-  }
-  if (!lookup.size) return;
-  const ids = Array.from(lookup.values(), (r) => [r.mod, r.seq]);
-  const parts = await rows(
-    db,
-    `SELECT p.* FROM json_each(?) key JOIN release_section p
-    ON p.mod=json_extract(key.value,'$[0]') AND p.seq=json_extract(key.value,'$[1]')
-    WHERE p.field IN (SELECT value FROM json_each(?)) ORDER BY p.mod,p.seq,p.field,p.part`,
-    JSON.stringify(ids),
-    JSON.stringify(fields)
-  );
-  for (const p of parts) lookup.get(p.mod + '/' + p.seq)[p.field] += p.value;
 }
 async function browse(db, url) {
   const q = string(url.searchParams.get('q') || '', 200);
@@ -174,16 +161,17 @@ async function browse(db, url) {
   };
 }
 
-async function detail(db, token) {
+async function detail(db, token, forPage = false) {
   const m = await first(db, 'SELECT * FROM mod WHERE id=? OR slug=? ORDER BY id=? DESC LIMIT 1', token, token, token);
   if (!m) fail('Mod not found.', 404);
   if (m.state === 'removed')
     return { ...summarize(m), summary: '', body_md: '', body_html: '', homepage: '', tags: [], media: [], releases: [] };
-  const [history, media] = await Promise.all([
-    rows(db, 'SELECT * FROM release WHERE mod=? ORDER BY seq DESC', m.id),
+  // Keep the page independent of large manifest sections on the JSON endpoint.
+  const fields = forPage ? 'seq,bytes,product_min,label,notes_md' : '*';
+  const [head, media] = await Promise.all([
+    first(db, `SELECT ${fields} FROM release WHERE mod=? AND seq=? AND state='live'`, m.id, m.head_seq),
     listMedia(db, m.id)
   ]);
-  await loadSections(db, history);
   return {
     ...summarize(m),
     owner: m.owner,
@@ -192,7 +180,7 @@ async function detail(db, token) {
     body_html: m.body_html,
     homepage: m.homepage,
     media,
-    releases: history.map(releaseRow)
+    releases: head ? [forPage ? head : await releaseRow(db, head)] : []
   };
 }
 
@@ -202,11 +190,11 @@ async function heads(req, db) {
     fail('Expected up to 256 mod ids.', 400);
   const found = await rows(
     db,
-    `SELECT m.*,r.mod,r.seq,r.unit,r.bytes,r.removed_roots,r.changed_roots,r.product_min
-    FROM mod m LEFT JOIN release r ON r.mod=m.id AND r.seq=m.head_seq WHERE m.id IN (SELECT value FROM json_each(?))`,
+    `SELECT m.id,m.head_seq,m.name,m.state,m.removed_reason,r.unit,r.bytes,r.product_min
+    FROM mod m LEFT JOIN release r ON r.mod=m.id AND r.seq=m.head_seq AND r.state='live'
+    WHERE m.id IN (SELECT value FROM json_each(?))`,
     JSON.stringify(mods)
   );
-  await loadSections(db, found, ['removed_roots', 'changed_roots']);
   const result = Object.fromEntries(mods.map((id) => [id, { state: 'missing' }]));
   for (const r of found)
     result[r.id] = {
@@ -216,8 +204,6 @@ async function heads(req, db) {
       name: r.name,
       state: r.state,
       ...(r.removed_reason ? { reason: r.removed_reason } : {}),
-      removed_roots: JSON.parse(r.removed_roots || '[]'),
-      changed_roots: JSON.parse(r.changed_roots || '[]'),
       product_min: r.product_min ?? ''
     };
   return result;
@@ -341,8 +327,7 @@ async function publish(req, env, routeId = null) {
   if (existing && existing.seq === m.head_seq) {
     await cleanClaim(env, id, gen);
     if (existing.state !== 'live') fail('This release was retired. Publish a new release unit.', 409);
-    await loadSections(db, [existing]);
-    return json(releaseRow(existing));
+    return json(await releaseRow(db, existing));
   }
   const prior = await live(db, id);
   const oldManifest = prior.length ? await readWorkshopManifest(env, prior[0].unit) : null;
@@ -405,17 +390,16 @@ async function publish(req, env, routeId = null) {
     ),
     ...overflow
   );
-  const floor = prior.slice(0, 2).at(-1)?.seq || seq;
   changes.push(
-    stmt(db, "UPDATE release SET state='retired' WHERE mod=? AND state='live' AND seq<?", id, floor),
+    stmt(db, "UPDATE release SET state='retired' WHERE mod=? AND state='live' AND seq<?", id, seq),
     stmt(
       db,
       `UPDATE mod SET head_seq=?,updated=?,
-      retained_bytes=(SELECT COALESCE(SUM(bytes),0) FROM workshop_blob WHERE mod=? AND last_seq>=?) WHERE id=?`,
+      retained_bytes=(SELECT COALESCE(SUM(bytes),0) FROM workshop_blob WHERE mod=? AND last_seq=?) WHERE id=?`,
       seq,
       now,
       id,
-      floor,
+      seq,
       id
     )
   );
@@ -564,18 +548,16 @@ async function finishBlocks(env, id) {
     return;
   }
   const mod = await first(db, 'SELECT * FROM mod WHERE id=?', id);
-  const removed = await rows(db, "SELECT seq,unit FROM release WHERE mod=? AND state='removed' ORDER BY seq DESC", id);
-  let retained = [];
-  for (const row of removed) {
+  // A takedown from before single-release storage may have held several units.
+  const head = await first(db, "SELECT unit FROM release WHERE mod=? AND state='removed' AND seq=?", id, mod.head_seq);
+  let state = 'unpublished';
+  if (head) {
     try {
-      if (await readWorkshopManifest(env, row.unit)) retained.push(row);
+      if (await readWorkshopManifest(env, head.unit)) state = mod.prior_state || 'unlisted';
     } catch (err) {
       if (!(err instanceof Response && err.status === 451)) throw err;
     }
   }
-  // A restore can put back only units still in the registry.
-  let state = retained.length && retained[0].seq === mod.head_seq ? mod.prior_state || 'unlisted' : 'unpublished';
-  if (state === 'unpublished') retained = [];
   // An older cron may resume after another moderator has already acted.
   const reservation = await first(
     db,
@@ -587,29 +569,25 @@ async function finishBlocks(env, id) {
   );
   if (!reservation) return;
   const gen = reservation.gen;
-  await claim(
-    env,
-    id,
-    retained.map((r) => r.unit),
-    gen * 2
-  );
-  async function restore(state, seqs) {
+  await claim(env, id, state === 'unpublished' ? [] : [head.unit], gen * 2);
+  async function restore(state) {
+    const seq = state === 'unpublished' ? null : mod.head_seq;
     await db.batch([
       guard(db, id, gen),
       stmt(
         db,
-        "UPDATE release SET state=CASE WHEN seq IN (SELECT value FROM json_each(?)) THEN 'live' ELSE 'retired' END WHERE mod=? AND state='removed'",
-        seqs,
+        "UPDATE release SET state=CASE WHEN seq=? THEN 'live' ELSE 'retired' END WHERE mod=? AND state='removed'",
+        seq,
         id
       ),
       stmt(
         db,
         `UPDATE mod SET state=?,prior_state=NULL,removed_reason=NULL,moderated=0,updated=?,retained_bytes=
-      COALESCE((SELECT SUM(bytes) FROM workshop_blob WHERE mod=? AND last_seq IN (SELECT value FROM json_each(?))),0) WHERE id=?`,
+      COALESCE((SELECT SUM(bytes) FROM workshop_blob WHERE mod=? AND last_seq=?),0) WHERE id=?`,
         state,
         Date.now(),
         id,
-        seqs,
+        seq,
         id
       ),
       stmt(db, 'DELETE FROM workshop_block WHERE mod=?', id),
@@ -617,12 +595,12 @@ async function finishBlocks(env, id) {
     ]);
   }
   try {
-    await restore(state, JSON.stringify(retained.map((r) => r.seq)));
+    await restore(state);
   } catch (err) {
     // A second mod can consume the author's cap during a takedown. Restore the
     // author's control and map slices even when the Workshop copy cannot be retained.
     if (!/workshop (?:account|mod) quota/.test(String(err.message))) throw err;
-    await restore('unpublished', '[]');
+    await restore('unpublished');
   }
   await cleanClaim(env, id, gen);
 }
@@ -1036,7 +1014,7 @@ async function publicHtml(req, env, ctx, slug) {
     const hit = await cache.match(key.toString());
     if (hit) return hit;
   }
-  const data = slug ? await detail(env.DB, slug) : await browse(env.DB, url);
+  const data = slug ? await detail(env.DB, slug, true) : await browse(env.DB, url);
   const response = workshopPage(url, slug, data, account, env, await pageExtras(env.DB, slug, data));
   if (cache && response.status === 200) ctx.waitUntil(cache.put(key.toString(), response.clone()));
   return response;
@@ -1082,7 +1060,7 @@ export async function handleWorkshop(req, env, ctx) {
       if (action === 'download' && read) {
         const head = await first(
           env.DB,
-          'SELECT m.state,r.unit FROM mod m LEFT JOIN release r ON r.mod=m.id AND r.seq=m.head_seq WHERE m.id=?',
+          "SELECT m.state,r.unit FROM mod m LEFT JOIN release r ON r.mod=m.id AND r.seq=m.head_seq AND r.state='live' WHERE m.id=?",
           id
         );
         if (head?.state === 'removed') fail('removed', 451);

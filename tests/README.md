@@ -21,7 +21,7 @@ Install the locked dependencies with `npm ci`, then run `npm test`. The runner u
 
 - worker_timestamp_test.mjs checks the signed v2 transcript and clock window.
 - community_test.mjs covers Markdown escaping, GraphQL pagination and replay-safe D1 migration.
-- workshop_crash_test.mjs exercises storage caps, twenty versions, byte-for-byte slice survival, concurrent publishers and interrupted catalog, claim and moderation writes.
+- workshop_crash_test.mjs checks one live release across twenty publishes, immediate pack deletion, quota accounting, byte-for-byte map slice survival, migration of old claims, concurrent publishers and interrupted catalog, claim and moderation writes.
 - community_live_test.mjs and e2e_live_stack_test.mjs use real HTTP on ephemeral loopback ports. The latter verifies session cookies, key linking, publish, extraction of a real ZIP, subscription sync and takedown. The local service simulates upstream identity, releases and Turnstile. Worker code verifies the simulated responses through its ordinary callbacks.
 
 When the product's client changes, record its exchanges again (`contract/README.md`) and update `contract/client.json` with the Worker change that follows it. Preserve fixture data unless intentionally changing the case it represents.

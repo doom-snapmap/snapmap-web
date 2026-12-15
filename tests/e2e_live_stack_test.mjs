@@ -91,6 +91,7 @@ test('website and product connector on live loopback HTTP', async (t) => {
     }
     async function login(provider, subject) {
       const first = await get('/auth/login/' + provider + '?return=%2Fworkshop', { redirect: 'manual' });
+      await first.text();
       assert.equal(first.status, 303);
       const binder = first.headers.getSetCookie()[0].split(';')[0];
       const consent = await fetch(first.headers.get('location'), {
@@ -98,14 +99,19 @@ test('website and product connector on live loopback HTTP', async (t) => {
         redirect: 'manual',
         body: new URLSearchParams({ subject })
       });
+      await consent.text();
       const callback = consent.headers.get('location');
       assert.ok(callback?.startsWith(url + '/auth/callback/'));
-      assert.equal((await fetch(callback, { redirect: 'manual' })).status, 401);
+      const missingCookie = await fetch(callback, { redirect: 'manual' });
+      await missingCookie.text();
+      assert.equal(missingCookie.status, 401);
       const done = await fetch(callback, { redirect: 'manual', headers: { Cookie: binder } });
       assert.equal(done.status, 303, await done.text());
       const set = done.headers.getSetCookie().find((s) => s.startsWith('sp_session='));
       for (const flag of ['HttpOnly', 'Secure', 'SameSite=Lax']) assert.ok(set.includes(flag), flag);
-      assert.equal((await fetch(callback, { redirect: 'manual', headers: { Cookie: binder } })).status, 401);
+      const replay = await fetch(callback, { redirect: 'manual', headers: { Cookie: binder } });
+      await replay.text();
+      assert.equal(replay.status, 401);
       return set.split(';')[0];
     }
     async function link(k, name, useBrowser) {
@@ -135,7 +141,9 @@ test('website and product connector on live loopback HTTP', async (t) => {
       assert.ok(home.headers.get('Content-Security-Policy'));
       assert.match(await home.text(), /href="\/workshop"/);
       const guide = await get('/snapmap-plus-guide.html');
-      assert.match(await guide.text(), /id="installing-snapmap"/);
+      const guidePage = await guide.text();
+      for (const anchor of ['installing-snapmap', 'using-the-workshop', 'when-a-mod-changes'])
+        assert.ok(guidePage.includes('id="' + anchor + '"'), anchor);
       const first = stack.stats.releaseFetches;
       for (let i = 0; i < 4; i++)
         assert.equal((await checked(await get('/releases/latest'))).latest.tag_name, 'v1.0-local');
@@ -224,7 +232,7 @@ test('website and product connector on live loopback HTTP', async (t) => {
       headers['X-SP-Timestamp'] = String(now - 2);
       assert.equal((await get('/account/subscriptions', { headers })).status, 401);
     });
-    await t.test('two held releases, provisional and Bethesda claims, breaking roots and batch heads', async () => {
+    await t.test('Workshop overwrite drops private files and preserves independent Bethesda claims', async () => {
       await uploadUnit(get, author, v1);
       await uploadUnit(get, author, slice);
       const pending = 'pending:' + '5'.repeat(32);
@@ -265,8 +273,15 @@ test('website and product connector on live loopback HTTP', async (t) => {
       const heads = await checked(
         await get('/workshop/heads', { method: 'POST', body: JSON.stringify({ mods: [id] }) })
       );
-      assert.equal(heads[id].unit, v2.hash);
-      assert.equal(heads[id].product_min, '1.0.0');
+      assert.deepEqual(heads[id], {
+        seq: 2, unit: v2.hash, bytes: rel.bytes, name: 'Foundry Lift', state: 'listed', product_min: '1.0.0'
+      });
+      const detail = await checked(await get(base));
+      assert.deepEqual(detail.releases.map(r => r.unit), [v2.hash]);
+      assert.equal((await get('/mods/unit/' + v1.hash + '/archive')).status, 404);
+      assert.equal((await get('/mods/blob/' + sha('old pad'))).status, 404);
+      assert.equal(await (await get('/mods/blob/' + sha('old lift'))).text(), 'old lift');
+      assert.deepEqual(Buffer.from(await (await get(mapPath)).arrayBuffer()), mapBytes);
     });
     await t.test('Workshop browse, FTS, tag, OG and real ZIP extraction with exact SHA-256', async () => {
       const result = await checked(await get('/workshop/mods?q=elevator&tag=mechanism&sort=subscribers'));
@@ -276,14 +291,23 @@ test('website and product connector on live loopback HTTP', async (t) => {
       for (const token of [
         'og:title',
         'twitter:card',
-        'Breaking changes',
+        '<dt>Size</dt>',
+        'Updated <time',
         'snapmapplus://subscribe/liftpack',
         'Download ZIP'
       ])
         assert.ok(html.includes(token), token);
+      assert.doesNotMatch(
+        html,
+        /Release notes|Release history|Breaking changes|Rollback|Roll back|First lift|Second lift|Replaced the pad\.|<dt>Release<\/dt>|>v[0-9]+</
+      );
       const catalogHtml = await (await get('/workshop?q=elevator&tag=mechanism')).text();
       for (const token of ['Mod Workshop', 'href="/workshop/foundry-lift"', 'name="sort"', 'Clear filters', 'role="search"'])
         assert.ok(catalogHtml.includes(token), token);
+      assert.doesNotMatch(catalogHtml, /Release notes|Release history|Rollback|Roll back|>v[0-9]+</);
+      const accountHtml = await (await get('/account', { headers: { Cookie: session } })).text();
+      assert.ok(accountHtml.includes('Foundry Lift'));
+      assert.doesNotMatch(accountHtml, /Rollback|Roll back|>v[0-9]+</);
       assert.ok(html.includes('class="st-crumbs"') && html.includes('data-signin-open'));
       const red = await get(base + '/download', { redirect: 'manual' });
       assert.equal(red.status, 302);
