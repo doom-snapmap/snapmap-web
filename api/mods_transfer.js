@@ -17,7 +17,8 @@ function checkSnapPackScripts(objects, scripts) {
   }
 }
 
-// Large compressible files use independent dictionary-free frames. PUT part
+// Each frame has its own digest. Clients can reconstruct dependent MEGA2
+// mip spans after all the stored ranges have arrived. PUT part
 // boundaries are fixed by the object store and may cut through a frame.
 function frameTable(e) {
   if (e.frames === undefined && (e.codec === 'raw' || e.raw_size <= SLICE)) return {};

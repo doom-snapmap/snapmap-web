@@ -465,6 +465,31 @@ test('SnapPack checks packed headers, bounds and stored frame digests before ind
   assert.equal((await s.admin('stats')).blobs, 0);
 });
 
+test('MEGA2 tail coalesces by stored bytes while raw offsets cover several slices', async t => {
+  const s = await store(t);
+  const rawSizes = [2 << 20, SLICE, 20 << 20, 16 << 20];
+  const data = Buffer.alloc(rawSizes.reduce((a, b) => a + b), 17);
+  const u = unit('pyramid', { 'virtual-textures/board.mega2': data });
+  const frames = rawSizes.map((raw, i) => {
+    const frame = snapFrame(raw, [200000, 96, 96, 4096][i]);
+    frame[5] = 1;
+    if (i) frame.writeUInt32LE(i === 3 ? 10 : 8, 40);
+    sealSnapHeader(frame);
+    return frame;
+  });
+  const p = pack([[data, Buffer.concat(frames), 'spk1']]);
+  setFrameTable(p.layout.entries[0], frames, rawSizes);
+  const { plan } = await s.begin([u]);
+  const { puts } = await s.plan(plan, [p.layout]);
+  await s.commit(plan, [await put(puts[0], p.data)]);
+  const { ranges } = await s.download([u]);
+  assert.equal(ranges.length, 1);
+  assert.deepEqual(ranges[0].entries.map(e => e.raw_offset), [0, 2 << 20, 34 << 20, 54 << 20]);
+  assert.deepEqual(ranges[0].entries.map(e => e.frame_size), rawSizes);
+  assert.deepEqual(ranges[0].entries.map(e => e.stored_sha256), frames.map(f => sha(f)));
+  assert.deepEqual(await bytes(await slice(ranges[0]), 206), p.data);
+});
+
 for (const direct of [false, true]) {
   test((direct ? 'direct' : 'ticket') + ' SnapPack multipart checks headers across PUT parts and retries', async t => {
     const s = await store(t, direct);
