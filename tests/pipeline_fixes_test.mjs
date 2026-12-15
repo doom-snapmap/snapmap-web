@@ -168,7 +168,11 @@ test('publishing pipeline, API security, media lifecycle, and UX regressions on 
               }
             },
             strings: {
-              english: { '#str_pillar': 'Pillar' }
+              title: 'Direct',
+              it: { title: 'Other', extra: 'Pi\u00f9', pillar: 'Pilastro' },
+              english: { note: 'Note', pillar: 'Other' },
+              en: { '#str_pillar': 'Pillar', title: 'Other' },
+              Z: { note: 'Later' }
             }
           }
         }
@@ -178,7 +182,7 @@ test('publishing pipeline, API security, media lifecycle, and UX regressions on 
           'collision/pillar.bmodel': 'bmodel-bytes',
           'entities/pillar.decl': 'pillar v2'
         },
-        { kind: 'release', name: modId, spelled: 'orig0001', mod: { name: 'Pillar Pack' } }
+        { kind: 'release', name: modId, spelled: 'orig0001', mod: { name: 'Pillar Pack', strings: { it: { label: 'Pilastro' } } } }
       );
       await uploadUnit((p, init) => fetch(url + p, init), authorKey, u1);
       await uploadUnit((p, init) => fetch(url + p, init), authorKey, u2);
@@ -194,7 +198,7 @@ test('publishing pipeline, API security, media lifecycle, and UX regressions on 
       );
       assert.equal(r1.seq, 1);
 
-      // Verify Download ZIP has snapmap-plus wrapper AND unfolds editor/editor.json + editor/strings/english.json
+      // Verify Download ZIP has snapmap-plus wrapper AND unfolds editor/editor.json + editor/strings.json
       const dlRed = await get('/workshop/mods/' + modId + '/download');
       assert.equal(dlRed.status, 302);
       const dlRes = await fetch(new URL(dlRed.headers.get('location'), url));
@@ -210,7 +214,8 @@ test('publishing pipeline, API security, media lifecycle, and UX regressions on 
       assert.deepEqual(editorJson.tabs, { custom: { name: 'Custom' } });
       assert.equal(editorJson.tiles.owned_tile, undefined, 'owned tile with entity is stripped');
       assert.deepEqual(editorJson.tiles.stock_tile, { decl: 'stock/crate', title: 'Stock' });
-      assert.deepEqual(JSON.parse(zip['editor/strings/english.json']), { '#str_pillar': 'Pillar' });
+      assert.deepEqual(JSON.parse(zip['editor/strings.json']), { title: 'Direct', '#str_pillar': 'Pillar', extra: 'Pi\u00f9', note: 'Note' });
+      assert.equal(Object.keys(zip).some(path => path.startsWith('editor/strings/')), false);
 
       // Publish v2
       const r2 = await checked(
@@ -218,6 +223,10 @@ test('publishing pipeline, API security, media lifecycle, and UX regressions on 
         201
       );
       assert.equal(r2.seq, 2);
+      const second = await get('/workshop/mods/' + modId + '/download');
+      const download = await fetch(new URL(second.headers.get('location'), url));
+      const inline = unzipAll(Buffer.from(await download.arrayBuffer()));
+      assert.deepEqual(JSON.parse(inline['mod.json']).strings, { label: 'Pilastro' });
 
       // Idempotent retry on current head (u2) stays seq=2
       const r2Again = await checked(

@@ -1054,6 +1054,32 @@ async function legacyCRC(env, sha, loc) {
   throw new RequestError('This file needs to be uploaded again.', 409);
 }
 
+// Preserve an older release's labels without turning bucket names into paths.
+// The same row may have been written as name, #str_name or with another case.
+function workshopStrings(source) {
+  const labels = Object.create(null);
+  const seen = new Set();
+  const add = rows => {
+    for (const [key, text] of Object.entries(rows)) {
+      if (typeof text !== 'string') continue;
+      const id = key.toLowerCase().replace(/^#str_(?=.)/, '');
+      if (seen.has(id)) continue;
+      seen.add(id);
+      labels[key] = text;
+    }
+  };
+  add(source);
+  const buckets = Object.keys(source).filter(key => plainObject(source[key]));
+  buckets.sort((a, b) => {
+    const x = a.toLowerCase(), y = b.toLowerCase();
+    if (x === y) return a < b ? -1 : a > b ? 1 : 0;
+    if (x === 'en' || y === 'en') return x === 'en' ? -1 : 1;
+    return x < y ? -1 : 1;
+  });
+  for (const key of buckets) add(source[key]);
+  return labels;
+}
+
 export async function archivePlanIn(env, hash, want = null, release = null, preloaded = null) {
   const served = preloaded || await registry(env, 'unitServed', hash, true);
   if (!served || served.state !== 'held') return null;
@@ -1089,17 +1115,15 @@ export async function archivePlanIn(env, hash, want = null, release = null, prel
       delete mod.editor;
       if (Object.keys(edOut).length) {
         extra.push({ name: 'editor/editor.json', bytes: enc.encode(JSON.stringify(edOut, null, 2)) });
-        if (plainObject(mod.strings)) {
-          const locales = Object.keys(mod.strings);
-          if (locales.length) {
-            for (const loc of locales) {
-              const sv = mod.strings[loc];
-              if (!plainObject(sv) || !/^[A-Za-z0-9._-]+$/.test(loc)) continue;
-              extra.push({ name: 'editor/strings/' + loc + '.json', bytes: enc.encode(JSON.stringify(sv, null, 2)) });
-            }
-            delete mod.strings;
-          }
-        }
+      }
+    }
+    if (plainObject(mod.strings)) {
+      const labels = workshopStrings(mod.strings);
+      if (extra.length || files.some(file => /^editor\//i.test(file.path))) {
+        extra.push({ name: 'editor/strings.json', bytes: enc.encode(JSON.stringify(labels, null, 2)) });
+        delete mod.strings;
+      } else {
+        mod.strings = labels;
       }
     }
     return unitArchive(enc.encode(JSON.stringify(mod, null, 2)), files, served.blobs, 'mod.json', extra);
