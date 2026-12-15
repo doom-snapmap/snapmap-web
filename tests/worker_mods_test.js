@@ -1209,6 +1209,57 @@ test('upgrading unit registry from schema 5 drops asked, adds retention columns 
   } finally { storage.db.close(); }
 });
 
+test('schema 8 upgrade preserves pre-SnapPack script references in inline and external manifests', async () => {
+  const { unitVerdict, storedScriptHashes } = await modsModule;
+  const r = await registryModule;
+  const env = await modsEnv();
+  const storage = env.storage;
+  try {
+    const source = 'return 42\n'.repeat(24);
+    const script = makeUnit({ 'scripts/original.lua': source });
+    const asset = makeUnit({ 'virtual-textures/alias.mega2': source });
+    const unrelated = makeUnit({ 'entities/legacy.decl': source });
+    function begin(unit, manifestObject = null, known = true) {
+      const verdict = unitVerdict(unit.manifest);
+      return { hash: unit.hash, manifest: manifestObject ? null : unit.manifest.toString(), manifestObject,
+        mlen: unit.manifest.length, size: verdict.size, files: verdict.distinct, scripts: known ? verdict.scripts : undefined,
+        rootKind: verdict.root.kind, rootName: verdict.root.name };
+    }
+    const now = 1700000000000;
+    const scriptObject = 'manifest/' + script.hash + '/' + '1'.repeat(32);
+    await env.MODS.put(scriptObject, Uint8Array.from(script.manifest));
+    r.beginUnit(storage, begin(script, scriptObject, false), now);
+    r.beginUnit(storage, begin(unrelated, null, false), now);
+    storage.db.exec('ALTER TABLE unit_blob DROP COLUMN script');
+    r.initializeRegistry(storage);
+    assert.deepEqual(storage.sql.exec('SELECT script FROM unit_blob').toArray().map(r => r.script), [null, null]);
+    const plan = '1'.repeat(32);
+    const key = 'a'.repeat(87);
+    r.beginUnits(storage, { units: [begin(asset)], publisher: { key }, transfer: { id: plan, scripts: [] } }, now);
+    const blob = { sha: sha(source), size: Buffer.byteLength(source), codec: 'spk1', stored_size: 64, crc: -1, at: 0, hlen: 0, hdr: '' };
+    const packs = [{ object: 'pack/' + sha('pack') + '/' + '2'.repeat(32), size: 64, blobs: [blob] }];
+    assert.deepEqual(r.commitTransfer(storage, plan, key, packs, now), { snapPackManifestMissing: true });
+    const legacy = new Map();
+    const units = r.legacySnapPackUnitHashes(storage, packs);
+    assert.deepEqual(new Set(units), new Set([script.hash, unrelated.hash]));
+    for (const hash of units) {
+      const hashes = await storedScriptHashes(env, r.unitRow(storage, hash));
+      assert.ok(hashes);
+      legacy.set(hash, new Set(hashes));
+    }
+    assert.deepEqual([...legacy.get(script.hash)], [blob.sha]);
+    assert.deepEqual([...legacy.get(unrelated.hash)], []);
+    assert.deepEqual(r.commitTransfer(storage, plan, key, packs, now, legacy), { snapPackScript: true });
+    assert.equal(r.storeStats(storage, now).packs, 0);
+    legacy.delete(script.hash);
+    // Once the old script reference is gone the harmless older asset can
+    // share the SnapPack object, even if its marker was never backfilled.
+    storage.db.prepare('DELETE FROM unit_blob WHERE unit=(SELECT id FROM unit WHERE hash=?)').run(script.hash);
+    storage.db.prepare('DELETE FROM unit WHERE hash=?').run(script.hash);
+    assert.equal(r.commitTransfer(storage, plan, key, packs, now, legacy).committed, true);
+  } finally { storage.db.close(); }
+});
+
 test('a failed reference update rolls back claim, unit, blob and pack together', async () => {
   const env = await modsEnv(), key = makeKey(), r = await registryModule;
   const unit = makeUnit({ 'entities/rollback.decl': 'shared transaction' });

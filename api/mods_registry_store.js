@@ -77,7 +77,7 @@ const SCHEMA = [
   'CREATE INDEX IF NOT EXISTS unit_unclaimed ON unit (claims, unclaimed_at)',
   /* The blobs a unit names, by SHA-256 (a blob row exists once its bytes are held). A blob's
    * references are counted from here. */
-  'CREATE TABLE IF NOT EXISTS unit_blob (unit INTEGER NOT NULL, sha TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (unit, sha)) WITHOUT ROWID',
+  'CREATE TABLE IF NOT EXISTS unit_blob (unit INTEGER NOT NULL, sha TEXT NOT NULL, size INTEGER NOT NULL, script INTEGER, PRIMARY KEY (unit, sha)) WITHOUT ROWID',
   'CREATE INDEX IF NOT EXISTS unit_blob_by_sha ON unit_blob (sha)',
   /* An upload in parts of one large blob. */
   'CREATE TABLE IF NOT EXISTS upload (sha TEXT NOT NULL, size INTEGER NOT NULL, object TEXT NOT NULL, upload TEXT NOT NULL, ' +
@@ -148,10 +148,11 @@ function tableColumns(storage, table) {
 function ensureRegistryTables(storage) {
   for (const statement of SCHEMA) storage.sql.exec(statement);
   const columns = tableColumns(storage, 'blob');
-  // Existing rows are always raw, with stored size and digest equal to the canonical ones.
+  // Older stores used raw bytes and inherit the canonical size and digest.
   for (const [name, type] of [['codec', 'TEXT'], ['stored_size', 'INTEGER'], ['stored_sha256', 'TEXT'], ['part_sha256', 'TEXT'], ['frames', 'TEXT']]) {
     if (!columns.has(name)) storage.sql.exec('ALTER TABLE blob ADD COLUMN ' + name + ' ' + type);
   }
+  if (!tableColumns(storage, 'unit_blob').has('script')) storage.sql.exec('ALTER TABLE unit_blob ADD COLUMN script INTEGER');
 }
 
 export function initializeRegistry(storage) {
@@ -502,7 +503,7 @@ export function unitRow(storage, hash) {
 /* What serving a unit needs: { state: 'held', manifest | manifestObject, mlen, size, blobs? } when
  * held, { state: 'removed' } when moderation blocked the unit or any of its blobs, else
  * { state: 'missing' } (unknown, pending, or a blob not held). */
-export function unitServed(storage, hash, withBlobs = false, now = null) {
+export function unitServed(storage, hash, withBlobs = false, now = null, checkSnapPack = false) {
   if (!HEX64.test(hash)) return { state: 'missing' };
   return storage.transactionSync(() => {
     if (isBlocked(storage, hash)) return { state: 'removed' };
@@ -516,6 +517,9 @@ export function unitServed(storage, hash, withBlobs = false, now = null) {
         'FROM unit_blob x JOIN blob b ON b.sha = x.sha JOIN pack p ON p.id = b.pack WHERE x.unit = ?', u.id)) {
         out.blobs[r.sha] = { object: r.object, at: r.at + r.hlen, size: r.size, crc: r.crc, ...encoding(r), hlen: r.hlen, hdr: r.hdr };
       }
+    }
+    if (checkSnapPack) {
+      out.snapPack = !!one(storage, "SELECT 1 FROM unit_blob x JOIN blob b ON b.sha=x.sha WHERE x.unit=? AND b.codec='spk1' LIMIT 1", u.id);
     }
     return out;
   });
@@ -556,22 +560,30 @@ function loadBlobsMap(storage, shas) {
   const out = new Map();
   for (let i = 0; i < shas.length; i += SQL_VARS_MAX) {
     const chunk = shas.slice(i, i + SQL_VARS_MAX);
-    for (const r of rows(storage, 'SELECT sha, size, broken FROM blob WHERE sha IN (' + placeholders(chunk.length) + ')', ...chunk)) {
-      out.set(r.sha, { size: r.size, broken: r.broken });
+    for (const r of rows(storage, 'SELECT sha, size, broken, codec FROM blob WHERE sha IN (' + placeholders(chunk.length) + ')', ...chunk)) {
+      out.set(r.sha, r);
     }
   }
   return out;
 }
 
-function insertUnitBlobs(storage, unitId, files) {
-  const rowsPerBatch = Math.floor(SQL_VARS_MAX / 3);
+function insertUnitBlobs(storage, unitId, files, scripts) {
+  const scriptHashes = new Set(scripts);
+  const rowsPerBatch = Math.floor(SQL_VARS_MAX / 4);
   for (let i = 0; i < files.length; i += rowsPerBatch) {
     const chunk = files.slice(i, i + rowsPerBatch);
-    const values = chunk.map(() => '(?, ?, ?)').join(', ');
+    const values = chunk.map(() => '(?, ?, ?, ?)').join(', ');
     const bindings = [];
-    for (const [sha, n] of chunk) bindings.push(unitId, sha, n);
-    storage.sql.exec('INSERT INTO unit_blob (unit, sha, size) VALUES ' + values + ' ON CONFLICT DO NOTHING', ...bindings);
+    for (const [sha, n] of chunk) bindings.push(unitId, sha, n, scripts ? Number(scriptHashes.has(sha)) : null);
+    storage.sql.exec('INSERT INTO unit_blob (unit, sha, size, script) VALUES ' + values + ' ON CONFLICT DO NOTHING', ...bindings);
   }
+}
+
+function usesSnapPackScript(scripts, blobs) {
+  return scripts.some(sha => {
+    const blob = blobs.get(sha);
+    return blob?.codec === 'spk1' && !blob.broken;
+  });
 }
 
 function missingFromBlobs(files, blobs) {
@@ -618,12 +630,13 @@ function touchAssertedForUnits(storage, unitHashes, key, now) {
  * objects the caller deletes (a manifest object of a unit that already had one). */
 export function beginUnit(storage, u, now) {
   validateBeginUnitInput(u);
-  const { hash, manifest = null, manifestObject = null, mlen, size, files, spelled = null, rootKind, rootName, key = null } = u;
+  const { hash, manifest = null, manifestObject = null, mlen, size, files, scripts = [], spelled = null, rootKind, rootName, key = null } = u;
   const shas = files.map(([sha]) => sha);
   return storage.transactionSync(() => {
     const discard = manifestObject ? [manifestObject] : [];
     if (isBlocked(storage, hash) || hasBlockedBlob(storage, shas)) return { blocked: true, discard: bury(storage, discard, now) };
     const blobs = loadBlobsMap(storage, shas);
+    if (usesSnapPackScript(scripts, blobs)) return { snapPackScript: true, discard: bury(storage, discard, now) };
     for (const [sha, n] of files) {
       const blob = blobs.get(sha);
       if (blob && blob.size !== n) return { conflict: sha, discard: bury(storage, discard, now) };
@@ -647,7 +660,7 @@ export function beginUnit(storage, u, now) {
         'claims, unclaimed_at, state, uploaded_by, last_wanted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)',
         hash, manifest, manifestObject, mlen, size, files.length, spelled, rootKind, rootName, now, now, nextState, key, today);
       row = one(storage, 'SELECT id FROM unit WHERE hash = ?', hash);
-      insertUnitBlobs(storage, row.id, files);
+      insertUnitBlobs(storage, row.id, files, u.scripts);
       discard.length = 0;
     }
     return missing.length ? { missing, discard: bury(storage, discard, now) } : { held: true, discard: bury(storage, discard, now) };
@@ -699,12 +712,17 @@ export function beginUnits(storage, request, now) {
     const out = {};
 
     for (const u of units) {
-      const { hash, manifest = null, manifestObject = null, mlen, size, files, spelled = null, rootKind, rootName } = u;
+      const { hash, manifest = null, manifestObject = null, mlen, size, files, scripts = [], spelled = null, rootKind, rootName } = u;
       const key = u.key ?? publisher?.key ?? null;
       const unitDiscard = manifestObject ? [manifestObject] : [];
       if (blockedUnits.has(hash) || files.some(([sha]) => blockedBlobs.has(sha))) {
         allDiscard.push(...unitDiscard);
         out[hash] = { blocked: true };
+        continue;
+      }
+      if (usesSnapPackScript(scripts, blobs)) {
+        allDiscard.push(...unitDiscard);
+        out[hash] = { snapPackScript: true };
         continue;
       }
       let conflict = null;
@@ -743,14 +761,14 @@ export function beginUnits(storage, request, now) {
           'claims, unclaimed_at, state, uploaded_by, last_wanted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)',
           hash, manifest, manifestObject, mlen, size, files.length, spelled, rootKind, rootName, now, now, nextState, key, today);
         const inserted = one(storage, 'SELECT id, hash, state, claims, last_wanted, manifest_object FROM unit WHERE hash = ?', hash);
-        insertUnitBlobs(storage, inserted.id, files);
+        insertUnitBlobs(storage, inserted.id, files, u.scripts);
         existingUnits.set(hash, inserted);
       }
       out[hash] = missing.length ? { held: false, missing } : { held: true, missing: [] };
     }
 
     for (const [key, hashes] of assertedByKey) touchAssertedForUnits(storage, hashes, key, now);
-    if (spec.transfer && !Object.values(out).some(r => r.blocked || r.conflict)) {
+    if (spec.transfer && !Object.values(out).some(r => r.blocked || r.conflict || r.snapPackScript)) {
       const { id, scripts } = spec.transfer;
       storage.sql.exec("INSERT INTO transfer VALUES (?,?,?,'planned')", id, publisher.key, now + DAY_MS);
       for (const hash of unitHashes) storage.sql.exec('INSERT INTO transfer_unit VALUES (?,?)', id, hash);
@@ -815,14 +833,35 @@ export function bindTransfer(storage, id, key, spec, now) {
   });
 }
 
+function snapPackReferences(storage, packs) {
+  const shas = packs.flatMap(p => p.blobs.filter(b => b.codec === 'spk1').map(b => b.sha));
+  const references = [];
+  for (let i = 0; i < shas.length; i += SQL_VARS_MAX) {
+    const chunk = shas.slice(i, i + SQL_VARS_MAX);
+    for (const ref of rows(storage, 'SELECT x.sha, x.script, u.hash FROM unit_blob x JOIN unit u ON u.id=x.unit ' +
+      'WHERE x.sha IN (' + placeholders(chunk.length) + ') AND (x.script IS NULL OR x.script=1)', ...chunk)) {
+      references.push(ref);
+    }
+  }
+  return references;
+}
+
+export function legacySnapPackUnitHashes(storage, packs) {
+  return [...new Set(snapPackReferences(storage, packs).filter(r => r.script === null).map(r => r.hash))];
+}
+
 // The Worker has checked the objects, and sends only its verified locations. A
 // release, repair, or moderation change can still have raced those R2 operations.
-export function commitTransfer(storage, id, key, packs, now) {
+export function commitTransfer(storage, id, key, packs, now, legacyScripts = new Map()) {
   return storage.transactionSync(() => {
     const state = batchState(storage, id, key, now);
     if (!state.units) return state;
     const provided = new Map(packs.flatMap(p => p.blobs.map(b => [b.sha, b.size])));
     if (state.missing.some(b => provided.get(b.sha) !== b.size)) return { changed: true };
+    for (const { sha, script, hash } of snapPackReferences(storage, packs)) {
+      if (script || legacyScripts.get(hash)?.has(sha)) return { snapPackScript: true };
+      if (!legacyScripts.get(hash)) return { snapPackManifestMissing: true };
+    }
     const discard = [], added = [];
     for (const { object, size, blobs } of packs) {
       checkObject(object);

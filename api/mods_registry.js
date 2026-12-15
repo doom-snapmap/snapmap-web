@@ -1,13 +1,13 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
-  transferState, bindTransfer, commitTransfer, transferDownload,
+  transferState, bindTransfer, commitTransfer, transferDownload, legacySnapPackUnitHashes,
   initializeRegistry, unitStatus, unitManifests, unitRow, unitServed, beginUnit, beginUnits, unitBlobs, commitUnitArchive, completeUnit, blobWanted,
   commitBlob, blobLocation, markBroken, purgeUnits, claimUnits, releaseClaim, releaseRef, releaseByKey,
   publisherSeen, forgetKey, blockUnit, unblockUnit, uploadSession, openUpload, recordPart,
   touchUpload, failUpload, inspectClaim, workshopClaim, workshopBlocks,
   abandonUploads, deadObjects, forgetDead, unnamedObjects, storeStats, stagingDelayMs, keyClaimedBytesMax, compactionPlan, switchPack, dueDead,
 } from './mods_registry_store.js';
-import { beginIn, checkUnitArchiveIn, checkBlobIn, archivePlanIn } from './mods_store.js';
+import { beginIn, checkUnitArchiveIn, checkBlobIn, archivePlanIn, storedScriptHashes } from './mods_store.js';
 import { meteredStorage } from './sql_meter.js';
 
 /* The single mod store index (named "registry"); see mods_registry_store.js. Every method is one
@@ -25,12 +25,20 @@ export class UnitRegistry extends DurableObject {
   unitStatus(hashes) { return unitStatus(this.s, hashes, Date.now()); }
   unitManifests(hashes) { return unitManifests(this.s, hashes, Date.now()); }
   unitRow(hash) { return unitRow(this.s, hash); }
-  unitServed(hash, withBlobs) { return unitServed(this.s, hash, withBlobs, Date.now()); }
+  unitServed(hash, withBlobs, checkSnapPack) { return unitServed(this.s, hash, withBlobs, Date.now(), checkSnapPack); }
   beginUnit(u) { return beginUnit(this.s, u, Date.now()); }
   beginUnits(request) { return beginUnits(this.s, request, Date.now()); }
   transferState(id, key) { return transferState(this.s, id, key, Date.now()); }
   bindTransfer(id, key, spec) { return bindTransfer(this.s, id, key, spec, Date.now()); }
-  commitTransfer(id, key, packs) { return commitTransfer(this.s, id, key, packs, Date.now()); }
+  async commitTransfer(id, key, packs) {
+    const legacyScripts = new Map();
+    for (const hash of legacySnapPackUnitHashes(this.s, packs)) {
+      const row = unitRow(this.s, hash);
+      const scripts = row && await storedScriptHashes(this.env, row);
+      if (scripts) legacyScripts.set(hash, new Set(scripts));
+    }
+    return commitTransfer(this.s, id, key, packs, Date.now(), legacyScripts);
+  }
   transferDownload(hashes, exclude) { return transferDownload(this.s, hashes, exclude, Date.now()); }
   unitBlobs(hash) { return unitBlobs(this.s, hash); }
   commitUnitArchive(hash, object, size, blobs) { return commitUnitArchive(this.s, hash, object, size, blobs, Date.now()); }

@@ -3,11 +3,13 @@ import { randomBytes, createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { test } from 'node:test';
+import { crc32 } from 'node:zlib';
 import { Miniflare } from 'miniflare';
 import { key, makeUnit, sha, signedHeaders, uploadUnit } from './workshop_client.mjs';
 import { createS3Mock } from './transfer_s3.mjs';
 import { s3Signer } from '../api/mods_s3.js';
 import { SLICE } from '../api/mods_transport.js';
+import { verifyTransfer } from '../api/mods_transfer.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const signer = key();
@@ -24,12 +26,41 @@ function pack(entries) {
   const data = Buffer.concat(entries.map(([bytes, stored]) => stored || bytes));
   const part = { size: data.length, sha256: sha(data) };
   let offset = 0;
-  return { data, layout: { ...part, parts: [part], entries: entries.map(([bytes, stored]) => {
+  const parts = [];
+  for (let start = 0; start < data.length || start === 0; start += SLICE) {
+    const slice = data.subarray(start, start + SLICE);
+    parts.push({ size: slice.length, sha256: sha(slice) });
+  }
+  return { data, layout: { ...part, parts, entries: entries.map(([bytes, stored, codec = stored ? 'zstd' : 'raw']) => {
     const e = { raw_size: bytes.length, raw_sha256: sha(bytes), stored_sha256: sha(stored || bytes),
-      stored_size: (stored || bytes).length, codec: stored ? 'zstd' : 'raw', offset };
+      stored_size: (stored || bytes).length, codec, offset };
     offset += e.stored_size;
     return e;
   }) } };
+}
+
+// The Worker checks SPK1 framing and transport integrity. The opaque payload
+// is deliberately arbitrary here so these tests cannot depend on its decoder.
+function snapFrame(rawSize, storedSize, fill = 71) {
+  const frame = Buffer.alloc(storedSize, fill);
+  frame.write('SPK1');
+  frame.writeUInt8(1, 4);
+  frame.writeUInt8(1, 5);
+  frame.writeUInt16LE(0, 6);
+  frame.writeBigUInt64LE(BigInt(rawSize), 8);
+  frame.writeBigUInt64LE(BigInt(storedSize - 32), 16);
+  frame.writeUInt16LE(1, 24);
+  frame.writeUInt16LE(0, 26);
+  sealSnapHeader(frame);
+  return frame;
+}
+
+function sealSnapHeader(frame) {
+  frame.writeUInt32LE(crc32(frame.subarray(0, 28)), 28);
+}
+
+function setFrameTable(entry, frames, rawSizes) {
+  entry.frames = frames.map((f, i) => ({ raw_size: rawSizes[i], stored_size: f.length, stored_sha256: sha(f) }));
 }
 
 async function store(t, direct, extra = {}) {
@@ -177,22 +208,24 @@ for (const direct of [false, true]) {
 
 test('a large compressed member has seekable independent frames and a checked frame table', async t => {
   const s = await store(t, false);
-  // Two 16 MiB single-segment frames made from 128 KiB run-length blocks.
-  function constant(value) {
-    const frame = Buffer.alloc(9 + 128 * 4);
-    frame.set([0x28, 0xb5, 0x2f, 0xfd, 0xa0, 0, 0, 0, 1]);
-    for (let i = 0; i < 128; i++) frame.set([2 + Number(i === 127), 0, 16, value], 9 + i * 4);
+  // Single-segment frames made from 128 KiB run-length blocks.
+  function constant(value, count) {
+    const frame = Buffer.alloc(9 + count * 4);
+    frame.set([0x28, 0xb5, 0x2f, 0xfd, 0xa0]);
+    frame.writeUInt32LE(count * 128 * 1024, 5);
+    for (let i = 0; i < count; i++) frame.set([2 + Number(i === count - 1), 0, 16, value], 9 + i * 4);
     return frame;
   }
   const n = SLICE / 2;
-  const data = Buffer.alloc(SLICE, 42);
+  const rawSizes = [n, n / 2];
+  const data = Buffer.alloc(rawSizes[0] + rawSizes[1], 42);
   data.fill(9, n);
   const u = unit('frames', { 'animations/frames.bmd6anim': data });
   const { plan } = await s.begin([u]);
-  const frames = [constant(42), constant(9)];
+  const frames = [constant(42, 128), constant(9, 64)];
   const p = pack([[data, Buffer.concat(frames)]]);
   const e = p.layout.entries[0];
-  e.frames = frames.map(f => ({ raw_size: n, stored_size: f.length, stored_sha256: sha(f) }));
+  setFrameTable(e, frames, rawSizes);
   e.frames[0].raw_size--;
   await s.plan(plan, [p.layout], 422);
   e.frames[0].raw_size++;
@@ -202,7 +235,7 @@ test('a large compressed member has seekable independent frames and a checked fr
   assert.equal(ranges.length, 2);
   for (const [i, r] of ranges.entries()) {
     assert.equal(r.entries[0].raw_offset, i * n);
-    assert.equal(r.entries[0].frame_size, n);
+    assert.equal(r.entries[0].frame_size, rawSizes[i]);
     assert.deepEqual(await bytes(await slice(r), 206), frames[i]);
   }
   const read = await s.request('/mods/blob/' + sha(data), { headers: { Range: 'bytes=' + (n - 8) + '-' + (n + 8) } });
@@ -281,4 +314,285 @@ test('a signed container cannot substitute another raw member or upload compiled
     await s.commit(plan, [await put(puts[0], p.data)], 422);
   }
   assert.equal((await s.admin('stats')).blobs, 0);
+});
+
+const newer = 'This mod requires a newer Snapmap+. Run the installer to update.';
+const noScript = 'Scripts cannot use SnapPack compression.';
+
+test('SnapPack packed frames stay seekable and survive mixed-codec shared-pack compaction', async t => {
+  const s = await store(t, false);
+  const data = Buffer.alloc(4400, 19), small = Buffer.alloc(250, 22);
+  const rawSizes = [1900, 2500];
+  const frames = [snapFrame(rawSizes[0], 103, 2), snapFrame(rawSizes[1], 84, 3)];
+  const implicit = snapFrame(small.length, 56);
+  const dead = Buffer.from('release this member');
+  // Seventeen disjoint surviving spans exercise compactPackStream's one-pass
+  // path, beyond the range copier's sixteen-span threshold.
+  const slack = Array.from({ length: 17 }, (_, i) => Buffer.from('slack ' + i));
+  const kept = Array.from({ length: 17 }, (_, i) => Buffer.from('retained ' + i));
+  const files = (prefix, contents) => Object.fromEntries(contents.map((data, i) => ['entities/' + prefix + i + '.decl', data]));
+  const removed = unit('obsolete', { 'entities/gone.decl': dead, ...files('slack-', slack) });
+  const live = unit('survivor', {
+    'virtual-textures/framed.mega2': data, 'virtual-textures/unindexed.mega2': small,
+    'entities/shared.decl': raw, 'animations/a.bmd6anim': asset, ...files('retained-', kept)
+  });
+  const p = pack([[dead], [data, Buffer.concat(frames), 'spk1'], [raw], [asset, compressed], [small, implicit, 'spk1'],
+    ...slack.flatMap((bytes, i) => [[bytes], [kept[i]]])]);
+  const e = p.layout.entries[1];
+  setFrameTable(e, frames, rawSizes);
+  const { plan } = await s.begin([removed, live]);
+  for (const [field, value] of [['raw_size', 0], ['raw_size', SLICE + 1], ['raw_size', rawSizes[0] - 1],
+    ['stored_size', SLICE + 1], ['stored_size', frames[0].length - 1]]) {
+    const before = e.frames[0][field];
+    e.frames[0][field] = value;
+    await s.plan(plan, [p.layout], 422);
+    e.frames[0][field] = before;
+  }
+  const { puts } = await s.plan(plan, [p.layout]);
+  assert.equal(puts.length, 1);
+  const receipt = await put(puts[0], p.data);
+  assert.equal((await s.commit(plan, [receipt])).held, true);
+  assert.equal((await s.commit(plan, [receipt])).held, true);
+
+  async function checkRanges(base, compacted) {
+    const { ranges } = await s.download([live]);
+    assert.deepEqual(ranges.slice(0, 3).map(r => r.offset), [base, base + frames[0].length, base + e.stored_size]);
+    for (const [i, frame] of frames.entries()) {
+      const r = ranges[i];
+      assert.equal(r.sha256, sha(frame));
+      assert.equal(r.size, frame.length);
+      assert.equal(r.entries.length, 1);
+      assert.equal(r.entries[0].codec, 'spk1');
+      assert.equal(r.entries[0].raw_offset, i === 0 ? 0 : rawSizes[0]);
+      assert.equal(r.entries[0].frame_size, rawSizes[i]);
+      assert.deepEqual(await bytes(await slice(r), 206), frame);
+    }
+    assert.deepEqual(ranges[2].entries.slice(0, 3).map(e => e.codec), ['raw', 'zstd', 'spk1']);
+    assert.deepEqual(await bytes(await slice(ranges[2]), 206), Buffer.concat([raw, compressed, implicit, ...(compacted ? kept : [])]));
+    return ranges[0].object;
+  }
+
+  const archivePath = '/mods/unit/' + live.hash + '/archive';
+  for (const path of [archivePath, '/mods/blob/' + sha(data)]) {
+    const r = await s.request(path);
+    assert.equal(r.status, 409);
+    assert.deepEqual(await r.json(), { error: newer });
+  }
+  // A legacy client that owns both SnapPack members can still request only
+  // the raw and Zstandard entries. The mask follows canonical path order.
+  const list = JSON.parse(live.manifest).files;
+  const mask = Buffer.alloc(Math.ceil(list.length / 8));
+  for (const [i, f] of list.entries()) {
+    if (f.sha256 === sha(raw) || f.sha256 === sha(asset)) mask[i >> 3] |= 1 << (i & 7);
+  }
+  const archive = await bytes(await s.request(archivePath + '?want=' + mask.toString('base64url')));
+  assert.ok(archive.includes(raw) && archive.includes(asset));
+  assert.ok(!archive.includes(frames[0]));
+  const old = await checkRanges(dead.length);
+  for (const [ref, u] of [['obsolete', removed], ['survivor', live]]) {
+    await s.post('/mods/map/claim', { ref, secret: sha(ref), rev: 1, units: [u.hash] }, 201);
+  }
+  await s.post('/mods/map/release', { ref: 'obsolete', secret: sha('obsolete'), rev: 2 }, 204);
+  const compacted = await checkRanges(0, true);
+  assert.notEqual(compacted, old);
+  assert.deepEqual(Buffer.from(await (await s.bucket.get(compacted)).arrayBuffer()),
+    Buffer.concat([...frames, raw, compressed, implicit, ...kept]));
+  assert.ok(await s.bucket.head(old), 'the original pack remains during its drain window');
+});
+
+test('SnapPack checks packed headers, bounds and stored frame digests before indexing', async t => {
+  const s = await store(t, false);
+  const data = Buffer.alloc(256, 9);
+  const u = unit('bad-frame', { 'virtual-textures/bad.mega2': data });
+  const mutations = [
+    ['magic', f => { f[0] ^= 1; }],
+    ['version', f => { f[4]++; }],
+    ['module', f => { f[5]++; }],
+    ['flags', f => { f[6]++; }],
+    ['raw size', f => { f.writeBigUInt64LE(257n, 8); }],
+    ['huge raw size', f => { f.writeBigUInt64LE(1n << 63n, 8); }],
+    ['payload size', f => { f.writeBigUInt64LE(999n, 16); }],
+    ['stream count', f => { f.writeUInt16LE(0, 24); }],
+    ['metadata size', f => { f.writeUInt16LE(33, 26); }]
+  ];
+  const valid = snapFrame(data.length, 64);
+  const cases = mutations.map(([name, mutate]) => {
+    const frame = Buffer.from(valid);
+    mutate(frame);
+    sealSnapHeader(frame);
+    return [name, frame];
+  });
+  const badCRC = Buffer.from(valid);
+  badCRC[28] ^= 1;
+  cases.push(['crc', badCRC], ['short header', valid.subarray(0, 31)], ['short payload', valid.subarray(0, -1)]);
+  for (const [name, frame] of cases) {
+    const { plan } = await s.begin([u]);
+    const p = pack([[data, frame, 'spk1']]);
+    const { puts } = await s.plan(plan, [p.layout]);
+    const refusal = await s.commit(plan, [await put(puts[0], p.data)], 422);
+    assert.match(refusal.error, /SnapPack frame has (an invalid|a truncated) header/, name);
+  }
+  const second = snapFrame(156, 42);
+  const first = snapFrame(100, 44);
+  const p = pack([[data, Buffer.concat([first, second]), 'spk1']]);
+  setFrameTable(p.layout.entries[0], [first, second], [100, 156]);
+  p.layout.entries[0].frames[1].stored_sha256 = sha('incorrect frame digest');
+  const { plan } = await s.begin([u]);
+  const { puts } = await s.plan(plan, [p.layout]);
+  const refusal = await s.commit(plan, [await put(puts[0], p.data)], 422);
+  assert.match(refusal.error, /frame has the wrong SHA-256/);
+  assert.equal((await s.admin('stats')).blobs, 0);
+});
+
+for (const direct of [false, true]) {
+  test((direct ? 'direct' : 'ticket') + ' SnapPack multipart checks headers across PUT parts and retries', async t => {
+    const s = await store(t, direct);
+    const rawSizes = [SLICE, 1024];
+    const data = Buffer.alloc(rawSizes[0] + rawSizes[1], 32);
+    const frames = [snapFrame(rawSizes[0], SLICE - 12), snapFrame(rawSizes[1], 70, 81)];
+    const u = unit('multipart-vt', { 'virtual-textures/multipart.mega2': data });
+    const p = pack([[data, Buffer.concat(frames), 'spk1']]);
+    const e = p.layout.entries[0];
+    const { plan } = await s.begin([u]);
+    await s.plan(plan, [p.layout], 422);
+    setFrameTable(e, frames, rawSizes);
+    const { puts } = await s.plan(plan, [p.layout]);
+    assert.deepEqual(puts.map(p => p.size), [SLICE, 58]);
+    const tail = p.data.subarray(SLICE);
+    await put(puts[1], Buffer.alloc(tail.length), direct ? 400 : 422);
+    const receipts = [await put(puts[0], p.data.subarray(0, SLICE)), await put(puts[1], tail)];
+    await s.commit(plan, receipts.slice().reverse(), direct ? 503 : 422);
+    assert.equal((await s.commit(plan, receipts)).held, true);
+    assert.equal((await s.commit(plan, receipts)).held, true);
+    const { ranges } = await s.download([u]);
+    assert.deepEqual(ranges.map(r => r.offset), [0, frames[0].length]);
+    assert.deepEqual(ranges.map(r => r.entries[0].raw_offset), [0, SLICE]);
+    assert.deepEqual(ranges.map(r => r.entries[0].frame_size), rawSizes);
+    for (const [i, r] of ranges.entries()) assert.equal(sha(await bytes(await slice(r), 206)), sha(frames[i]));
+    const retry = await slice(ranges[1]);
+    if (!direct) assert.equal(retry.headers.get('X-Transfer-Cache'), 'hit');
+    assert.deepEqual(await bytes(retry, 206), frames[1]);
+  });
+}
+
+test('multipart SnapPack commit only reads 32 bytes per frame and can retry a sealed object', async () => {
+  const frames = [snapFrame(SLICE, 72), snapFrame(100, 48)];
+  const spans = [0, SLICE - 12];
+  const object = 'multipart';
+  const entry = { offset: 0, raw_sha256: sha('decoded'), raw_size: SLICE + 100, codec: 'spk1',
+    stored_size: spans[1] + frames[1].length, stored_sha256: sha('stored') };
+  frames[0].writeBigUInt64LE(BigInt(spans[1] - 32), 16);
+  sealSnapHeader(frames[0]);
+  setFrameTable(entry, frames, [SLICE, 100]);
+  entry.frames[0].stored_size = spans[1];
+  const parts = [{ size: SLICE, sha256: sha('part one') }, { size: entry.stored_size - SLICE, sha256: sha('part two') }];
+  const batch = { direct: true, scripts: [], objects: [{ object, uploadId: 'upload', entries: [entry], parts, size: entry.stored_size }] };
+  const receipts = [{ etag: 'one' }, { etag: 'two' }];
+  const reads = [];
+  let completeCalls = 0, heads = 0;
+  const env = { MODS: {
+    resumeMultipartUpload(key, id) {
+      assert.equal(key, object);
+      assert.equal(id, 'upload');
+      return { complete: async parts => {
+        assert.deepEqual(parts, [{ partNumber: 1, etag: 'one' }, { partNumber: 2, etag: 'two' }]);
+        if (completeCalls++ > 0) throw Error('already completed');
+        return { size: entry.stored_size };
+      } };
+    },
+    async head(key) {
+      assert.equal(key, object);
+      heads++;
+      return { size: entry.stored_size };
+    },
+    async get(key, { range }) {
+      assert.equal(key, object);
+      assert.equal(range.length, 32);
+      assert.ok(spans.includes(range.offset));
+      reads.push(range.offset);
+      const frame = frames[spans.indexOf(range.offset)];
+      return { async arrayBuffer() { return Uint8Array.from(frame.subarray(0, 32)).buffer; } };
+    }
+  } };
+  const [index] = await verifyTransfer(env, batch, receipts, {});
+  assert.equal(index.blobs[0].crc, -1);
+  assert.deepEqual(JSON.parse(index.blobs[0].frames), entry.frames);
+  assert.deepEqual(JSON.parse(index.blobs[0].part_sha256), parts.map(p => p.sha256));
+  assert.deepEqual(await verifyTransfer(env, batch, receipts, {}), [index]);
+  assert.equal(heads, 1);
+  frames[1][31] ^= 1;
+  await assert.rejects(verifyTransfer(env, batch, receipts, {}), { status: 422, message: 'A SnapPack frame has an invalid header.' });
+  assert.deepEqual(reads, [...spans, ...spans, ...spans]);
+});
+
+test('packed SnapPack checks a split header in one stream and rejects an early end', async () => {
+  const data = Buffer.alloc(256, 73);
+  const frame = snapFrame(data.length, 72);
+  const p = pack([[raw], [data, frame, 'spk1']]);
+  const object = { ...p.layout, object: 'pack' };
+  const batch = { objects: [object], direct: true, scripts: [] };
+  const receipts = [{ etag: 'uploaded' }];
+  const header = object.entries[1].offset;
+  let reads = 0, payload = p.data;
+  const env = { MODS: {
+    head: async () => ({ size: p.data.length, etag: 'uploaded' }),
+    get: async (key, options) => {
+      reads++;
+      assert.equal(key, object.object);
+      assert.equal(options, undefined);
+      return { body: new ReadableStream({ start(controller) {
+        for (const chunk of [payload.subarray(0, header + 5), payload.subarray(header + 5, header + 31), payload.subarray(header + 31)]) {
+          controller.enqueue(chunk);
+        }
+        controller.close();
+      } }) };
+    }
+  } };
+  class StreamHash {
+    hash = createHash('sha256');
+    write(bytes) { this.hash.update(bytes); }
+    end() { return this.hash.digest('hex'); }
+  }
+  const [indexed] = await verifyTransfer(env, batch, receipts, { StreamHash });
+  assert.equal(indexed.blobs[1].crc, -1);
+  assert.equal(reads, 1);
+  const storedDigest = object.entries[1].stored_sha256;
+  object.entries[1].stored_sha256 = sha('incorrect stored digest');
+  await assert.rejects(verifyTransfer(env, batch, receipts, { StreamHash }), { status: 422, message: 'A stored file has the wrong SHA-256.' });
+  object.entries[1].stored_sha256 = storedDigest;
+  payload = payload.subarray(0, -1);
+  await assert.rejects(verifyTransfer(env, batch, receipts, { StreamHash }), { status: 422, message: 'The pack ended inside a file.' });
+  assert.equal(reads, 3);
+});
+
+test('SnapPack refuses Lua hashes in a batch, across pending batches and when reusing a stored asset', async t => {
+  const s = await store(t, false);
+  const data = Buffer.from('return 1\n'.repeat(64));
+  const p = pack([[data, snapFrame(data.length, 64), 'spk1']]);
+  const artwork = unit('artwork', { 'virtual-textures/alias.mega2': data });
+  const script = unit('script', { 'scripts/alias.lua': data });
+  const both = unit('both', { 'virtual-textures/alias.mega2': data, 'scripts/alias.lua': data });
+  for (const units of [[both], [artwork, script]]) {
+    const { plan } = await s.begin(units);
+    assert.deepEqual(await s.plan(plan, [p.layout], 422), { error: noScript });
+  }
+  const { plan } = await s.begin([artwork]);
+  const { puts } = await s.plan(plan, [p.layout]);
+  assert.deepEqual(await s.commit(plan, [await put(puts[0], p.data)], 422), { error: noScript });
+  assert.equal((await s.download([artwork, script])).units[0].state, 'missing');
+
+  const otherData = Buffer.from('return 2\n'.repeat(64));
+  const otherAsset = unit('stored', { 'virtual-textures/reuse.mega2': otherData });
+  const otherScript = unit('reused-script', { 'scripts/reuse.lua': otherData });
+  const otherPack = pack([[otherData, snapFrame(otherData.length, 64), 'spk1']]);
+  const storedPlan = await s.begin([otherAsset]);
+  const targets = await s.plan(storedPlan.plan, [otherPack.layout]);
+  await s.commit(storedPlan.plan, [await put(targets.puts[0], otherPack.data)]);
+  assert.deepEqual(await s.begin([otherScript], 422), { error: noScript });
+  const scriptPath = '/mods/unit/' + otherScript.hash + '/begin';
+  const legacy = await s.request(scriptPath, { method: 'POST', body: otherScript.manifest,
+    headers: signedHeaders(signer, 'POST', scriptPath, otherScript.manifest) });
+  assert.equal(legacy.status, 422);
+  assert.deepEqual(await legacy.json(), { error: noScript });
+  assert.deepEqual((await s.download([otherAsset, otherScript])).units.map(u => u.state), ['held', 'missing']);
 });

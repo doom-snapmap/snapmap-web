@@ -21,7 +21,7 @@
  * (WRITE_QUOTAS, D45) protect the bucket and its bill from abuse; a single upload of any size is
  * admitted. Every refusal is one plain sentence in "error". */
 
-import { layout, makeTargets, verifyTransfer, stripe } from './mods_transfer.js';
+import { layout, makeTargets, verifyTransfer, stripe, SNAPPACK_SCRIPT } from './mods_transfer.js';
 import { transport, transferBytes, PRIVATE_KEY_OBJECT } from './mods_transport.js';
 import { RequestError, readJsonObject, readBody } from './request_body.js';
 import { planStream, compressedSpans, compactPackStream, unitArchive, crc32, newObjectKey } from './mods_pack.js';
@@ -71,6 +71,7 @@ const BAD_SECRET = 'The secret is not 64 lowercase hex characters.';
 const NO_UNIT = 'The mod store does not have this unit.';
 const NO_BLOB = 'The mod store does not have this file.';
 const REMOVED = 'This unit was removed from the mod store.';
+const SNAPPACK_UPDATE = 'This mod requires a newer Snapmap+. Run the installer to update.';
 /* SPEC 5.22: what a client that speaks the retired routes is told. */
 export const RETIRED = 'This version of Snapmap+ cannot use the mod store; run the Snapmap+ installer to update.';
 
@@ -780,6 +781,7 @@ export function unitVerdict(bytes) {
       typeof doc.root.name !== 'string' || !doc.root.name || !displayText(doc.root.name)) return bad('names its root wrongly.');
   if ('spelled' in doc && !(typeof doc.spelled === 'string' && SALT_RE.test(doc.spelled))) return bad('names the namespace its files spell wrongly.');
   const sizes = new Map();
+  const scripts = new Set();
   let size = 0, last = null;
   for (const f of doc.files) {
     if (!plainObject(f) || Object.keys(f).length !== 3 || typeof f.path !== 'string' || typeof f.sha256 !== 'string' ||
@@ -790,6 +792,7 @@ export function unitVerdict(bytes) {
     last = f.path;
     if (sizes.has(f.sha256) && sizes.get(f.sha256) !== f.size) return bad('names one SHA-256 at two sizes.');
     sizes.set(f.sha256, f.size);
+    if (isScript(f.path)) scripts.add(f.sha256);
     size += f.size;
     if (!Number.isSafeInteger(size)) return bad('lists a total size beyond the supported integer range.');
   }
@@ -804,7 +807,7 @@ export function unitVerdict(bytes) {
     if (last !== null && g.path < last) return bad('lists DOOM\'s files out of order.');
     last = g.path;
   }
-  return { files: doc.files, game: doc.game, root: doc.root, spelled: doc.spelled ?? null, size, distinct: [...sizes] };
+  return { files: doc.files, game: doc.game, root: doc.root, spelled: doc.spelled ?? null, size, distinct: [...sizes], scripts: [...scripts] };
 }
 
 function hexOf(bytes) {
@@ -818,6 +821,14 @@ async function manifestBytes(env, row) {
   if (row.manifest !== null && row.manifest !== undefined) return new TextEncoder().encode(row.manifest);
   const obj = row.manifestObject || row.manifest_object ? await env.MODS.get(row.manifestObject || row.manifest_object) : null;
   return obj ? new Uint8Array(await obj.arrayBuffer()) : null;
+}
+
+// Old registry rows predate per-blob script markers. Read the canonical manifest
+// when a new SnapPack upload would otherwise reuse one of those references.
+export async function storedScriptHashes(env, row) {
+  const bytes = await manifestBytes(env, row);
+  const verdict = bytes && unitVerdict(bytes);
+  return verdict?.scripts ?? null;
 }
 
 /* ---------------- the checks (in a MOD_CHECKER Durable Object) ---------------- */
@@ -847,12 +858,13 @@ export async function beginIn(env, hash, bytes, auth) {
     await env.MODS.put(manifestObject, bytes, { httpMetadata: { contentType: 'application/json' } });
   }
   const result = await registry(env, 'beginUnit', {
-    hash, manifest, manifestObject, repairObject, mlen: bytes.byteLength, size: verdict.size, files: verdict.distinct,
+    hash, manifest, manifestObject, repairObject, mlen: bytes.byteLength, size: verdict.size, files: verdict.distinct, scripts: verdict.scripts,
     spelled: verdict.spelled, rootKind: verdict.root.kind, rootName: verdict.root.name, key: signed.key,
   });
   await deleteQueued(env, result.discard);
   await seen(env, signed);
   if (result.blocked) return { status: 451, body: { error: REMOVED, removed: [hash] } };
+  if (result.snapPackScript) return { status: 422, body: { error: SNAPPACK_SCRIPT } };
   if (result.conflict) return { status: 422, body: { error: 'The unit\'s manifest names a file at another size than the bytes of that SHA-256.' } };
   if (result.held) return { status: 200, body: { held: true } };
   return { status: 200, body: { missing: result.missing, partSize: PART_SIZE, oneRequest: ONE_REQUEST_MAX } };
@@ -1050,6 +1062,7 @@ export async function archivePlanIn(env, hash, want = null, release = null, prel
   if (!verdict || verdict.error) return null;
   const files = wantedFiles(verdict.files, want);
   if (files === 'bad') return { bad: true };
+  if (files.some(f => served.blobs[f.sha256]?.codec === 'spk1')) throw new RequestError(SNAPPACK_UPDATE, 409);
   for (const file of files) {
     const loc = served.blobs[file.sha256];
     if (loc?.crc === -1) await legacyCRC(env, file.sha256, loc);
@@ -1319,7 +1332,7 @@ async function getUnitArchive(req, env, hash, ctx) {
   const want = params.get('want'), release = params.get('release');
   const key = want === null ? edgeKey(req, release, ctx) : null;
   const cached = await edgeHit(key);
-  const served = await registry(env, 'unitServed', hash, !cached);
+  const served = await registry(env, 'unitServed', hash, !cached, !!cached);
   if (served?.state === 'removed') {
     try { await cached?.body?.cancel(); } catch { /* Unused cached stream. */ }
     return refuse(REMOVED, 451, { removed: [hash] });
@@ -1328,7 +1341,11 @@ async function getUnitArchive(req, env, hash, ctx) {
     try { await cached?.body?.cancel(); } catch { /* Unused cached stream. */ }
     return refuse(NO_UNIT, 404);
   }
-  if (cached) return cached;
+  if (cached) {
+    if (!served.snapPack) return cached;
+    try { await cached.body?.cancel(); } catch { /* Unused cached stream. */ }
+    return refuse(SNAPPACK_UPDATE, 409);
+  }
   const made = await archivePlanIn(env, hash, want, release, served);
   if (!made) return refuse(NO_UNIT, 404);
   if (made.bad) return refuse('The request names the unit\'s files with a mask that does not fit it.', 400);
@@ -1351,6 +1368,7 @@ async function getBlob(req, env, sha, ctx) {
   const loc = await registry(env, 'blobLocation', sha);
   if (loc?.blocked) return refuse(REMOVED, 451, { removed: [sha] });
   if (!loc) return refuse(NO_BLOB, 404);
+  if (loc.codec === 'spk1') return refuse(SNAPPACK_UPDATE, 409);
   const key = edgeKey(req, null, ctx);
   const cached = await edgeHit(key);
   if (cached) return cached;
@@ -1503,7 +1521,7 @@ async function beginBatch(env, body, signed, plan = null) {
       }
       prepared.push({
         hash, manifest, manifestObject, repairObject, mlen: bytes.byteLength, size: verdict.size,
-        files: verdict.distinct, spelled: verdict.spelled, rootKind: verdict.root.kind, rootName: verdict.root.name, key: signed.key,
+        files: verdict.distinct, scripts: verdict.scripts, spelled: verdict.spelled, rootKind: verdict.root.kind, rootName: verdict.root.name, key: signed.key,
       });
     }
   } catch (error) {
@@ -1511,8 +1529,7 @@ async function beginBatch(env, body, signed, plan = null) {
     throw error;
   }
 
-  const scripts = plan ? [...new Set(toPrepare.flatMap(({ verdict }) =>
-    verdict.files.filter(f => isScript(f.path)).map(f => f.sha256)))] : [];
+  const scripts = plan ? [...new Set(prepared.flatMap(u => u.scripts))] : [];
   const result = await registry(env, 'beginUnits', {
     transfer: plan ? { id: plan, scripts } : null,
     units: prepared,
@@ -1522,6 +1539,7 @@ async function beginBatch(env, body, signed, plan = null) {
 
   for (const [hash, r] of Object.entries(result.units)) {
     if (r.blocked) out[hash] = { removed: true, why: REMOVED };
+    else if (r.snapPackScript) out[hash] = { refused: true, why: SNAPPACK_SCRIPT };
     else if (r.conflict) out[hash] = { refused: true, why: 'The unit\'s manifest names a file at another size than the bytes of that SHA-256.' };
     else if (r.held) out[hash] = { held: true, missing: [] };
     else out[hash] = { held: false, missing: r.missing };
@@ -1713,6 +1731,8 @@ async function signedJson(req, path, max = PART_SIZE) {
 
 function planError(result) {
   if (result.removed) return refuse(REMOVED, 451, { removed: result.removed });
+  if (result.snapPackScript) return refuse(SNAPPACK_SCRIPT, 422);
+  if (result.snapPackManifestMissing) return refuse('Upload the missing unit manifest again before using SnapPack.', 409);
   if (result.gone || result.changed) return refuse('The transfer plan is out of date. Request a new plan.', 409);
   return null;
 }
@@ -1732,7 +1752,7 @@ async function postTransfer(req, env, path) {
   if (fault) return fault;
   if (path === '/mods/upload-plan') {
     if (batch.state !== 'planned') return refuse('This plan already has upload targets.', 409);
-    const { bytes, objects } = layout(body.objects, batch.missing);
+    const { bytes, objects } = layout(body.objects, batch.missing, batch.scripts);
     if (bytes) {
       const limit = await admit(req, env, [['mod_bytes', bytes]], false, signed.key, [['mod_daily_bytes', bytes]]);
       if (!limit.allowed) return rateLimited(limit);

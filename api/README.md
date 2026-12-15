@@ -38,13 +38,16 @@ requests. The unit address remains the SHA-256 of the exact format-2 manifest.
    only those files. With none missing, go straight to commit.
 2. Send the same route `{"plan":"...","objects":[...]}`. Each object has
    `size`, `sha256`, `parts` (each with `size` and `sha256`) and `entries`.
-   Each entry specifies `offset`, `codec` (`raw` or `zstd`), `raw_size`,
+   Each entry specifies `offset`, `codec` (`raw`, `zstd` or `spk1`), `raw_size`,
    `raw_sha256`, `stored_size` and `stored_sha256`. Offsets are absolute
    within the stored object. Entries cover the object once in order.
    A pack up to 32 MiB uses one part. A larger object contains one file
    with 32 MiB parts and a possibly shorter last part. A large compressed
    file has an ordered `frames` array on its entry. Each frame gives
-   `raw_size` (16 MiB except the tail), `stored_size` and `stored_sha256`.
+   `raw_size`, `stored_size` and `stored_sha256`. Each length is in the
+   range 1 byte through 32 MiB. The two sums must equal their respective
+   entry lengths. Zstandard usually uses 16 MiB of input per frame.
+   SnapPack groups whole virtual texture pages, so its frame sizes vary.
    The concatenated frames have one stored hash and may cross PUT part
    boundaries. The store charges the missing stored bytes once and assigns
    immutable random keys.
@@ -56,8 +59,14 @@ requests. The unit address remains the SHA-256 of the exact format-2 manifest.
 4. Send `POST /mods/upload-commit` with
    `{"plan":"...","receipts":[{"etag":"...","receipt":"..."}]}` in the same
    order. Use an empty receipt string for direct PUTs. The store checks
-   the results, completes multipart uploads and validates the stored and
-   decoded hashes of packed members before adopting their locations together.
+   the results, completes multipart uploads and checks the stored hashes of
+   packed members. It decodes packed Zstandard members to check their raw
+   hashes. For SnapPack it checks the 32-byte header and IEEE CRC-32 on
+   each frame. A single PUT uses the same streaming pass as the stored
+   hash check. Multipart objects use one 32-byte range read per frame
+   after part verification. The native receiver verifies decoded bytes
+   against the canonical raw SHA-256. A script digest cannot use SnapPack,
+   including when another path or unit shares that digest.
    A successful retry returns the same `{"held":true}`. Publish the claim
    as usual. Plans expire after a day. Unclaimed content stays staged for
    the ordinary upload window.
@@ -76,8 +85,10 @@ the file's raw hash and total size and specifies the destination in
 Verify the manifest and all raw file hashes before using a file. Multipart
 checksums authenticate the parts individually. They cannot establish a
 whole-file SHA-256 independently of the publisher. The receiving client
-checks the complete staged file. A legacy reader triggers a whole-file
-check and caches the ZIP CRC on first use.
+checks the complete staged file. Legacy readers can trigger a whole-file
+check to cache the ZIP CRC. SnapPack entries keep CRC -1. Requests for
+those entries through the legacy archive or blob routes return HTTP 409
+with "This mod requires a newer Snapmap+. Run the installer to update."
 
 Direct transfers require all three Worker secrets `R2_ACCOUNT_ID`,
 `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`. The optional `R2_MODS_BUCKET`
@@ -100,8 +111,10 @@ client with the corresponding range. The slice size stays bounded regardless
 of the size of the release.
 
 Raw ZIP packs and loose blobs already in the store keep their existing
-addresses and offsets. The additive schema-8 columns default to raw
-semantics. The legacy archive route decodes compressed members using
+addresses and offsets. The additive storage columns default to raw
+semantics. The nullable `unit_blob.script` marker identifies script
+references. An older reference with no marker requires a manifest check
+before the registry can adopt a SnapPack blob for that hash. The legacy archive route decodes compressed members using
 [fzstd 0.1.1](https://github.com/101arrowz/fzstd) with a local block
 iterator (license in `api/vendor/fzstd.LICENSE`). Shared-pack compaction
 copies the stored frames unchanged. HTTP 404 on a plan route tells a new
