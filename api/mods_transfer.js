@@ -18,7 +18,7 @@ function checkSnapPackScripts(objects, scripts) {
 }
 
 // Each frame has its own digest. Clients can reconstruct dependent MEGA2
-// mip spans after all the stored ranges have arrived. PUT part
+// mip spans as the required children arrive. PUT part
 // boundaries are fixed by the object store and may cut through a frame.
 function frameTable(e) {
   if (e.frames === undefined && (e.codec === 'raw' || e.raw_size <= SLICE)) return {};
@@ -272,12 +272,23 @@ export function stripe(entries) {
   for (const { object, total, header, parts, frames, ...e } of entries) {
     if (frames) {
       let offset = e.offset, rawOffset = 0;
-      for (const f of frames) {
+      // A long series of page frames with a compact suffix is a
+      // candidate pyramid. Give its prefix and suffix separate GETs
+      // so the receiver can schedule them first. This size heuristic
+      // affects latency only. The codec validates the actual recipe.
+      let tail = frames.length;
+      if (e.codec === 'spk1' && e.stored_size > 8 << 20 && frames.length >= 8) {
+        while (tail > 1 && frames[tail - 1].stored_size * 16 < frames[tail - 1].raw_size) tail--;
+      }
+      const streaming = tail < frames.length;
+      for (const [i, f] of frames.entries()) {
+        const split = streaming && (i === 1 || i === tail);
+        const limit = streaming && i < tail ? 8 << 20 : SLICE;
         // The hash on an individual frame cannot authenticate a concatenation.
         // Never merge through a multipart raw checksum or a gap.
         let range = ranges.at(-1);
-        if (!range || range.object !== object || range.offset + range.size !== offset ||
-            range.size + f.stored_size > SLICE || (range.sha256 && !range.entries[0].frame_size)) {
+        if (split || !range || range.object !== object || range.offset + range.size !== offset ||
+            range.size + f.stored_size > limit || (range.sha256 && !range.entries[0].frame_size)) {
           range = { object, total, offset, size: 0, entries: [], sha256: f.stored_sha256 };
           ranges.push(range);
         } else delete range.sha256;

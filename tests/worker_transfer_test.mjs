@@ -465,6 +465,21 @@ test('SnapPack checks packed headers, bounds and stored frame digests before ind
   assert.equal((await s.admin('stats')).blobs, 0);
 });
 
+test('long page sequences expose the header and compact suffix without reordering the plan', () => {
+  const frames = Array.from({ length: 15 }, (_, i) => ({
+    raw_size: i < 12 ? 2 << 20 : 20 << 20, stored_size: i < 12 ? 1500000 : 4096, stored_sha256: sha(String(i))
+  }));
+  const entry = { object: 'board', offset: 0, codec: 'spk1', frames,
+    stored_size: frames.reduce((n, f) => n + f.stored_size, 0) };
+  const ranges = stripe([entry]);
+  assert.deepEqual(ranges.map(r => r.entries.length), [1, 5, 5, 1, 3]);
+  assert.equal(ranges[0].sha256, frames[0].stored_sha256);
+  assert.equal(ranges.at(-1).offset, 18000000);
+  assert.equal(ranges.at(-1).size, 12288);
+  assert.deepEqual(ranges.flatMap(r => r.entries.map(e => e.stored_sha256)), frames.map(f => f.stored_sha256));
+  assert.equal(stripe([{ ...entry, codec: 'zstd' }]).length, 1);
+});
+
 test('MEGA2 tail coalesces by stored bytes while raw offsets cover several slices', async t => {
   const s = await store(t);
   const rawSizes = [2 << 20, SLICE, 20 << 20, 16 << 20];
