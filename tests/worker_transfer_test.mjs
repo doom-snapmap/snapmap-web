@@ -9,7 +9,7 @@ import { key, makeUnit, sha, signedHeaders, uploadUnit } from './workshop_client
 import { createS3Mock } from './transfer_s3.mjs';
 import { s3Signer } from '../api/mods_s3.js';
 import { SLICE } from '../api/mods_transport.js';
-import { verifyTransfer } from '../api/mods_transfer.js';
+import { stripe, verifyTransfer } from '../api/mods_transfer.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const signer = key();
@@ -21,6 +21,27 @@ const compressed = Buffer.from('28b52ffd60008f8d000048616e696d6174696f6e0100f40f
 const unit = (name, files) => makeUnit(files, { kind: 'entity', name });
 const a = unit('a', { 'entities/shared.decl': raw, 'animations/a.bmd6anim': asset });
 const b = unit('b', { 'animations/b.bmd6anim': asset });
+
+test('a full slice keeps both frame hashes and a lone frame keeps its range hash', () => {
+  const frames = [SLICE / 2, SLICE / 2, 41].map((stored_size, i) => ({
+    stored_size, raw_size: stored_size + 1024, stored_sha256: sha('part' + i)
+  }));
+  const entry = { object: 'mixed', offset: 0, total: SLICE + 41, codec: 'spk1', frames };
+  const [pair, single] = stripe([entry]);
+  assert.equal(pair.size, SLICE);
+  assert.equal('sha256' in pair, false);
+  assert.deepEqual(pair.entries.map(e => e.stored_sha256), frames.slice(0, 2).map(f => f.stored_sha256));
+  assert.equal(single.offset, SLICE);
+  assert.equal(single.sha256, frames[2].stored_sha256);
+  assert.equal(single.entries[0].raw_offset, SLICE + 2048);
+  const other = { ...entry, offset: SLICE + 42, frames: [frames[2]], codec: 'zstd' };
+  assert.equal(stripe([entry, other]).length, 3, 'never bridge a gap');
+  assert.equal(stripe([entry, { ...other, offset: SLICE + 41, object: 'other' }]).length, 3);
+  const together = stripe([entry, { ...other, offset: SLICE + 41 }]);
+  assert.equal(together.length, 2);
+  assert.deepEqual(together[1].entries.map(e => e.codec), ['spk1', 'zstd']);
+  assert.equal('sha256' in together[1], false);
+});
 
 function pack(entries) {
   const data = Buffer.concat(entries.map(([bytes, stored]) => stored || bytes));
@@ -50,7 +71,7 @@ function snapFrame(rawSize, storedSize, fill = 71) {
   frame.writeBigUInt64LE(BigInt(rawSize), 8);
   frame.writeBigUInt64LE(BigInt(storedSize - 32), 16);
   frame.writeUInt16LE(1, 24);
-  frame.writeUInt16LE(0, 26);
+  frame.writeUInt16LE(8, 26);
   sealSnapHeader(frame);
   return frame;
 }
@@ -232,12 +253,12 @@ test('a large compressed member has seekable independent frames and a checked fr
   const { puts } = await s.plan(plan, [p.layout]);
   await s.commit(plan, [await put(puts[0], p.data)]);
   const { ranges } = await s.download([u]);
-  assert.equal(ranges.length, 2);
-  for (const [i, r] of ranges.entries()) {
-    assert.equal(r.entries[0].raw_offset, i * n);
-    assert.equal(r.entries[0].frame_size, rawSizes[i]);
-    assert.deepEqual(await bytes(await slice(r), 206), frames[i]);
-  }
+  assert.equal(ranges.length, 1);
+  assert.equal(ranges[0].sha256, undefined);
+  assert.deepEqual(await bytes(await slice(ranges[0]), 206), p.data);
+  assert.deepEqual(ranges[0].entries.map(e => e.stored_sha256), frames.map(f => sha(f)));
+  assert.deepEqual(ranges[0].entries.map(e => e.raw_offset), [0, n]);
+  assert.deepEqual(ranges[0].entries.map(e => e.frame_size), rawSizes);
   const read = await s.request('/mods/blob/' + sha(data), { headers: { Range: 'bytes=' + (n - 8) + '-' + (n + 8) } });
   assert.deepEqual(await bytes(read, 206), data.subarray(n - 8, n + 9));
 });
@@ -356,19 +377,18 @@ test('SnapPack packed frames stay seekable and survive mixed-codec shared-pack c
 
   async function checkRanges(base, compacted) {
     const { ranges } = await s.download([live]);
-    assert.deepEqual(ranges.slice(0, 3).map(r => r.offset), [base, base + frames[0].length, base + e.stored_size]);
+    const [r] = ranges;
+    assert.equal(r.offset, base);
+    assert.equal(r.sha256, undefined);
     for (const [i, frame] of frames.entries()) {
-      const r = ranges[i];
-      assert.equal(r.sha256, sha(frame));
-      assert.equal(r.size, frame.length);
-      assert.equal(r.entries.length, 1);
-      assert.equal(r.entries[0].codec, 'spk1');
-      assert.equal(r.entries[0].raw_offset, i === 0 ? 0 : rawSizes[0]);
-      assert.equal(r.entries[0].frame_size, rawSizes[i]);
-      assert.deepEqual(await bytes(await slice(r), 206), frame);
+      assert.equal(r.entries[i].stored_sha256, sha(frame));
+      assert.equal(r.entries[i].offset, base + (i ? frames[0].length : 0));
+      assert.equal(r.entries[i].codec, 'spk1');
+      assert.equal(r.entries[i].raw_offset, i === 0 ? 0 : rawSizes[0]);
+      assert.equal(r.entries[i].frame_size, rawSizes[i]);
     }
-    assert.deepEqual(ranges[2].entries.slice(0, 3).map(e => e.codec), ['raw', 'zstd', 'spk1']);
-    assert.deepEqual(await bytes(await slice(ranges[2]), 206), Buffer.concat([raw, compressed, implicit, ...(compacted ? kept : [])]));
+    assert.deepEqual(r.entries.slice(2, 5).map(e => e.codec), ['raw', 'zstd', 'spk1']);
+    assert.deepEqual(await bytes(await slice(r), 206), Buffer.concat([...frames, raw, compressed, implicit, ...(compacted ? kept : [])]));
     return ranges[0].object;
   }
 
@@ -407,7 +427,8 @@ test('SnapPack checks packed headers, bounds and stored frame digests before ind
   const mutations = [
     ['magic', f => { f[0] ^= 1; }],
     ['version', f => { f[4]++; }],
-    ['module', f => { f[5]++; }],
+    ['solid', f => { f[5] = 0; }],
+    ['module', f => { f[5] = 6; }],
     ['flags', f => { f[6]++; }],
     ['raw size', f => { f.writeBigUInt64LE(257n, 8); }],
     ['huge raw size', f => { f.writeBigUInt64LE(1n << 63n, 8); }],
@@ -447,9 +468,14 @@ test('SnapPack checks packed headers, bounds and stored frame digests before ind
 for (const direct of [false, true]) {
   test((direct ? 'direct' : 'ticket') + ' SnapPack multipart checks headers across PUT parts and retries', async t => {
     const s = await store(t, direct);
-    const rawSizes = [SLICE, 1024];
-    const data = Buffer.alloc(rawSizes[0] + rawSizes[1], 32);
-    const frames = [snapFrame(rawSizes[0], SLICE - 12), snapFrame(rawSizes[1], 70, 81)];
+    const rawSizes = [SLICE / 2, SLICE / 2, 1024, 1024];
+    const data = Buffer.alloc(SLICE + 2048, 32);
+    const frames = [snapFrame(rawSizes[0], SLICE / 2 - 4), snapFrame(rawSizes[1], SLICE / 2 - 8),
+      snapFrame(1024, 70, 81), snapFrame(1024, 60)];
+    for (const [i, frame] of frames.entries()) {
+      frame[5] = i + 2;
+      sealSnapHeader(frame);
+    }
     const u = unit('multipart-vt', { 'virtual-textures/multipart.mega2': data });
     const p = pack([[data, Buffer.concat(frames), 'spk1']]);
     const e = p.layout.entries[0];
@@ -457,7 +483,7 @@ for (const direct of [false, true]) {
     await s.plan(plan, [p.layout], 422);
     setFrameTable(e, frames, rawSizes);
     const { puts } = await s.plan(plan, [p.layout]);
-    assert.deepEqual(puts.map(p => p.size), [SLICE, 58]);
+    assert.deepEqual(puts.map(p => p.size), [SLICE, 118]);
     const tail = p.data.subarray(SLICE);
     await put(puts[1], Buffer.alloc(tail.length), direct ? 400 : 422);
     const receipts = [await put(puts[0], p.data.subarray(0, SLICE)), await put(puts[1], tail)];
@@ -465,13 +491,17 @@ for (const direct of [false, true]) {
     assert.equal((await s.commit(plan, receipts)).held, true);
     assert.equal((await s.commit(plan, receipts)).held, true);
     const { ranges } = await s.download([u]);
-    assert.deepEqual(ranges.map(r => r.offset), [0, frames[0].length]);
-    assert.deepEqual(ranges.map(r => r.entries[0].raw_offset), [0, SLICE]);
-    assert.deepEqual(ranges.map(r => r.entries[0].frame_size), rawSizes);
-    for (const [i, r] of ranges.entries()) assert.equal(sha(await bytes(await slice(r), 206)), sha(frames[i]));
+    assert.deepEqual(ranges.map(r => r.offset), [0, SLICE - 12]);
+    assert.deepEqual(ranges.map(r => r.size), [SLICE - 12, 130]);
+    assert.ok(ranges.every(r => !r.sha256 && r.entries.length === 2));
+    const entries = ranges.flatMap(r => r.entries);
+    assert.deepEqual(entries.map(e => e.raw_offset), [0, SLICE / 2, SLICE, SLICE + 1024]);
+    assert.deepEqual(entries.map(e => e.frame_size), rawSizes);
+    assert.deepEqual(entries.map(e => e.stored_sha256), frames.map(f => sha(f)));
+    for (const r of ranges) assert.equal(sha(await bytes(await slice(r), 206)), sha(p.data.subarray(r.offset, r.offset + r.size)));
     const retry = await slice(ranges[1]);
     if (!direct) assert.equal(retry.headers.get('X-Transfer-Cache'), 'hit');
-    assert.deepEqual(await bytes(retry, 206), frames[1]);
+    assert.deepEqual(await bytes(retry, 206), Buffer.concat(frames.slice(2)));
   });
 }
 

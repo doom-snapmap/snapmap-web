@@ -144,9 +144,9 @@ function checkSnapPackHeader(header, { raw_size, stored_size }) {
   const payload = stored_size - SPK_HEADER;
   const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
   if (header.byteLength !== SPK_HEADER || view.getUint32(0, true) !== 0x314b5053 ||
-      view.getUint8(4) !== 1 || view.getUint8(5) !== 1 || view.getUint16(6, true) !== 0 ||
+      view.getUint8(4) !== 1 || view.getUint8(5) < 1 || view.getUint8(5) > 5 || view.getUint16(6, true) !== 0 ||
       view.getBigUint64(8, true) !== BigInt(raw_size) || view.getBigUint64(16, true) !== BigInt(payload) ||
-      !view.getUint16(24, true) || view.getUint16(26, true) > payload ||
+      !view.getUint16(24, true) || view.getUint16(26, true) < 8 || view.getUint16(26, true) >= payload ||
       view.getUint32(28, true) !== crc32(header.subarray(0, 28))) {
     reject('A SnapPack frame has an invalid header.');
   }
@@ -154,12 +154,18 @@ function checkSnapPackHeader(header, { raw_size, stored_size }) {
 
 async function checkSnapPackRanges(env, object, e) {
   let offset = e.offset;
-  for (const span of e.frames || [e]) {
-    if (span.stored_size < SPK_HEADER) reject('A SnapPack frame has a truncated header.');
-    const header = await env.MODS.get(object, { range: { offset, length: SPK_HEADER } });
-    if (!header) reject('The uploaded SnapPack object is missing.');
-    checkSnapPackHeader(new Uint8Array(await header.arrayBuffer()), span);
-    offset += span.stored_size;
+  // Keep metadata reads bounded even with hundreds of small entropy frames.
+  // Capture each absolute offset before starting the next request.
+  const frames = e.frames || [e];
+  for (let i = 0; i < frames.length; i += 4) {
+    await Promise.all(frames.slice(i, i + 4).map(async span => {
+      if (span.stored_size < SPK_HEADER) reject('A SnapPack frame has a truncated header.');
+      const range = { offset, length: SPK_HEADER };
+      offset += span.stored_size;
+      const header = await env.MODS.get(object, { range });
+      if (!header) reject('The uploaded SnapPack object is missing.');
+      checkSnapPackHeader(new Uint8Array(await header.arrayBuffer()), span);
+    }));
   }
 }
 
@@ -266,9 +272,17 @@ export function stripe(entries) {
     if (frames) {
       let offset = e.offset, rawOffset = 0;
       for (const f of frames) {
-        ranges.push({ object, total, offset, size: f.stored_size, sha256: f.stored_sha256,
-          entries: [{ ...e, offset, stored_size: f.stored_size, stored_sha256: f.stored_sha256,
-            raw_offset: rawOffset, frame_size: f.raw_size }] });
+        // The hash on an individual frame cannot authenticate a concatenation.
+        // Never merge through a multipart raw checksum or a gap.
+        let range = ranges.at(-1);
+        if (!range || range.object !== object || range.offset + range.size !== offset ||
+            range.size + f.stored_size > SLICE || (range.sha256 && !range.entries[0].frame_size)) {
+          range = { object, total, offset, size: 0, entries: [], sha256: f.stored_sha256 };
+          ranges.push(range);
+        } else delete range.sha256;
+        range.entries.push({ ...e, offset, stored_size: f.stored_size, stored_sha256: f.stored_sha256,
+          raw_offset: rawOffset, frame_size: f.raw_size });
+        range.size += f.stored_size;
         offset += f.stored_size;
         rawOffset += f.raw_size;
       }
