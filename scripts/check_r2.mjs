@@ -5,8 +5,8 @@ import { s3Signer } from '../api/mods_s3.js';
 try {
   let input = '';
   for await (const chunk of process.stdin) input += chunk;
-  const { R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_MODS_BUCKET } = JSON.parse(input);
-  const sign = await s3Signer({ R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_MODS_BUCKET });
+  const env = JSON.parse(input);
+  const sign = await s3Signer({ ...env, LOCAL_DEVELOPMENT: '0' });
   const res = await fetch(await sign('HEAD', '', { expires: 60 }), {
     method: 'HEAD', redirect: 'error', signal: AbortSignal.timeout(15000)
   });
