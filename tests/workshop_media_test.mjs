@@ -170,6 +170,11 @@ test('Workshop mod screenshots API, auth, validation, caps, ordering, caching an
 
       const modHtml = await (await get('/workshop/' + modSlug, { headers: { Cookie: modCookie } })).text();
       assert.ok(modHtml.includes('id="ws-media-mgr"'), 'moderators see media manager');
+      assert.match(ownerHtml, /id="ws-editor".*Edit listing details.*id="ws-media-mgr"/);
+      for (const html of [anonHtml, otherHtml, modHtml]) assert.doesNotMatch(html, /ws-editor|ws-details-form/);
+      await checked(await cookieReq('/workshop/mods/' + modId, otherCookie, {
+        method: 'PATCH', body: JSON.stringify({ tags: ['other'] }), type: 'application/json'
+      }), 403);
     });
 
     await t.test('authentication, ownership and origin enforcement', async () => {
@@ -434,10 +439,38 @@ test('Workshop mod screenshots API, auth, validation, caps, ordering, caching an
         await page.getByRole('button', { name: 'Sign in', exact: true }).click();
         await page.waitForURL(url + '/workshop/' + modSlug);
 
+        // The owner can edit metadata without reloading the gallery or uploading another unit.
+        const editor = page.locator('#ws-editor');
+        await editor.locator('summary').click();
+        await editor.getByLabel('Title').fill('Gallery & props');
+        await editor.getByLabel('Summary').fill('A <new> summary');
+        await editor.getByRole('button', { name: 'gallery', exact: true }).click();
+        await editor.getByRole('button', { name: 'props', exact: true }).click();
+        await editor.getByLabel('Custom tag').fill('  Skybox, props ');
+        await editor.getByLabel('Custom tag').press('Enter');
+        const patch = page.waitForResponse((r) => r.url().endsWith('/workshop/mods/' + modId) && r.request().method() === 'PATCH');
+        await editor.getByRole('button', { name: 'Save changes' }).click();
+        const saved = await (await patch).json();
+        assert.deepEqual(saved.tags, ['props', 'skybox']);
+        assert.equal(saved.head_seq, 1);
+        await editor.getByText('Listing saved.').waitFor();
+        assert.equal(await page.locator('.wk-title').textContent(), 'Gallery & props');
+        assert.equal(await page.locator('.wk-lead').textContent(), 'A <new> summary');
+        assert.deepEqual(await page.locator('.wk-hero .wk-tags a').allTextContents(), saved.tags);
+        assert.equal(await page.locator('.wk-tags a').last().getAttribute('href'), '/workshop?tag=skybox');
+        assert.equal(await page.locator('#ws-shot').getAttribute('alt'), 'Screenshot 1 of Gallery & props');
+        await editor.getByLabel('Title').fill('Unsaved title');
+        await editor.getByLabel('Title').press('Escape');
+        assert.equal(await editor.getByLabel('Title').inputValue(), saved.name);
+        assert.equal(await editor.evaluate((el) => el.open), false);
+        assert.match(await (await get('/workshop/' + modSlug)).text(), /Gallery &amp; props.*A &lt;new&gt; summary/);
+
         // Open Manage screenshots drawer
         const mgr = page.locator('#ws-media-mgr');
         await mgr.locator('summary').click();
         assert.equal(await page.locator('#ws-media-count').textContent(), '6 / 8');
+        assert.equal(await mgr.locator('.wk-mgr-remove-form').count(), 6);
+        assert.equal(await mgr.locator('#ws-media-input').evaluate((el) => el.form.id), 'ws-media-form');
 
         // Upload a new PNG through the file input
         const uploadDone = page.waitForResponse((r) => r.url().endsWith(mediaBase) && r.request().method() === 'POST');
@@ -511,6 +544,7 @@ test('Workshop mod screenshots API, auth, validation, caps, ordering, caching an
       assert.equal((await cookieReq(mediaBase + '/' + sampleKey.split('/').pop(), authorCookie, { method: 'DELETE' })).status, 403);
       const delistedOwnerHtml = await (await get('/workshop/' + modSlug, { headers: { Cookie: authorCookie } })).text();
       assert.ok(!delistedOwnerHtml.includes('id="ws-media-mgr"'), 'delisted moderated mod hides manager from owner');
+      assert.doesNotMatch(delistedOwnerHtml, /ws-editor/);
 
       // Restore listing so author can unpublish.
       await checked(

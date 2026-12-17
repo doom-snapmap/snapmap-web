@@ -4,13 +4,16 @@ import { readBody, readJsonObject, RequestError } from './request_body.js';
 import { authOf, verifyBody } from './mods_publisher.js';
 import { checkRate } from './rate.js';
 import { readWorkshopManifest, replaceWorkshopClaim, setWorkshopBlockedBlobs } from './mods_store.js';
-import { workshopPage, mediaUrl } from './workshop_pages.js';
+import { workshopPage, mediaUrl, WORKSHOP_TAGS } from './workshop_pages.js';
 
 const ID = /^[a-z][a-z0-9]{7}$/;
 const SHA = /^[a-f0-9]{64}$/;
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const GIB = 1024 ** 3;
 const CAPS = { release: 4 * GIB, mod: 10 * GIB, account: 50 * GIB };
+const WEB_PAGE_SIZE = 12;
+const API_PAGE_SIZE = 24;
+const MAX_TAGS = 12;
 const MAX_MEDIA = 8;
 const MAX_MEDIA_BYTES = 4 * 1024 * 1024;
 const MEDIA_FILE = /^[0-9a-f]{32}\.(png|jpg|webp)$/;
@@ -35,6 +38,20 @@ function string(value, limit, allowEmpty = true) {
   if (typeof value !== 'string' || value.length > limit || (!allowEmpty && !value.trim()))
     fail('Invalid text field.', 400);
   return value.trim();
+}
+function normalizeTags(raw, fromManifest = false) {
+  if (!Array.isArray(raw) || (!fromManifest && raw.length > MAX_TAGS)) fail('Provide up to twelve tags.', 400);
+  const tags = new Set();
+  for (const value of raw) {
+    const tag = typeof value === 'string' ? value.trim().toLowerCase() : '';
+    if (!tag || tag.length > 40) {
+      if (fromManifest) continue;
+      fail('Each tag must be between 1 and 40 characters.', 400);
+    }
+    tags.add(tag);
+    if (tags.size === MAX_TAGS) break;
+  }
+  return JSON.stringify([...tags].sort());
 }
 function requiredId(id) {
   if (typeof id !== 'string' || !ID.test(id)) fail('Invalid mod id.', 400);
@@ -98,27 +115,37 @@ function releaseSections(db, id, seq, values) {
   }
   return { inline, overflow };
 }
-async function browse(db, url) {
+async function browse(db, url, forPage = false) {
   const q = string(url.searchParams.get('q') || '', 200);
-  const tag = string(url.searchParams.get('tag') || '', 40).toLowerCase();
+  const requestedTags = url.searchParams.getAll('tag').flatMap((t) => t.split(','));
+  const tags = [...new Set(requestedTags.map((t) => string(t.trim().toLowerCase(), 40)).filter(Boolean))];
   const sort = url.searchParams.get('sort') || 'updated';
   const sorts = { updated: 'updated', subscribers: 'subscribers', newest: 'created' };
   if (!Object.hasOwn(sorts, sort)) fail('Unknown sort order.', 400);
   const column = 'm.' + sorts[sort];
-  let query =
-    "SELECT m.id,m.slug,m.name,m.summary,m.tags,m.state,m.head_seq,m.subscribers,m.created,m.updated FROM mod m WHERE m.state='listed'";
+  const select = 'SELECT m.id,m.slug,m.name,m.summary,m.tags,m.state,m.head_seq,m.subscribers,m.created,m.updated';
+  let query = " FROM mod m WHERE m.state='listed'";
   const args = [];
   if (q) {
     const terms = q.match(/[\p{L}\p{N}_]+/gu);
-    if (!terms) return { mods: [], cursor: null };
-    query += ' AND m.rowid IN (SELECT rowid FROM mod_fts WHERE mod_fts MATCH ?)';
-    args.push(terms.map((term) => '"' + term + '"*').join(' AND '));
+    if (terms) {
+      query += ' AND m.rowid IN (SELECT rowid FROM mod_fts WHERE mod_fts MATCH ?)';
+      args.push(terms.map((term) => '"' + term + '"*').join(' AND '));
+    } else query += ' AND 0';
   }
-  if (tag) {
-    query += ' AND EXISTS (SELECT 1 FROM json_each(m.tags) WHERE value=?)';
-    args.push(tag);
+  if (tags.length > MAX_TAGS) {
+    // No listing can contain more than MAX_TAGS distinct tags.
+    query += ' AND 0';
+  } else {
+    for (const tag of tags) {
+      query += ' AND EXISTS (SELECT 1 FROM json_each(m.tags) WHERE value=?)';
+      args.push(tag);
+    }
   }
-  const cursor = url.searchParams.get('cursor');
+  // The first and subsequent cursor requests do not need a count.
+  const cursor = !forPage && url.searchParams.get('cursor');
+  let limit = API_PAGE_SIZE, offset = 0;
+  let pagination = {};
   if (cursor) {
     let c;
     try {
@@ -130,9 +157,19 @@ async function browse(db, url) {
       fail('Invalid cursor.', 400);
     query += ' AND (' + column + '<? OR (' + column + '=? AND m.id>?))';
     args.push(c[1], c[1], c[2]);
+  } else if (forPage || url.searchParams.has('page') || url.searchParams.has('per_page')) {
+    const { total } = await first(db, 'SELECT COUNT(*) AS total' + query, ...args);
+    const size = Number(url.searchParams.get('per_page'));
+    if (forPage) limit = WEB_PAGE_SIZE;
+    else if (Number.isInteger(size) && size > 0) limit = Math.min(size, API_PAGE_SIZE);
+    const pages = Math.max(1, Math.ceil(total / limit));
+    const page = Math.min(pages, Math.max(1, Math.floor(Number(url.searchParams.get('page'))) || 1));
+    offset = (page - 1) * limit;
+    pagination = { total, page, per_page: limit, total_pages: pages };
   }
-  const found = await rows(db, query + ' ORDER BY ' + column + ' DESC,m.id LIMIT 25', ...args);
-  const page = found.slice(0, 24);
+  const found = await rows(db, select + query + ' ORDER BY ' + column + ' DESC,m.id LIMIT ? OFFSET ?',
+    ...args, forPage ? limit : limit + 1, offset);
+  const page = found.slice(0, limit);
   const ids = page.map((m) => m.id);
   const mediaRows = ids.length
     ? await rows(
@@ -157,7 +194,9 @@ async function browse(db, url) {
       cover: covers.get(r.id) || '',
       media_count: counts.get(r.id) || 0
     })),
-    cursor: found.length === 25 ? btoa(JSON.stringify([sort, last[sorts[sort]], last.id])) : null
+    cursor: found.length > limit ? btoa(JSON.stringify([sort, last[sorts[sort]], last.id])) : null,
+    ...pagination,
+    ...(forPage ? { tags } : {})
   };
 }
 
@@ -297,6 +336,12 @@ async function publish(req, env, routeId = null) {
     return m.id ? m : null;
   }
   const previous = await checkOwner();
+  const hasName = Object.hasOwn(input, 'name');
+  const hasSummary = Object.hasOwn(input, 'summary');
+  const hasTags = Object.hasOwn(input, 'tags');
+  const name = hasName ? string(input.name, 100, false) : null;
+  const summary = hasSummary ? string(input.summary, 500, true) : null;
+  const tags = hasTags ? normalizeTags(input.tags) : null;
   const label = string(input.label ?? '', 80),
     notes = string(input.notes ?? '', 32768),
     minimum = string(input.product_min ?? '', 40);
@@ -325,10 +370,28 @@ async function publish(req, env, routeId = null) {
       )
     : null;
   if (existing && existing.seq === m.head_seq) {
+    // This manifest is immutable. Replaying it must not undo a website edit or
+    // change fields omitted from a partial metadata update.
+    let listingUpdated = false;
+    if (existing.state === 'live' && (hasName || hasSummary || hasTags)) {
+      const [, result] = await db.batch([
+        guard(db, id, gen),
+        stmt(db, `UPDATE mod SET name=COALESCE(?,name),summary=COALESCE(?,summary),tags=COALESCE(?,tags),updated=?
+          WHERE id=? AND (name<>COALESCE(?,name) OR summary<>COALESCE(?,summary) OR tags<>COALESCE(?,tags))`,
+          name, summary, tags, Date.now(), id, name, summary, tags)
+      ]);
+      listingUpdated = result.meta.changes > 0;
+    }
     await cleanClaim(env, id, gen);
     if (existing.state !== 'live') fail('This release was retired. Publish a new release unit.', 409);
-    return json(await releaseRow(db, existing));
+    const release = await releaseRow(db, existing);
+    if (listingUpdated) release.listing_updated = true;
+    return json(release);
   }
+  const mod = manifest.mod;
+  const nextName = name ?? (String(mod.name || '').trim().slice(0, 100) || null);
+  const nextSummary = summary ?? (typeof mod.description === 'string' ? mod.description.slice(0, 500) : null);
+  const nextTags = tags ?? (Array.isArray(mod.tags) ? normalizeTags(mod.tags, true) : null);
   const prior = await live(db, id);
   const oldManifest = prior.length ? await readWorkshopManifest(env, prior[0].unit) : null;
   if (prior.length && !oldManifest) fail('The previous head is unavailable.', 503);
@@ -343,13 +406,14 @@ async function publish(req, env, routeId = null) {
     changes.push(
       stmt(
         db,
-        `INSERT INTO mod(id,owner,slug,name,summary,state,created,updated,subscribers)
-    VALUES(?,?,?,?,?,'listed',?,?,(SELECT COUNT(*) FROM subscription WHERE mod=? AND state='subscribed'))`,
+        `INSERT INTO mod(id,owner,slug,name,summary,tags,state,created,updated,subscribers)
+    VALUES(?,?,?,?,?,?,'listed',?,?,(SELECT COUNT(*) FROM subscription WHERE mod=? AND state='subscribed'))`,
         id,
         account.id,
         id,
-        String(manifest.mod.name || id).slice(0, 100),
-        String(manifest.mod.description || '').slice(0, 500),
+        nextName ?? id,
+        nextSummary ?? '',
+        nextTags ?? '[]',
         now,
         now,
         id
@@ -395,9 +459,13 @@ async function publish(req, env, routeId = null) {
     stmt(
       db,
       `UPDATE mod SET head_seq=?,updated=?,
+      name=COALESCE(?,name),summary=COALESCE(?,summary),tags=COALESCE(?,tags),
       retained_bytes=(SELECT COALESCE(SUM(bytes),0) FROM workshop_blob WHERE mod=? AND last_seq=?) WHERE id=?`,
       seq,
       now,
+      nextName,
+      nextSummary,
+      nextTags,
       id,
       seq,
       id
@@ -469,10 +537,7 @@ async function patchListing(req, env, id) {
   if (changes.homepage && !['http:', 'https:'].includes(new URL(changes.homepage).protocol))
     fail('Invalid homepage.', 400);
   if (changes.body_md !== undefined) changes.body_html = renderMarkdown(changes.body_md);
-  if (input.tags !== undefined) {
-    if (!Array.isArray(input.tags) || input.tags.length > 12) fail('Provide up to twelve tags.', 400);
-    changes.tags = JSON.stringify([...new Set(input.tags.map((t) => string(t, 40, false).toLowerCase()))].sort());
-  }
+  if (Object.hasOwn(input, 'tags')) changes.tags = normalizeTags(input.tags);
   if (input.state !== undefined && !['listed', 'unlisted'].includes(input.state))
     fail('Unknown listing state.', 400);
   const m = await first(db, 'SELECT * FROM mod WHERE id=?', id);
@@ -979,24 +1044,21 @@ async function pageExtras(db, slug, data) {
     const author = await first(db, 'SELECT id,display,handle,avatar,role FROM account WHERE id=?', data.owner);
     return { author: author || null, media: data.media || [] };
   }
-  const [totals, topTags] = await Promise.all([
-    first(db, "SELECT COUNT(*) AS n,COALESCE(SUM(subscribers),0) AS subscriptions FROM mod WHERE state='listed'"),
-    rows(
-      db,
-      "SELECT value AS tag,COUNT(*) AS n FROM mod,json_each(mod.tags) WHERE mod.state='listed' GROUP BY value ORDER BY n DESC,value LIMIT 12"
-    )
-  ]);
-  const cover = {};
-  for (const m of data.mods) if (m.cover) cover[m.id] = m.cover;
-  return { cover, total: totals?.n || 0, subscriptions: totals?.subscriptions || 0, topTags };
+  // Include the counts for core and selected tags even below the popularity cutoff.
+  const topTags = await rows(db, `WITH counts AS (
+    SELECT value AS tag,COUNT(*) AS n FROM mod,json_each(mod.tags) WHERE mod.state='listed' GROUP BY value
+  ) SELECT tag,n FROM counts WHERE tag IN (SELECT tag FROM counts ORDER BY n DESC,tag LIMIT 12)
+    OR tag IN (SELECT value FROM json_each(?)) ORDER BY n DESC,tag`, JSON.stringify([...WORKSHOP_TAGS, ...data.tags]));
+  return { topTags };
 }
 async function publicHtml(req, env, ctx, slug) {
   const source = new URL(req.url);
   const url = new URL(source.pathname, source.origin);
   if (!slug) {
-    for (const field of ['q', 'tag', 'sort', 'cursor']) {
+    for (const field of ['q', 'sort', 'page']) {
       if (source.searchParams.has(field)) url.searchParams.set(field, source.searchParams.get(field));
     }
+    for (const tag of source.searchParams.getAll('tag')) url.searchParams.append('tag', tag);
   }
   const account = await optionalSession(req, env);
   if (slug && account) {
@@ -1014,7 +1076,7 @@ async function publicHtml(req, env, ctx, slug) {
     const hit = await cache.match(key.toString());
     if (hit) return hit;
   }
-  const data = slug ? await detail(env.DB, slug, true) : await browse(env.DB, url);
+  const data = slug ? await detail(env.DB, slug, true) : await browse(env.DB, url, true);
   const response = workshopPage(url, slug, data, account, env, await pageExtras(env.DB, slug, data));
   if (cache && response.status === 200) ctx.waitUntil(cache.put(key.toString(), response.clone()));
   return response;
@@ -1029,7 +1091,7 @@ export async function handleWorkshop(req, env, ctx) {
     const read = req.method === 'GET' || req.method === 'HEAD';
     if (!area && read) return await publicHtml(req, env, ctx, null);
     if (area === 'heads' && !id && req.method === 'POST') return json(await heads(req, env.DB));
-    if (area === 'publish' && !id && req.method === 'POST') return await publish(req, env);
+    if ((area === 'publish' || area === 'releases') && !id && req.method === 'POST') return await publish(req, env);
     if (area === 'admin' && id && !action && req.method === 'POST') return await moderate(req, env, id);
     if (area === 'mods') {
       if (!id && read) return json(await browse(env.DB, url));

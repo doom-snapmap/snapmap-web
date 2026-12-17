@@ -1,5 +1,7 @@
 import { escapeHtml as e } from './markdown.js';
-import { SITE, avatar, htmlResponse, icon, renderPage, returnOf, tone } from './site_shell.js';
+import { SITE, avatar, htmlResponse, icon, renderPage, returnOf } from './site_shell.js';
+
+export const WORKSHOP_TAGS = ['demons', 'weapons', 'props', 'modules', 'gameplay', 'fx', 'audio', 'campaign', 'editor'];
 
 // Mod Workshop pages: the public catalog (/workshop) and a listing (/workshop/<slug>).
 // extra carries the display-only data publicHtml loads on a cache miss (authors, media,
@@ -41,13 +43,13 @@ function galleryItems(media) {
     .map((m) => ({ key: m.key, url: mediaUrl(m.key) }));
 }
 
-function href(url, params) {
-  const q = new URLSearchParams(url.search);
-  for (const [key, value] of Object.entries(params)) {
-    if (value) q.set(key, value);
-    else q.delete(key);
-  }
-  return '/workshop' + (q.size ? '?' + e(q.toString()) : '');
+function catalogHref({ q, tags, sort }, page) {
+  const params = new URLSearchParams();
+  if (q) params.set('q', q);
+  for (const tag of tags) params.append('tag', tag);
+  if (sort) params.set('sort', sort);
+  if (page) params.set('page', page);
+  return '/workshop' + (params.size ? '?' + e(params.toString()) : '');
 }
 function signInHref(url) {
   return '/auth/signin?return=' + encodeURIComponent(returnOf(url));
@@ -68,12 +70,6 @@ function when(ms) {
   if (!Number.isFinite(d.getTime())) return '';
   return '<time datetime="' + d.toISOString() + '" data-rel>' + DATE.format(d) + '</time>';
 }
-function initials(name) {
-  const words = String(name || '').match(/[\p{L}\p{N}]+/gu) || [];
-  const text = words.length > 1 ? words[0][0] + words[1][0] : (words[0] || '?').slice(0, 2);
-  return e(text.toUpperCase());
-}
-const modTone = (m) => tone((m.tags && m.tags[0]) || m.slug || m.name);
 function plural(n, word) {
   return NUMBER.format(n) + ' ' + word + (n === 1 ? '' : 's');
 }
@@ -85,7 +81,7 @@ function tagPills(list, limit = Infinity) {
     shown
       .map(
         (t) =>
-          '<li><a class="st-pill tone-' + tone(t) + '" href="/workshop?tag=' + encodeURIComponent(t) + '">' + e(t) + '</a></li>'
+          '<li><a class="st-pill" href="/workshop?tag=' + encodeURIComponent(t) + '">' + e(t) + '</a></li>'
       )
       .join('') +
     (list.length > limit ? '<li><span class="st-pill">+' + (list.length - limit) + '</span></li>' : '') +
@@ -97,8 +93,8 @@ function tagPills(list, limit = Infinity) {
 function placeholder() {
   return '<div class="wk-ph" aria-hidden="true">' + icon('package', 'wk-ph-icon') + '</div>';
 }
-function card(m, cover) {
-  const src = coverSrc(cover || m.cover);
+function card(m) {
+  const src = coverSrc(m.cover);
   const media = src
     ? '<img src="' + e(src) + '" alt="" loading="lazy" decoding="async" width="640" height="360">'
     : placeholder();
@@ -126,7 +122,7 @@ function emptyState(filtered) {
     return (
       '<div class="st-empty"><span class="st-empty-icon">' +
       icon('search') +
-      '</span><h2>No mods match these filters</h2><p>Try a different search term or tag, or clear the filters to see every mod.</p><div class="st-actions"><a class="st-btn st-btn-secondary" href="/workshop">Clear filters</a></div></div>'
+      '</span><h2>No mods match these filters</h2><p>Try a different search term or remove a tag.</p></div>'
     );
   return (
     '<div class="st-empty"><span class="st-empty-icon">' +
@@ -136,84 +132,75 @@ function emptyState(filtered) {
     '">Read the Workshop guide</a></div></div>'
   );
 }
+function tagFilters(filters, topTags) {
+  const { tags } = filters;
+  const counts = new Map(topTags.map(({ tag, n }) => [tag, n]));
+  const choices = new Set([...WORKSHOP_TAGS, ...counts.keys(), ...tags]);
+  function chip(label, next, active, count) {
+    return (
+      '<li><a class="st-chip" href="' + catalogHref({ ...filters, tags: next }) + '"' +
+      (active ? ' aria-current="true"' : '') + '>' + e(label) +
+      (count ? '<span class="wk-chip-n">' + NUMBER.format(count) + '</span>' : '') +
+      '</a></li>'
+    );
+  }
+  let chips = chip('All', [], !tags.length);
+  for (const tag of choices) {
+    const selected = tags.includes(tag);
+    const next = selected ? tags.filter((t) => t !== tag) : [...tags, tag];
+    chips += chip(tag, next, selected, counts.get(tag));
+  }
+  return '<nav class="wk-tagrow" aria-label="Filter by tag"><ul class="st-chips">' + chips + '</ul></nav>';
+}
+
+function pagination(filters, page, pages) {
+  if (pages <= 1) return '';
+  const link = (n, label, content) => {
+    const attrs = ' aria-label="' + label + '"';
+    if (n < 1 || n > pages) return '<span' + attrs + ' aria-disabled="true">' + content + '</span>';
+    if (n === page) return '<span' + attrs + ' aria-current="page">' + content + '</span>';
+    return '<a href="' + catalogHref(filters, n) + '"' + attrs + '>' + content + '</a>';
+  };
+  // Keep both endpoints and fill a seven-slot window, including the ellipses.
+  const first = pages <= 7 || page <= 4 ? 1 : Math.min(page - 1, pages - 4);
+  const last = pages <= 7 || page >= pages - 3 ? pages : Math.max(page + 1, 5);
+  const number = (n) => link(n, 'Page ' + n, n);
+  const gap = '<span class="wk-gap" aria-hidden="true">&hellip;</span>';
+  let buttons = link(page - 1, 'Previous page', icon('chevron-left'));
+  if (first > 1) buttons += number(1) + gap;
+  for (let n = first; n <= last; n++) buttons += number(n);
+  if (last < pages) buttons += gap + number(pages);
+  buttons += link(page + 1, 'Next page', icon('chevron-right'));
+  return '<nav class="wk-pagination" aria-label="Pagination">' + buttons + '</nav>';
+}
+
 function catalog(data, url, extra) {
-  const q = url.searchParams.get('q') || '',
-    tag = url.searchParams.get('tag') || '',
-    sort = url.searchParams.get('sort') || 'updated',
-    cursor = url.searchParams.get('cursor') || '';
-  const filtered = Boolean(q || tag);
-  const allTags = extra.topTags || [];
-  const tags = allTags.slice(0, 10);
-  const total = Number(extra.total) || 0;
-  const options = SORTS.map(([v, t]) => '<option value="' + v + '"' + (sort === v ? ' selected' : '') + '>' + t + '</option>').join('');
-  const datalist = allTags.map((t) => '<option value="' + e(t.tag) + '"></option>').join('');
-  const chips = tags.length
-    ? '<nav class="wk-tagrow" aria-label="Popular tags"><span class="wk-tagrow-label">Popular</span><ul class="st-chips"><li><a class="st-chip" href="' +
-      href(url, { tag: '', cursor: '' }) +
-      '"' +
-      (tag ? '' : ' aria-current="true"') +
-      '>All</a></li>' +
-      tags
-        .map((t) => {
-          const active = t.tag === tag.toLowerCase();
-          return (
-            '<li><a class="st-chip" href="' +
-            href(url, { tag: active ? '' : t.tag, cursor: '' }) +
-            '"' +
-            (active ? ' aria-current="true" title="Clear this tag"' : '') +
-            '><span class="st-dot-tone tone-' +
-            tone(t.tag) +
-            '"></span>' +
-            e(t.tag) +
-            '<span class="wk-chip-n">' +
-            Number(t.n) +
-            '</span></a></li>'
-          );
-        })
-        .join('') +
-      '</ul></nav>'
+  const q = (url.searchParams.get('q') || '').trim();
+  const sort = url.searchParams.get('sort') || '';
+  const { tags, total, page, per_page: size, total_pages: pages } = data;
+  const filters = { q, tags, sort };
+  const filtered = Boolean(q || tags.length);
+  const options = SORTS.map(([v, t]) => '<option value="' + v + '"' + ((sort || 'updated') === v ? ' selected' : '') + '>' + t + '</option>').join('');
+  const hiddenTags = tags.map((tag) => '<input type="hidden" name="tag" value="' + e(tag) + '">').join('');
+  const start = (page - 1) * size + 1;
+  const range = pages > 1 ? 'Showing ' + NUMBER.format(start) + '-' + NUMBER.format(Math.min(total, page * size)) + ' of ' : '';
+  const summary = filtered || pages > 1
+    ? '<div class="wk-results"><span>' + range + plural(total, 'mod') + '</span>' +
+      (filtered ? '<a class="st-link-btn" href="' + catalogHref({ sort, tags: [] }) + '">Clear filters</a>' : '') +
+      '</div>'
     : '';
-  const cards = data.mods.map((m) => card(m, extra.cover?.[m.id])).join('');
-  const stats =
-    '<span><strong class="st-strong">' +
-    plural(total, 'mod') +
-    '</strong></span>' +
-    (extra.subscriptions
-      ? '<span class="st-sep"></span><span>' + plural(extra.subscriptions, 'subscription') + '</span>'
-      : '');
   return (
-    '<div class="st-wrap"><div class="st-page-head"><div><h1 class="st-title">Mod Workshop</h1><p class="st-subtitle">Browse and subscribe to community mods for DOOM SnapMap.</p></div><div class="wk-head-side"><div class="st-meta">' +
-    stats +
-    '</div><a class="st-btn st-btn-secondary st-btn-sm" href="' +
-    GUIDE +
-    '">How to publish</a></div></div>' +
-    '<form class="st-toolbar wk-toolbar" method="get" action="/workshop" role="search"><label class="st-search wk-q">' +
+    '<div class="st-wrap"><div class="st-page-head"><div><h1 class="st-title">Mod Workshop</h1><p class="st-subtitle">Browse and subscribe to community mods for DOOM SnapMap.</p></div>' +
+    '<div class="wk-head-side"><a class="st-btn st-btn-secondary st-btn-sm" href="' + GUIDE + '">How to publish</a></div></div>' +
+    '<form class="st-toolbar wk-toolbar" method="get" action="/workshop" role="search"><div class="st-search wk-q">' +
     icon('search') +
-    '<input class="st-input" type="search" name="q" value="' +
-    e(q) +
-    '" maxlength="200" placeholder="Search mods" aria-label="Search mods"></label><label class="st-search wk-tagfield">' +
-    icon('tag') +
-    '<input class="st-input" name="tag" value="' +
-    e(tag) +
-    '" maxlength="40" placeholder="Tag" aria-label="Tag" list="ws-tag-list" autocomplete="off"></label><datalist id="ws-tag-list">' +
-    datalist +
-    '</datalist><select class="st-select wk-sort" name="sort" aria-label="Sort by">' +
-    options +
-    '</select><button class="st-btn st-btn-secondary wk-submit" type="submit">Search</button>' +
-    (filtered ? '<a class="st-chip st-chip-clear" href="/workshop">Clear filters</a>' : '') +
-    '</form>' +
-    chips +
-    (data.mods.length
-      ? '<div class="wk-grid">' + cards + '</div>'
-      : emptyState(filtered || Boolean(cursor))) +
-    (data.cursor || cursor
-      ? '<nav class="st-pagination" aria-label="Pagination">' +
-        (cursor ? '<a class="st-btn st-btn-ghost" href="' + href(url, { cursor: '' }) + '">' + icon('arrow-left') + 'First page</a>' : '') +
-        (data.cursor
-          ? '<a class="st-btn st-btn-secondary" href="' + href(url, { cursor: data.cursor }) + '">Next page' + icon('chevron-right') + '</a>'
-          : '') +
-        '</nav>'
-      : '') +
+    '<input class="st-input" type="search" name="q" value="' + e(q) + '" maxlength="200" placeholder="Search mods" aria-label="Search mods">' +
+    '<button class="st-btn st-btn-ghost st-icon-btn st-btn-sm wk-clear" type="button" aria-label="Clear search" hidden>' + icon('x') + '</button></div>' +
+    hiddenTags + '<select class="st-select wk-sort" name="sort" aria-label="Sort by">' + options +
+    '</select><button class="st-btn st-btn-primary wk-submit" type="submit">Search</button></form>' +
+    tagFilters(filters, extra.topTags || []) + summary +
+    (data.mods.length ? '<div class="wk-grid">' + data.mods.map(card).join('') + '</div>' : emptyState(filtered)) +
+    pagination(filters, page, pages) +
     '</div>'
   );
 }
@@ -292,6 +279,29 @@ function mediaBanner(url) {
     );
   return '';
 }
+function listingEditor(data) {
+  const picks = WORKSHOP_TAGS.map((tag) =>
+    '<button type="button" class="st-chip" data-tag="' + tag + '" aria-pressed="' + data.tags.includes(tag) + '">' + tag + '</button>'
+  ).join('');
+  return (
+    '<details class="wk-editor" id="ws-editor" hidden>' +
+    '<summary class="wk-mgr-head">Edit listing details' + icon('chevron-down', 'wk-mgr-caret') + '</summary>' +
+    '<form class="wk-mgr-body" id="ws-details-form" data-mod-id="' + e(data.id) + '">' +
+    '<label class="st-field"><span class="st-label">Title</span>' +
+    '<input class="st-input" name="name" required maxlength="100" value="' + e(data.name) + '"></label>' +
+    '<label class="st-field"><span class="st-label">Summary</span>' +
+    '<textarea class="st-textarea" name="summary" rows="2" maxlength="500">' + e(data.summary) + '</textarea></label>' +
+    '<fieldset class="st-field wk-tag-editor"><legend class="st-label">Tags</legend>' +
+    '<div class="st-chips" id="ws-picks">' + picks + '</div>' +
+    '<div class="wk-add-tag"><input class="st-input" name="tag" aria-label="Custom tag" placeholder="Add a custom tag" autocomplete="off" aria-describedby="ws-tags-hint">' +
+    '<button type="button" class="st-btn st-btn-secondary" data-add-tag>Add tag</button></div>' +
+    '<span class="st-hint" id="ws-tags-hint">Choose up to 12 tags, 40 characters each.</span></fieldset>' +
+    '<div class="st-actions"><button class="st-btn st-btn-primary" type="submit">Save changes</button>' +
+    '<button class="st-btn st-btn-ghost" type="button" data-cancel>Cancel</button>' +
+    '<span class="st-status" role="status"></span></div></form></details>'
+  );
+}
+
 function mediaManager(data, items, url) {
   const noticeHtml = mediaBanner(url);
   const full = items.length >= MAX_MEDIA;
@@ -339,10 +349,8 @@ function mediaManager(data, items, url) {
     })
     .join('');
   return (
-    '<details class="st-panel wk-media-mgr" id="ws-media-mgr" data-mod-id="' +
+    '<details class="wk-media-mgr" id="ws-media-mgr" data-mod-id="' +
     e(data.id) +
-    '" data-mod-name="' +
-    e(data.name) +
     '" data-max="' +
     MAX_MEDIA +
     '"' +
@@ -355,9 +363,7 @@ function mediaManager(data, items, url) {
     icon('chevron-down', 'wk-mgr-caret') +
     '</span></summary><div class="wk-mgr-body">' +
     noticeHtml +
-    '<form class="wk-mgr-upload" id="ws-media-form" method="post" action="/workshop/mods/' +
-    e(data.id) +
-    '/media" enctype="multipart/form-data"><input class="wk-mgr-file" type="file" id="ws-media-input" name="image" accept="image/png,image/jpeg,image/webp"' +
+    '<div class="wk-mgr-upload"><input form="ws-media-form" class="wk-mgr-file" type="file" id="ws-media-input" name="image" accept="image/png,image/jpeg,image/webp"' +
     (full ? ' disabled' : '') +
     '><div class="wk-mgr-strip"><ol class="wk-mgr-list" id="ws-media-list"' +
     (items.length ? '' : ' hidden') +
@@ -369,22 +375,20 @@ function mediaManager(data, items, url) {
     (full ? ' aria-disabled="true" hidden' : '') +
     '>' +
     icon('plus', 'ic-sm') +
-    '<span>Add</span></label></div><button class="st-btn st-btn-secondary st-btn-sm wk-nojs" type="submit"' +
+    '<span>Add</span></label></div>' +
+    '<form class="wk-nojs" id="ws-media-form" method="post" action="/workshop/mods/' +
+    e(data.id) +
+    '/media" enctype="multipart/form-data"><button class="st-btn st-btn-secondary st-btn-sm" type="submit"' +
     (full ? ' disabled' : '') +
-    '>Upload</button></form>' +
-    '<p class="st-hint wk-mgr-hint">PNG, JPEG or WebP, up to 4 MB each. First screenshot is the cover.</p>' +
-    '<p class="st-status wk-mgr-status" id="ws-media-status" role="status" aria-live="polite"></p>' +
-    '<p class="st-hint wk-mgr-empty" id="ws-media-empty"' +
-    (items.length ? ' hidden' : '') +
-    '>No screenshots yet. Add up to ' +
-    MAX_MEDIA +
-    ' images for the catalog card and mod page.</p></div></details>'
+    '>Upload</button></form></div>' +
+    '<p class="st-hint wk-mgr-hint">PNG, JPEG or WebP, up to 4 MB each. The first image is the cover.</p>' +
+    '<p class="st-status wk-mgr-status" id="ws-media-status" role="status" aria-live="polite"></p></div></details>'
   );
 }
 function railActions(data, account, url, available, headRelease, isOwner, canManageListing) {
   const signin = signInHref(url);
   const subscribe = account
-    ? '<button type="button" class="st-btn st-btn-primary st-btn-block wk-sub" data-subscribe="' +
+    ? '<button type="button" class="st-btn ' + (canManageListing ? 'st-btn-secondary' : 'st-btn-primary') + ' st-btn-block wk-sub" data-subscribe="' +
       e(data.id) +
       '"><span data-sub-label>Subscribe</span></button>'
     : '<a class="st-btn st-btn-primary st-btn-block" href="snapmapplus://subscribe/' +
@@ -450,7 +454,6 @@ function railActions(data, account, url, available, headRelease, isOwner, canMan
   );
 }
 function manageDialog(data) {
-  const tagsText = Array.isArray(data.tags) ? data.tags.join(', ') : '';
   const live = data.state === 'listed' || data.state === 'unlisted';
   return (
     '<dialog id="ws-manage" class="st-dialog wk-manage-dialog" aria-labelledby="ws-manage-title">' +
@@ -464,23 +467,10 @@ function manageDialog(data) {
     icon('x') +
     '</button></div>' +
     '<div class="st-dialog-body wk-manage-body">' +
-    '<div class="st-field"><label class="st-label" for="ws-edit-name">Name</label>' +
-    '<input class="st-input" id="ws-edit-name" name="name" type="text" required maxlength="100" value="' +
-    e(data.name) +
-    '"></div>' +
-    '<div class="st-field"><label class="st-label" for="ws-edit-summary">Summary</label>' +
-    '<input class="st-input" id="ws-edit-summary" name="summary" type="text" maxlength="500" placeholder="One-line summary shown in the Workshop catalog" value="' +
-    e(data.summary || '') +
-    '"></div>' +
-    '<div class="wk-manage-row">' +
-    '<div class="st-field"><label class="st-label" for="ws-edit-tags">Tags</label>' +
-    '<input class="st-input" id="ws-edit-tags" name="tags" type="text" placeholder="enemies, weapons, logic" value="' +
-    e(tagsText) +
-    '"><span class="st-hint">Up to 12 comma-separated tags.</span></div>' +
     '<div class="st-field"><label class="st-label" for="ws-edit-homepage">Homepage</label>' +
     '<input class="st-input" id="ws-edit-homepage" name="homepage" type="url" maxlength="1000" placeholder="https://..." value="' +
     e(data.homepage || '') +
-    '"><span class="st-hint">Optional link to source or docs.</span></div></div>' +
+    '"><span class="st-hint">Optional link to source or docs.</span></div>' +
     '<div class="st-field"><label class="st-label" for="ws-edit-readme">README</label>' +
     '<textarea class="st-textarea wk-manage-readme" id="ws-edit-readme" name="body_md" rows="6" maxlength="32768" placeholder="Describe what your mod adds, how to use it, and any requirements.">' +
     e(data.body_md || '') +
@@ -491,10 +481,10 @@ function manageDialog(data) {
         '<select class="st-select" id="ws-edit-state" name="state">' +
         '<option value="listed"' +
         (data.state === 'listed' ? ' selected' : '') +
-        '>Listed — shown in Workshop catalog</option>' +
+        '>Listed - shown in Workshop catalog</option>' +
         '<option value="unlisted"' +
         (data.state === 'unlisted' ? ' selected' : '') +
-        '>Unlisted — accessible only by direct link</option>' +
+        '>Unlisted - accessible only by direct link</option>' +
         '</select></div>' +
         '<div class="wk-manage-danger"><div><span class="st-label">Unpublish mod</span>' +
         '<p class="st-hint">Deletes this listing, files, screenshots and subscriptions. You keep the mod ID if you publish it again later.</p></div>' +
@@ -584,11 +574,12 @@ function listing(data, account, url, extra) {
     hero +
     '</div>' +
     (galleryHtml ? '<div class="wk-gallery-area">' + galleryHtml + '</div>' : '') +
+    (canManageMedia
+      ? '<div class="st-panel wk-owner-tools">' + (canManageListing ? listingEditor(data) : '') + mediaManager(data, items, url) + '</div>'
+      : '') +
     railActions(data, account, url, available, head, isOwner, canManageListing) +
-    '<div class="wk-content">' +
-    (canManageMedia ? mediaManager(data, items, url) : '') +
-    readme +
-    '</div></div></div>' +
+    (readme ? '<div class="wk-content">' + readme + '</div>' : '') +
+    '</div></div>' +
     (canManageListing ? manageDialog(data) : '') +
     (account && !isOwner ? reportDialog(data) : '')
   );

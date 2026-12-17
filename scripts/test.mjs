@@ -30,6 +30,7 @@ const suites = [
   ['tests/worker_purge_test.js'],
   ['tests/worker_store_crash_test.mjs'],
   ['tests/workshop_crash_test.mjs'],
+  ['tests/workshop_discovery_test.mjs'],
   ['tests/workshop_media_test.mjs'],
   ['tests/pipeline_fixes_test.mjs'],
   ['tests/community_live_test.mjs'],

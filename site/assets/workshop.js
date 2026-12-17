@@ -11,6 +11,20 @@
     sort.addEventListener('change', function () {
       sort.form.requestSubmit();
     });
+  const search = document.querySelector('.wk-q input');
+  if (search) {
+    const clear = document.querySelector('.wk-clear');
+    const syncClear = () => { clear.hidden = !search.value; };
+    search.parentElement.classList.add('wk-enhanced');
+    search.addEventListener('input', syncClear);
+    window.addEventListener('pageshow', syncClear);
+    clear.addEventListener('click', function () {
+      search.value = '';
+      syncClear();
+      search.focus();
+    });
+    syncClear();
+  }
 
   // Dates are rendered as absolute text on the server. Recent ones read better as relative.
   const rtf = typeof Intl !== 'undefined' && Intl.RelativeTimeFormat ? new Intl.RelativeTimeFormat('en', { numeric: 'auto' }) : null;
@@ -50,8 +64,7 @@
     const next = ((index % thumbs.length) + thumbs.length) % thumbs.length;
     const thumb = thumbs[next];
     shot.src = thumb.getAttribute('href');
-    const n = thumb.querySelector('img');
-    if (n) shot.alt = n.alt.replace('Show screenshot', 'Screenshot');
+    shot.alt = 'Screenshot ' + (next + 1) + ' of ' + galleryEl.dataset.modName;
     thumbs.forEach(function (other, i) {
       if (i === next) other.setAttribute('aria-current', 'true');
       else other.removeAttribute('aria-current');
@@ -114,18 +127,168 @@
     });
   }
 
+  const editor = document.getElementById('ws-editor');
+  if (editor) {
+    const form = document.getElementById('ws-details-form');
+    const hero = document.querySelector('.wk-hero');
+    const picks = document.getElementById('ws-picks');
+    const categories = Array.from(picks.children);
+    const field = form.elements.tag;
+    const note = form.querySelector('[role=status]');
+    const selected = new Set();
+    function feedback(message, error = false) {
+      note.textContent = message;
+      note.classList.toggle('is-error', error);
+    }
+    function refreshTags() {
+      for (const button of categories) button.setAttribute('aria-pressed', selected.has(button.dataset.tag));
+      picks.querySelectorAll('[data-custom]').forEach((button) => button.remove());
+      for (const tag of selected) {
+        if (categories.some((button) => button.dataset.tag === tag)) continue;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'st-chip';
+        button.dataset.tag = tag;
+        button.dataset.custom = '';
+        button.setAttribute('aria-pressed', 'true');
+        button.title = 'Remove tag';
+        button.textContent = tag;
+        picks.append(button);
+      }
+      feedback('');
+    }
+    function resetDetails() {
+      form.reset();
+      selected.clear();
+      hero.querySelectorAll('.wk-tags a').forEach((link) => selected.add(link.textContent));
+      refreshTags();
+    }
+    function addTags(values) {
+      const tags = values.map((value) => value.trim().toLowerCase()).filter(Boolean);
+      if (tags.some((tag) => tag.length > 40)) {
+        feedback('Use 40 characters or fewer per tag.', true);
+        return false;
+      }
+      if (new Set([...selected, ...tags]).size > 12) {
+        feedback('Remove a tag before adding more. You can use up to 12.', true);
+        return false;
+      }
+      tags.forEach((tag) => selected.add(tag));
+      refreshTags();
+      return true;
+    }
+    function addCustom() {
+      if (!addTags(field.value.split(','))) return false;
+      field.value = '';
+      return true;
+    }
+    function cancel() {
+      if (form.querySelector('[type=submit]').disabled) return;
+      resetDetails();
+      editor.open = false;
+      editor.querySelector('summary').focus();
+    }
+    function showDetails({ name, summary, tags, updated }) {
+      form.elements.name.value = form.elements.name.defaultValue = name;
+      form.elements.summary.value = form.elements.summary.defaultValue = summary;
+      hero.querySelector('.wk-title').textContent = name;
+      document.querySelector('.st-crumbs [aria-current]').textContent = name;
+      document.title = name + ' | Mod Workshop | Snapmap+';
+      const time = hero.querySelector('time');
+      time.dateTime = new Date(updated).toISOString();
+      time.title = new Date(updated).toLocaleDateString('en-US', { dateStyle: 'medium', timeZone: 'UTC' });
+      time.textContent = 'just now';
+      hero.querySelectorAll('.wk-lead, .wk-tags').forEach((node) => node.remove());
+      if (summary) {
+        const lead = document.createElement('p');
+        lead.className = 'wk-lead';
+        lead.textContent = summary;
+        hero.append(lead);
+      }
+      if (tags.length) {
+        const list = document.createElement('ul');
+        list.className = 'st-pills wk-tags';
+        for (const tag of tags) {
+          const item = document.createElement('li');
+          const link = document.createElement('a');
+          link.className = 'st-pill';
+          link.href = '/workshop?tag=' + encodeURIComponent(tag);
+          link.textContent = tag;
+          item.append(link);
+          list.append(item);
+        }
+        hero.append(list);
+      }
+      galleryEl.dataset.modName = name;
+      const shot = document.getElementById('ws-shot');
+      if (shot) shot.alt = 'Screenshot ' + (currentShotIndex() + 1) + ' of ' + name;
+    }
+    resetDetails();
+    editor.hidden = false;
+    form.addEventListener('input', () => feedback(''));
+    picks.addEventListener('click', function (event) {
+      const button = event.target.closest('[data-tag]');
+      if (!button) return;
+      const tag = button.dataset.tag;
+      if (selected.delete(tag)) {
+        refreshTags();
+        if (button.hasAttribute('data-custom')) field.focus();
+      } else addTags([tag]);
+    });
+    form.querySelector('[data-add-tag]').addEventListener('click', function () {
+      addCustom();
+      field.focus();
+    });
+    form.querySelector('[data-cancel]').addEventListener('click', cancel);
+    form.addEventListener('keydown', function (event) {
+      if (event.isComposing) return;
+      if (event.key === 'Escape') cancel();
+      if (event.target === field && (event.key === 'Enter' || event.key === ',')) {
+        event.preventDefault();
+        addCustom();
+      }
+    });
+    form.addEventListener('submit', async function (event) {
+      event.preventDefault();
+      const name = form.elements.name.value.trim();
+      if (!name) {
+        feedback('Enter a title.', true);
+        form.elements.name.focus();
+        return;
+      }
+      if (!addCustom()) {
+        field.focus();
+        return;
+      }
+      const controls = Array.from(form.elements);
+      controls.forEach((control) => { control.disabled = true; });
+      feedback('Saving...');
+      try {
+        const result = await request('/workshop/mods/' + form.dataset.modId, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name, summary: form.elements.summary.value, tags: [...selected] })
+        });
+        showDetails(result);
+        feedback('Listing saved.');
+      } catch (err) {
+        feedback(err.message || 'Could not save listing.', true);
+      } finally {
+        controls.forEach((control) => { control.disabled = false; });
+      }
+    });
+  }
+
   // Author Screenshots Manager: upload, reorder, set cover, and delete without page reloads.
   const mgr = document.getElementById('ws-media-mgr');
   if (mgr) {
     const MAX_MEDIA_BYTES = 4 * 1024 * 1024;
     const modId = mgr.dataset.modId;
-    const modName = mgr.dataset.modName || '';
     const maxMedia = Number(mgr.dataset.max) || 8;
     const input = document.getElementById('ws-media-input');
     const addLabel = document.getElementById('ws-media-add-label');
     const countEl = document.getElementById('ws-media-count');
     const statusEl = document.getElementById('ws-media-status');
-    const emptyEl = document.getElementById('ws-media-empty');
     const listEl = document.getElementById('ws-media-list');
     const MEDIA_ERRORS = {
       media_type: 'Screenshots must be PNG, JPEG or WebP images.',
@@ -258,7 +421,7 @@
       const img = document.createElement('img');
       img.id = 'ws-shot';
       img.src = active.url;
-      img.alt = 'Screenshot ' + (activeIndex + 1) + ' of ' + modName;
+      img.alt = 'Screenshot ' + (activeIndex + 1) + ' of ' + galleryEl.dataset.modName;
       img.width = 1280;
       img.height = 720;
       shotWrap.appendChild(img);
@@ -317,7 +480,6 @@
     function renderManagerList() {
       if (!listEl) return;
       while (listEl.firstChild) listEl.removeChild(listEl.firstChild);
-      if (emptyEl) emptyEl.hidden = items.length > 0;
       listEl.hidden = items.length === 0;
       items.forEach(function (item, i) {
         const index = i + 1;
@@ -556,7 +718,7 @@
     }
   }
 
-  // Owner listing management dialog: Edit details + Visibility / Unpublish backed by PATCH /workshop/mods/:id.
+  // Other listing settings never submit an old copy of the inline editor fields.
   const manageDlg = document.getElementById('ws-manage');
   if (manageDlg) {
     const editForm = document.getElementById('ws-edit-form');
@@ -585,7 +747,7 @@
         setManageStatus('', '');
         disarmUnpublish();
         manageDlg.showModal();
-        if (editForm && editForm.elements.name) editForm.elements.name.focus();
+        editForm.elements.homepage.focus();
       });
     }
     manageDlg.querySelectorAll('[data-manage-close]').forEach(function (btn) {
@@ -607,16 +769,9 @@
         event.preventDefault();
         const modId = editForm.dataset.manageMod;
         const submit = editForm.querySelector('[type=submit]');
-        const tagsRaw = (editForm.elements.tags ? editForm.elements.tags.value : '')
-          .split(',')
-          .map((t) => t.trim().toLowerCase())
-          .filter(Boolean);
         const payload = {
-          name: editForm.elements.name.value.trim(),
-          summary: editForm.elements.summary.value.trim(),
           homepage: editForm.elements.homepage.value.trim(),
-          body_md: editForm.elements.body_md.value,
-          tags: Array.from(new Set(tagsRaw)).slice(0, 12)
+          body_md: editForm.elements.body_md.value
         };
         if (editForm.elements.state) payload.state = editForm.elements.state.value;
         submit.disabled = true;

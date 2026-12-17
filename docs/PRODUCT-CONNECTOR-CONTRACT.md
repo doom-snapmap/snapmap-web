@@ -85,11 +85,11 @@ Persist the pending journal entry before native publish. Wait for the pending cl
 
 | Route | Input | Output |
 |---|---|---|
-| GET /workshop/mods | q, tag, sort=updated/newest/subscribers, opaque cursor (URL-encode it) | {"mods":[listing...],"cursor":string or null}. Each listing includes cover ("/media/..." or "") and media_count |
+| GET /workshop/mods | q, tag, sort=updated/newest/subscribers, opaque cursor (URL-encode it) or page and per_page | {"mods":[listing...],"cursor":string or null}. Each listing includes cover ("/media/..." or "") and media_count |
 | GET /workshop/mods/<id> | Public | Listing, author (public handle, display name and avatar; never the account id), body_md, body_html, homepage, media ([{key,url,position}]) and releases containing only the current live release |
 | POST /workshop/heads | {"mods":["liftpack"]}, up to 256 | {"liftpack":{"seq":2,"unit":"<hex64>","bytes":123,"name":"Foundry Lift","state":"listed","product_min":"1.0.0"}}. Missing id gives {"state":"missing"}. Removed/unpublished heads have null unit. A removal can supply reason. |
-| POST /workshop/mods/<id>/releases | Linked signed key, {"unit":"<hex64>","label":"v2","notes":"New lift","product_min":"1.0.0"}. Only unit required. | 201 with seq/unit/bytes and computed changes, 200 for a duplicate of the current release |
-| POST /workshop/publish | Linked signed key, same release body plus id | Same publish result. An ID reserved by another account returns 403. |
+| POST /workshop/mods/<id>/releases | Linked signed key, {"unit":"<hex64>","label":"v2","notes":"New lift","product_min":"1.0.0","name":"Foundry Lift","summary":"A moving platform","tags":["props"]}. Only unit required. | 201 with seq/unit/bytes and computed changes, 200 for the current unit with listing_updated set to true if metadata changed |
+| POST /workshop/releases or /workshop/publish | Linked signed key, same release body plus id | Same publish result. An ID reserved by another account returns 403. |
 | PATCH /workshop/mods/<id> | Owner cookie or key, fields name, slug, summary, body_md, homepage, tags, state | Updated listing for listed/unlisted. Unpublish returns {"id":"liftpack","state":"unpublished","deleted":true}. |
 | GET /workshop/mods/<id>/media | Public (451 if removed) | {"media":[{"key":"workshop/<id>/<32hex>.<ext>","url":"/media/workshop/<id>/<32hex>.<ext>","position":0}]} ordered by position, key |
 | POST /workshop/mods/<id>/media | Owner/mod cookie or linked signed key; raw PNG/JPEG/WebP (image/png, image/jpeg, image/webp, application/octet-stream) or multipart/form-data ("image" field); max 4 MiB, max 8 per mod, magic-byte verified | 201 {"ok":true,"key","url","position","media"} (or 303 to /workshop/<slug>?notice=media_added for no-JS multipart form without Accept: application/json); 415 media_type, 413 media_size, 400 media_limit |
@@ -98,6 +98,10 @@ Persist the pending journal entry before native publish. Wait for the pending cl
 | GET /workshop/mods/<id>/download | Public | 302 to /mods/unit/<head>/archive?release=<id>; ZIP contains a synthesized root mod.json and original carried file paths |
 | POST /workshop/mods/<id>/report | Browser session, {"reason":"..."} | Report acknowledgment |
 | POST /workshop/admin/delist, /takedown, /restore | Moderator or admin, {"id":"liftpack","reason":"...","report_id":1}. Report id optional. | {id,action,state}; audit record |
+
+Repeat tag or separate values with commas to require every selected tag. Full-text search includes tags. Cursor requests return up to 24 listings. For numbered results, send page (one-based) or per_page (1-24) without a cursor. The response adds page, per_page, total and total_pages for the current filters. The website shows 12 per page.
+
+Publish and PATCH accept a nonempty name up to 100 characters, a summary up to 500 and up to 12 tags of 1-40 characters each. Tags are trimmed, lowercased, deduplicated and sorted. Use an empty summary or empty tags array to clear that field. On a new unit, omitted fields use the manifest's mod.name, mod.description and mod.tags when present. On the current unit only explicit fields change. The release sequence stays the same.
 
 Listing fields include id, slug, name, summary, tags[], state, head_seq, subscribers, created, updated, plus cover and media_count on browse and media[] on detail. Release records include seq, unit, label, notes_md, bytes, changed_bytes, roots[], removed_roots[], changed_roots[], requires, product_min, state, and created. The background heads check omits root lists. Workshop times use Unix milliseconds.
 
