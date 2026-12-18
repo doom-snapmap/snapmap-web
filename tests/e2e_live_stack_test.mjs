@@ -135,7 +135,7 @@ test('website and product connector on live loopback HTTP', async (t) => {
       assert.equal((await checked(await poll())).state, 'linked');
       return data;
     }
-    await t.test('static homepage, built guide anchors, headers and scheduled conditional KV refresh', async () => {
+    await t.test('homepage, guide and webhook-populated releases without visitor or cron polling', async () => {
       const home = await get('/');
       assert.equal(home.status, 200);
       assert.ok(home.headers.get('Content-Security-Policy'));
@@ -145,11 +145,12 @@ test('website and product connector on live loopback HTTP', async (t) => {
       for (const anchor of ['installing-snapmap', 'using-the-workshop', 'when-a-mod-changes'])
         assert.ok(guidePage.includes('id="' + anchor + '"'), anchor);
       const first = stack.stats.releaseFetches;
+      assert.equal(first, 1);
       for (let i = 0; i < 4; i++)
         assert.equal((await checked(await get('/releases/latest'))).latest.tag_name, 'v1.0-local');
       assert.equal(stack.stats.releaseFetches, first);
       await (await stack.mf.getWorker('snapmap-platform-local')).scheduled({ cron: '*/10 * * * *' });
-      assert.equal(stack.stats.releaseFetches, first + 1);
+      assert.equal(stack.stats.releaseFetches, first);
     });
     await t.test('migration, post and reply identity, FTS search and SSR social preview', async () => {
       const result = await checked(await get('/community/search?q=elevator'));

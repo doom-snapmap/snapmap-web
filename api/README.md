@@ -11,21 +11,39 @@ See the [product connector](../docs/PRODUCT-CONNECTOR-CONTRACT.md) for the local
 | community.js | /community, owned posts, comments, reactions, /media |
 | mods_store.js | /mods, map claims, uploads and immutable downloads |
 | worker.js | HTTP entry, CSP, CORS, static assets, /releases/latest and cron |
-| product_releases.js | Scheduled GitHub release refresh for the Download button and changelog |
+| product_releases.js | Signed GitHub notifications and authenticated public release reads |
+| release_sync.js, release_queue.js | Per-repository delivery history, batching and retry alarms |
 
 ## Product releases
 
-Every ten minutes the Worker checks the public GitHub Releases API for the newest
-30 entries. The server uses the site's existing GitHub OAuth app ID and secret
-for [public reads under the app's quota](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#primary-rate-limit-for-oauth-apps).
-Without a configured app, local runs share the anonymous quota of their outbound IP.
-The request uses a fixed GitHub URL and refuses redirects.
+The website serves the Download button and changelog from `product:releases:1`
+in KV. Only signed GitHub release events and hook pings trigger a refresh.
+Visitors and scheduled maintenance never request releases from GitHub.
 
-The Worker sends the saved ETag when it has a cached list. A 304 or a failed
-request leaves the list in KV intact. If the website falls behind GitHub, check
-the scheduled `refreshReleases` logs for the status, remaining quota and reset
-time in Unix seconds. A limit of 60 with zero remaining indicates that the
-anonymous quota ran out. Check both GitHub app bindings if that happens in production.
+1. Bind the existing site OAuth app's `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`.
+   If either is missing, refreshes stop and the previous public list stays available.
+2. Set a separate random `RELEASE_WEBHOOK_SECRET` using Wrangler's protected input.
+   Configure the same value on the **doom-snapmap/snapmap-plus** repository webhook.
+   Use `https://api.snapmapplus.com/hooks/github/releases`, JSON, TLS verification
+   and only the **Releases** event. Keep the secret out of source and logs.
+3. Verify the registration ping receives HTTP 202. The Worker verifies the
+   SHA-256 signature over the original bytes and checks the repository ID and name.
+   It records the delivery in the repository's `ReleaseSync` Durable Object.
+   Repeated delivery IDs are ignored while pending or among the last 64 completed IDs.
+
+After five seconds, one authenticated request reads the newest 30 entries from
+the fixed GitHub Releases API URL. The webhook payload never supplies published
+content. A cached ETag permits 304 responses. Errors leave KV intact. Failed
+batches retry after 30 seconds, two minutes, ten minutes, one hour and six hours,
+respecting a later GitHub rate-limit reset or retry instruction. A new event
+during a read gets a separate refresh. No alarm runs once the work finishes.
+
+If the site falls behind, check GitHub's recent webhook deliveries and the
+Worker's `refreshReleases` logs. GitHub [does not automatically redeliver failed
+webhooks](https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries).
+Redeliver a failed request after restoring the bindings or use the repository
+webhook's [ping endpoint](https://docs.github.com/en/rest/repos/webhooks#ping-a-repository-webhook)
+to reconcile the current list. Check `/releases/latest` after KV propagation.
 
 ## Accounts
 

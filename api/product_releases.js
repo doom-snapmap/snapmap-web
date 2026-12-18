@@ -1,9 +1,58 @@
 import { cleanCredential } from './site_shell.js';
+import { readBody, RequestError } from './request_body.js';
 
 export const RELEASE_KEY = 'product:releases:1';
-const RELEASES_URL = 'https://api.github.com/repos/doom-snapmap/snapmap-plus/releases?per_page=30';
+const REPOSITORY = 'doom-snapmap/snapmap-plus';
+const RELEASES_URL = 'https://api.github.com/repos/' + REPOSITORY + '/releases?per_page=30';
 
-// Only include numeric quota information in scheduled logs. Never log request
+function appCredentials(env) {
+  const id = cleanCredential(env.GITHUB_CLIENT_ID);
+  const secret = cleanCredential(env.GITHUB_CLIENT_SECRET);
+  if (!id || !secret) throw new RequestError('release_app_unconfigured', 503);
+  return { id, secret };
+}
+
+// Only a verified notification may schedule a read. The public Releases API
+// remains authoritative even for out-of-order edits, deletions and draft events.
+export async function receiveReleaseHook(request, env) {
+  if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } });
+  const secret = cleanCredential(env.RELEASE_WEBHOOK_SECRET);
+  if (!secret) throw new RequestError('release_hook_unconfigured', 503);
+  const signature = request.headers.get('X-Hub-Signature-256') || '';
+  if (!/^sha256=[0-9a-f]{64}$/.test(signature)) throw new RequestError('invalid_signature', 401);
+  const bytes = await readBody(request, 1024 * 1024);
+  const key = await crypto.subtle.importKey(
+    'raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']
+  );
+  const mac = Uint8Array.from(signature.slice(7).match(/../g), pair => parseInt(pair, 16));
+  if (!(await crypto.subtle.verify('HMAC', key, mac, bytes))) throw new RequestError('invalid_signature', 401);
+
+  let payload;
+  try {
+    payload = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  } catch {
+    throw new RequestError('invalid_payload', 400);
+  }
+  if (payload?.repository?.id !== 1284253406 || payload.repository.full_name !== REPOSITORY)
+    throw new RequestError('wrong_repository', 403);
+  const event = request.headers.get('X-GitHub-Event');
+  const delivery = request.headers.get('X-GitHub-Delivery') || '';
+  if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(delivery))
+    throw new RequestError('invalid_delivery', 400);
+  // GitHub sends ping when the hook is created. A maintainer can send
+  // another from GitHub to rebuild a cold cache without changing a release.
+  if (event === 'ping') {
+    if (!Number.isSafeInteger(payload.hook_id)) throw new RequestError('invalid_ping', 400);
+  } else if (event === 'release') {
+    if (!Number.isSafeInteger(payload.release?.id) || !payload.action) throw new RequestError('invalid_release', 400);
+  } else return new Response(null, { status: 204 });
+
+  appCredentials(env);
+  await env.RELEASE_SYNC.getByName(REPOSITORY).enqueue(delivery.toLowerCase());
+  return new Response(null, { status: 202 });
+}
+
+// Only include numeric quota information in refresh logs. Never log request
 // headers, arbitrary response headers or GitHub's response body.
 function releaseStatus(response) {
   const details = ['HTTP ' + response.status];
@@ -15,19 +64,30 @@ function releaseStatus(response) {
 }
 
 export async function refreshReleases(env) {
+  const { id, secret } = appCredentials(env);
   const cached = await env.SESSIONS.getWithMetadata(RELEASE_KEY);
-  const headers = { 'User-Agent': 'Snapmap-Website', Accept: 'application/vnd.github+json' };
-  // GitHub assigns anonymous reads to the shared outbound IP. The site's
-  // OAuth app has its own quota for public data, independent of user tokens.
-  const id = cleanCredential(env.GITHUB_CLIENT_ID);
-  const secret = cleanCredential(env.GITHUB_CLIENT_SECRET);
-  if (id && secret) headers.Authorization = 'Basic ' + btoa(id + ':' + secret);
+  const headers = {
+    'User-Agent': 'Snapmap-Website',
+    Accept: 'application/vnd.github+json',
+    Authorization: 'Basic ' + btoa(id + ':' + secret),
+    'Cache-Control': 'no-cache'
+  };
   if (cached.value && cached.metadata?.etag) headers['If-None-Match'] = cached.metadata.etag;
 
   // Keep app credentials on the fixed GitHub endpoint, even on a redirect.
   const upstream = await fetch(RELEASES_URL, { headers, redirect: 'manual' });
-  if (upstream.status === 304 && cached.value) return;
-  if (!upstream.ok) throw new Error('Product releases returned ' + releaseStatus(upstream));
+  if (upstream.status === 304 && cached.value) {
+    console.info('refreshReleases unchanged', releaseStatus(upstream));
+    return;
+  }
+  if (!upstream.ok) {
+    const error = new Error('Product releases returned ' + releaseStatus(upstream));
+    const retry = Number(upstream.headers.get('retry-after'));
+    const reset = upstream.headers.get('x-ratelimit-remaining') === '0'
+      ? Number(upstream.headers.get('x-ratelimit-reset')) : 0;
+    error.retryAt = Math.max(Date.now() + (retry || 0) * 1000, (reset || 0) * 1000);
+    throw error;
+  }
   const records = await upstream.json().catch(() => null);
   if (!Array.isArray(records)) throw new Error('Invalid product release response');
   const releases = records

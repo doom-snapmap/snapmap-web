@@ -1,6 +1,6 @@
 // Entry point for the loopback identity and challenge simulator.
 import website from '../api/worker.js';
-export { CommunityQuota, UnitRegistry, ModChecker } from '../api/worker.js';
+export { CommunityQuota, UnitRegistry, ModChecker, ReleaseSync } from '../api/worker.js';
 
 export default {
   scheduled: website.scheduled,

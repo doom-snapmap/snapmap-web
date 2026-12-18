@@ -1,12 +1,12 @@
 import { RequestError } from './request_body.js';
-import { RELEASE_KEY, refreshReleases } from './product_releases.js';
+import { RELEASE_KEY, receiveReleaseHook } from './product_releases.js';
 import { handleMods, purgeMods } from './mods_store.js';
 import { handleAccounts, cleanAccounts } from './accounts.js';
 import { handleWorkshop, reconcileWorkshop } from './workshop.js';
 import { handleCommunity, sweepMediaOrphans } from './community.js';
 export { CommunityQuota } from './quota.js';
 export { UnitRegistry, ModChecker } from './mods_registry.js';
-export { refreshReleases };
+export { ReleaseSync } from './release_sync.js';
 
 const SITE = 'https://www.snapmapplus.com';
 const API = 'https://api.snapmapplus.com';
@@ -60,6 +60,7 @@ async function route(req, env, ctx) {
   if (/^\/workshop(?:\/|$)/.test(path)) return handleWorkshop(req, env, ctx);
   if (/^\/(?:community(?:\/|$|\.html$|-(?:post|compose)\.html$)|media\/)/.test(path))
     return handleCommunity(req, env, ctx);
+  if (path === '/hooks/github/releases') return receiveReleaseHook(req, env);
   if (path === '/releases/latest' && ['GET', 'HEAD'].includes(req.method)) {
     const data = await env.SESSIONS.get(RELEASE_KEY);
     return new Response(data || '{"error":"release_cache_cold"}', {
@@ -96,10 +97,7 @@ export default {
   async scheduled(event, env, ctx) {
     const jobs =
       event.cron === '*/10 * * * *'
-        ? [
-            ['refreshReleases', refreshReleases(env)],
-            ['reconcileWorkshop', reconcileWorkshop(env)]
-          ]
+        ? [['reconcileWorkshop', reconcileWorkshop(env)]]
         : [
             ['reconcileWorkshop', reconcileWorkshop(env)],
             ['purgeMods', purgeMods(env)],

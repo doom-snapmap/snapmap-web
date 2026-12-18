@@ -53,15 +53,24 @@ test('use the site app and keep the stable download ahead of opt-in betas', asyn
   assert.doesNotMatch(JSON.stringify({ writes, logs }), /demo-app|fixture only|Basic /);
 });
 
-test('ignore orphaned ETags and never send partial app credentials on a cold start', async t => {
+test('ignore orphaned ETags on an authenticated cold start', async t => {
   const response = Response.json([{ tag_name: 'beta', prerelease: true }]);
   const { env, requests, writes } = fixture(t, response, { value: null, metadata: { etag: '"orphan"' } });
-  delete env.GITHUB_CLIENT_SECRET;
   await refreshReleases(env);
-  assert.equal(requests[0].has('authorization'), false);
+  assert.equal(requests[0].has('authorization'), true);
   assert.equal(requests[0].has('if-none-match'), false);
   assert.equal(writes[0].data.latest.tag_name, 'beta');
 });
+
+for (const key of ['GITHUB_CLIENT_ID', 'GITHUB_CLIENT_SECRET']) {
+  test('missing ' + key + ' stops before the network and leaves KV alone', async t => {
+    const { env, requests, writes } = fixture(t, Response.json([]));
+    env[key] = '  ""  ';
+    await assert.rejects(refreshReleases(env), { message: 'release_app_unconfigured', status: 503 });
+    assert.equal(requests.length, 0);
+    assert.equal(writes.length, 0);
+  });
+}
 
 test('304 keeps the previous cache without writing', async t => {
   const { env, requests, writes } = fixture(t, new Response(null, { status: 304 }));

@@ -2,7 +2,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { mkdir, readFile, readdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { randomBytes, createHash } from 'node:crypto';
+import { randomBytes, randomUUID, createHash, createHmac } from 'node:crypto';
 import { Miniflare, Response as RuntimeResponse } from 'miniflare';
 import { unstable_splitSqlQuery } from 'wrangler';
 import { buildSite } from './build_site.mjs';
@@ -257,6 +257,7 @@ export async function startLocalStack({
   await mkdir(stateDir, { recursive: true });
   const directory = await buildSite();
   const emulator = mockIdentity ? await simulatedProviders() : null;
+  const hookSecret = bindings.RELEASE_WEBHOOK_SECRET || token();
   const name = 'snapmap-platform-local';
   let mf;
   try {
@@ -288,7 +289,8 @@ export async function startLocalStack({
         [
           ['WRITE_QUOTAS', 'CommunityQuota'],
           ['UNIT_REGISTRY', 'UnitRegistry'],
-          ['MOD_CHECKER', 'ModChecker']
+          ['MOD_CHECKER', 'ModChecker'],
+          ['RELEASE_SYNC', 'ReleaseSync']
         ].map(([k, className]) => [k, { className, useSQLite: true }])
       ),
       cachePersist: path.join(stateDir, 'cache'),
@@ -301,6 +303,7 @@ export async function startLocalStack({
               GOOGLE_CLIENT_SECRET: 'local',
               GITHUB_CLIENT_ID: 'local',
               GITHUB_CLIENT_SECRET: 'local',
+              RELEASE_WEBHOOK_SECRET: hookSecret,
               DISCORD_CLIENT_ID: 'local',
               DISCORD_CLIENT_SECRET: 'local',
               TURNSTILE_SECRET: 'local-turnstile',
@@ -315,9 +318,26 @@ export async function startLocalStack({
       db = await mf.getD1Database('DB');
     emulator?.setSite(url);
     await migrate(db);
+    // Bootstrap with the same signed notification GitHub sends on registration.
     if (emulator) {
-      const worker = await mf.getWorker(name);
-      await worker.scheduled({ cron: '*/10 * * * *' });
+      const body = JSON.stringify({ hook_id: 1, repository: { id: 1284253406, full_name: 'doom-snapmap/snapmap-plus' } });
+      const response = await fetch(url + '/hooks/github/releases', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-GitHub-Event': 'ping',
+          'X-GitHub-Delivery': randomUUID(),
+          'X-Hub-Signature-256': 'sha256=' + createHmac('sha256', hookSecret).update(body).digest('hex')
+        },
+        body
+      });
+      if (response.status !== 202) throw Error('Local release hook returned ' + response.status);
+      const deadline = Date.now() + 20_000;
+      const cache = await mf.getKVNamespace('SESSIONS');
+      while (!emulator.stats.releaseFetches || !(await cache.get('product:releases:1'))) {
+        if (Date.now() >= deadline) throw Error('Local release refresh timed out');
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
     }
     return {
       mf,

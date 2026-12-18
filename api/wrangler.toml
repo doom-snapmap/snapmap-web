@@ -87,6 +87,15 @@ new_sqlite_classes = ["UnitRegistry"]
 tag = "v5-delete-mod-registry"
 deleted_classes = ["ModRegistry"]
 
+# One coordinator for the product repository's signed release notifications.
+[[durable_objects.bindings]]
+name = "RELEASE_SYNC"
+class_name = "ReleaseSync"
+
+[[migrations]]
+tag = "v6-release-sync"
+new_sqlite_classes = ["ReleaseSync"]
+
 # Ten-minute Workshop reconciliation and daily recovery of expired stages,
 # abandoned uploads, queued deletions and orphan objects (worker.js).
 [triggers]

@@ -17,6 +17,7 @@ const env = {
 };
 const suites = [
   ['tests/product_releases_test.mjs'],
+  ['tests/release_events_test.mjs'],
   ['tests/worker_body_test.js'],
   ['tests/worker_quota_test.js'],
   ['tests/worker_mods_test.js'],

@@ -123,4 +123,4 @@ Unpublish deletes the listing, releases, screenshots, closed reports and subscri
 | 451 | Content removed. Stop fetching. A map claim can keep its eligible units and report removed[] and rev for the others. |
 | 503 | Temporary failure. Back off and honor Retry-After where supplied. |
 
-GET /releases/latest returns {latest,releases:[...]}. A cold cache returns 503 with Retry-After: 600; a failed refresh preserves the previous result. Form-encoded OAuth callbacks discard provider credentials after reading identity. Never persist a web session or a provider bearer token in the C client.
+GET /releases/latest returns {latest,releases:[...]}. A cold cache returns 503 with Retry-After: 600. A signed GitHub release event or webhook ping triggers the authenticated refresh. A failed refresh preserves the previous result. Form-encoded OAuth callbacks discard provider credentials after reading identity. Never persist a web session or a provider bearer token in the C client.

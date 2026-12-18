@@ -1,6 +1,6 @@
 # Snapmap+ website
 
-The website, Workshop, Community and map-content API run on one Cloudflare Worker at www.snapmapplus.com and api.snapmapplus.com. Product releases come from the public snapmap-plus GitHub repository. The Worker refreshes its KV copy every ten minutes.
+The website, Workshop, Community and map-content API run on one Cloudflare Worker at www.snapmapplus.com and api.snapmapplus.com. A [signed release webhook](api/README.md#product-releases) triggers updates to the Download button and changelog from the public snapmap-plus GitHub repository.
 
 ## Run locally
 
