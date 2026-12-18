@@ -11,6 +11,21 @@ See the [product connector](../docs/PRODUCT-CONNECTOR-CONTRACT.md) for the local
 | community.js | /community, owned posts, comments, reactions, /media |
 | mods_store.js | /mods, map claims, uploads and immutable downloads |
 | worker.js | HTTP entry, CSP, CORS, static assets, /releases/latest and cron |
+| product_releases.js | Scheduled GitHub release refresh for the Download button and changelog |
+
+## Product releases
+
+Every ten minutes the Worker checks the public GitHub Releases API for the newest
+30 entries. The server uses the site's existing GitHub OAuth app ID and secret
+for [public reads under the app's quota](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#primary-rate-limit-for-oauth-apps).
+Without a configured app, local runs share the anonymous quota of their outbound IP.
+The request uses a fixed GitHub URL and refuses redirects.
+
+The Worker sends the saved ETag when it has a cached list. A 304 or a failed
+request leaves the list in KV intact. If the website falls behind GitHub, check
+the scheduled `refreshReleases` logs for the status, remaining quota and reset
+time in Unix seconds. A limit of 60 with zero remaining indicates that the
+anonymous quota ran out. Check both GitHub app bindings if that happens in production.
 
 ## Accounts
 
