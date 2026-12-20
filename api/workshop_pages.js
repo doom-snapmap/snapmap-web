@@ -46,12 +46,11 @@ function galleryItems(media) {
     .map((m) => ({ key: m.key, url: mediaUrl(m.key) }));
 }
 
-function catalogHref({ q, tags, sort, rated }, page) {
+function catalogHref({ q, tags, sort }, page) {
   const params = new URLSearchParams();
   if (q) params.set('q', q);
   for (const tag of tags) params.append('tag', tag);
   if (sort) params.set('sort', sort);
-  if (rated) params.set('rated', '1');
   if (page) params.set('page', page);
   return '/workshop' + (params.size ? '?' + e(params.toString()) : '');
 }
@@ -152,18 +151,13 @@ function tagFilters(filters, topTags) {
       '</a></li>'
     );
   }
-  const { rated, sort } = filters;
-  const toggle = { ...filters, rated: !rated, sort: !rated && (!sort || sort === 'updated') ? 'rated' : sort };
-  let chips = '<li class="wk-rated"><a class="st-chip" href="' + catalogHref(toggle) +
-    '" title="Only show mods with ratings"' + (rated ? ' aria-current="true"' : '') + '>' +
-    icon('thumbs-up', 'ic-sm') + 'Rated</a></li>';
-  chips += chip(rated ? 'All tags' : 'All', [], !tags.length);
+  let chips = chip('All', [], !tags.length);
   for (const tag of choices) {
     const selected = tags.includes(tag);
     const next = selected ? tags.filter((t) => t !== tag) : [...tags, tag];
     chips += chip(tag, next, selected, counts.get(tag));
   }
-  return '<nav class="wk-tagrow" aria-label="Filter by rating and tag"><ul class="st-chips">' + chips + '</ul></nav>';
+  return '<nav class="wk-tagrow" aria-label="Filter by tag"><ul class="st-chips">' + chips + '</ul></nav>';
 }
 
 function pagination(filters, page, pages) {
@@ -190,10 +184,9 @@ function pagination(filters, page, pages) {
 function catalog(data, url, extra) {
   const q = (url.searchParams.get('q') || '').trim();
   const sort = url.searchParams.has('sort') ? data.sort : '';
-  const rated = url.searchParams.get('rated') === '1';
   const { tags, total, page, per_page: size, total_pages: pages } = data;
-  const filters = { q, tags, sort, rated };
-  const filtered = Boolean(q || tags.length || rated);
+  const filters = { q, tags, sort };
+  const filtered = Boolean(q || tags.length);
   const options = SORTS.map(([v, t]) => '<option value="' + v + '"' + ((sort || 'updated') === v ? ' selected' : '') + '>' + t + '</option>').join('');
   const hiddenTags = tags.map((tag) => '<input type="hidden" name="tag" value="' + e(tag) + '">').join('');
   const start = (page - 1) * size + 1;
@@ -210,7 +203,6 @@ function catalog(data, url, extra) {
     icon('search') +
     '<input class="st-input" type="search" name="q" value="' + e(q) + '" maxlength="200" placeholder="Search mods" aria-label="Search mods">' +
     '<button class="st-btn st-btn-ghost st-icon-btn st-btn-sm wk-clear" type="button" aria-label="Clear search" hidden>' + icon('x') + '</button></div>' +
-    (rated ? '<input type="hidden" name="rated" value="1">' : '') +
     hiddenTags + '<select class="st-select wk-sort" name="sort" aria-label="Sort by">' + options +
     '</select><button class="st-btn st-btn-primary wk-submit" type="submit">Search</button></form>' +
     tagFilters(filters, extra.topTags || []) + summary +

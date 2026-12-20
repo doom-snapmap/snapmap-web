@@ -130,7 +130,6 @@ async function browse(db, url, forPage = false) {
   const column = 'm.' + sorts[sort];
   const select = 'SELECT m.id,m.slug,m.name,m.summary,m.tags,m.state,m.head_seq,m.subscribers,m.upvotes,m.comments,m.created,m.updated';
   let query = " FROM mod m WHERE m.state='listed'";
-  if (url.searchParams.get('rated') === '1') query += ' AND m.upvotes>0';
   const args = [];
   if (q) {
     const terms = q.match(/[\p{L}\p{N}_]+/gu);
@@ -1077,7 +1076,6 @@ async function publicHtml(req, env, ctx, slug) {
       if (source.searchParams.has(field)) url.searchParams.set(field, source.searchParams.get(field));
     }
     for (const tag of source.searchParams.getAll('tag')) url.searchParams.append('tag', tag);
-    if (source.searchParams.get('rated') === '1') url.searchParams.set('rated', '1');
     if (url.searchParams.get('sort') === 'top') url.searchParams.set('sort', 'rated');
   }
   const account = await optionalSession(req, env);

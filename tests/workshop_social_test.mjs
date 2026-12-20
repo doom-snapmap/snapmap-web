@@ -98,14 +98,14 @@ test('Workshop social features on local workerd, D1, R2 and the edge cache', asy
 
   await t.test('idempotent listing ratings invalidate anonymous listings and cards without bumping updated', async () => {
     assert.match(await html(slug), /Sign in to upvote <span class="react-count">0/);
-    assert.match(await html('/workshop?rated=1'), /No mods match/);
+    assert.doesNotMatch(await html('/workshop'), /wk-rated|name="rated"/);
     const initial = await revision();
     for (const method of ['POST', 'POST', 'DELETE', 'DELETE']) {
       const count = Number(method === 'POST');
       assert.deepEqual(await json(write(reactions, method, vote)), { ok: true, reacted: Boolean(count), count });
       assert.deepEqual(await counters(), { upvotes: count, comments: 0, updated: 42 });
       assert.ok((await html(slug)).includes('Sign in to upvote <span class="react-count">' + count));
-      assert.equal((await html('/workshop?rated=1')).includes('wk-card-link'), !!count);
+      assert.match(await html('/workshop?sort=rated'), new RegExp('title="Ratings">[\\s\\S]*?</svg>' + count + '<span'));
       assert.match(await html(slug, reader), new RegExp('data-react="liftpack"[^>]*aria-pressed="' + !!count + '"'));
     }
     assert.equal(await revision(), initial + 2);
@@ -231,12 +231,12 @@ test('Workshop social features on local workerd, D1, R2 and the edge cache', asy
       page.on('console', msg => { if (/violates .*Content Security Policy/i.test(msg.text())) errors.push(msg.text()); });
       page.setDefaultTimeout(8000);
       await page.goto(url + '/workshop');
-      await page.locator('.wk-rated a').click();
-      await page.waitForURL(/sort=rated&rated=1/);
+      assert.equal(await page.locator('.wk-rated').count(), 0);
+      await page.locator('.wk-sort').selectOption('rated');
+      await page.waitForURL(/sort=rated/);
       assert.equal(await page.locator('.wk-sort').inputValue(), 'rated');
       await page.locator('.wk-sort').selectOption('comments');
       await page.waitForURL(/sort=comments/);
-      assert.equal(new URL(page.url()).searchParams.get('rated'), '1');
       await page.locator('.wk-card-link').click();
       await page.waitForURL(url + slug);
       const upvote = page.locator('.wk-social [data-react]');

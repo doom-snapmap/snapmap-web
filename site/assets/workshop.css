@@ -16,7 +16,6 @@
 .wk-toolbar .st-input, .wk-toolbar .st-select, .wk-toolbar .wk-submit { height: 38px; }
 .wk-toolbar .wk-submit { padding-inline: 22px; }
 .wk-tagrow { margin-bottom: 20px; }
-.wk-rated { padding-right: 10px; margin-right: 4px; border-right: 1px solid var(--s-border2); }
 .wk-tagrow li, .wk-tags li { display: flex; min-width: 0; }
 .page-workshop .st-chip, .wk-tags .st-pill {
   white-space: normal; overflow-wrap: anywhere; height: auto; line-height: 1.25;

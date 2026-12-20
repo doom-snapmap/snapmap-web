@@ -187,12 +187,12 @@ test('Workshop release metadata, search, category filters and page links', async
     assert.equal(pager(custom), '');
   });
 
-  await t.test('rated filter combines with FTS, tags and every numbered and cursor sort, including ties', async () => {
+  await t.test('rating and comment sorts combine with FTS, tags and every numbered and cursor page, including ties', async () => {
     await db.prepare(`UPDATE mod SET upvotes=created%5, comments=created%3,
       subscribers=created%4, updated=created%2 WHERE id GLOB 'm[0-9]*'`).run();
-    const query = 'q=cosmic&tag=props&tag=fx&rated=1';
+    const query = 'q=cosmic&tag=props&tag=fx';
     const list = (sort, extra = '') => read('/workshop/mods?' + query + '&sort=' + sort + extra);
-    const matches = Array.from({ length: 110 }, (_, i) => i + 1).filter(n => n % 5 > 0);
+    const matches = Array.from({ length: 110 }, (_, i) => i + 1);
     for (const [sort, score] of Object.entries({
       rated: n => n % 5, top: n => n % 5, comments: n => n % 3,
       subscribers: n => n % 4, updated: n => n % 2, newest: n => n
@@ -212,7 +212,7 @@ test('Workshop release metadata, search, category filters and page links', async
           seen.push(m.created);
         }
         cursor = data.cursor;
-        assert.ok(page < 10);
+        assert.ok(page <= 12);
       } while (cursor);
       assert.deepEqual(seen, expected, sort);
     }
@@ -222,12 +222,10 @@ test('Workshop release metadata, search, category filters and page links', async
     const html = await read('/workshop?' + query + '&sort=top');
     assert.match(html, /value="rated" selected>Most rated/);
     assert.match(html, /value="comments">Most discussed/);
-    assert.match(html, /name="rated" value="1"/);
-    assert.match(html, /class="wk-rated"><a [^>]+aria-current="true"/);
+    assert.doesNotMatch(html, /wk-rated|name="rated"/);
     assert.match(html, /href="\/workshop\?sort=rated">Clear filters/);
-    assert.match(html, /tag=fx&amp;sort=rated&amp;rated=1" aria-current="true">props/);
-    assert.match(pager(html), /sort=rated&amp;rated=1&amp;page=2/);
+    assert.match(html, /tag=fx&amp;sort=rated" aria-current="true">props/);
+    assert.match(pager(html), /sort=rated&amp;page=2/);
     assert.match(html, /title="Ratings".*title="Comments".*title="Subscribers".*wk-card-date/);
-    assert.match(await read('/workshop?rated=1'), /Clear filters/);
   });
 });

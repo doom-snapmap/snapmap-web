@@ -78,8 +78,8 @@ back the Worker cannot recover unclaimed files after cleanup.
 Apply D1 migration `0007_workshop_social.sql` after 0006 and before running
 this Worker. Existing listings start with zero ratings and comments. Triggers
 maintain the counters and invalidate cached Workshop pages without changing
-listing timestamps. The catalog supports `sort=rated` (alias `top`),
-`sort=comments` and the independent `rated=1` filter. Workshop comments
+listing timestamps. The catalog supports `sort=rated` (alias `top`) and
+`sort=comments`. Workshop comments
 use the Community editor, media bucket, write limits and Turnstile keys
 with the distinct action `workshop_comment`. See the connector contract for
 the session-only write routes and public comment pagination.
