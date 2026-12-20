@@ -8,6 +8,7 @@ See the [product connector](../docs/PRODUCT-CONNECTOR-CONTRACT.md) for the local
 |---|---|
 | accounts.js | /auth, /account, /link and the account pages |
 | workshop.js | /workshop, catalog, releases, heads, reports and moderation |
+| workshop_social.js | Workshop comments, replies and listing or comment upvotes |
 | community.js | /community, owned posts, comments, reactions, /media |
 | mods_store.js | /mods, map claims, uploads and immutable downloads |
 | worker.js | HTTP entry, CSP, CORS, static assets, /releases/latest and cron |
@@ -73,6 +74,15 @@ For existing catalogs, apply D1 migration `0006_workshop_single_release.sql`
 with this Worker update. It retires older live rows, corrects storage totals
 and flags affected claims for the next scheduled reconciliation. Rolling
 back the Worker cannot recover unclaimed files after cleanup.
+
+Apply D1 migration `0007_workshop_social.sql` after 0006 and before running
+this Worker. Existing listings start with zero ratings and comments. Triggers
+maintain the counters and invalidate cached Workshop pages without changing
+listing timestamps. The catalog supports `sort=rated` (alias `top`),
+`sort=comments` and the independent `rated=1` filter. Workshop comments
+use the Community editor, media bucket, write limits and Turnstile keys
+with the distinct action `workshop_comment`. See the connector contract for
+the session-only write routes and public comment pagination.
 
 ### Batched transfers
 

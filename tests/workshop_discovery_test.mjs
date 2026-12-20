@@ -186,4 +186,48 @@ test('Workshop release metadata, search, category filters and page links', async
     assert.match(custom, /No mods match/);
     assert.equal(pager(custom), '');
   });
+
+  await t.test('rated filter combines with FTS, tags and every numbered and cursor sort, including ties', async () => {
+    await db.prepare(`UPDATE mod SET upvotes=created%5, comments=created%3,
+      subscribers=created%4, updated=created%2 WHERE id GLOB 'm[0-9]*'`).run();
+    const query = 'q=cosmic&tag=props&tag=fx&rated=1';
+    const list = (sort, extra = '') => read('/workshop/mods?' + query + '&sort=' + sort + extra);
+    const matches = Array.from({ length: 110 }, (_, i) => i + 1).filter(n => n % 5 > 0);
+    for (const [sort, score] of Object.entries({
+      rated: n => n % 5, top: n => n % 5, comments: n => n % 3,
+      subscribers: n => n % 4, updated: n => n % 2, newest: n => n
+    })) {
+      const expected = [...matches].sort((a, b) => score(b) - score(a) || a - b);
+      let cursor, page = 1;
+      const seen = [];
+      do {
+        const nextSort = sort === 'top' && cursor ? 'rated' : sort;
+        const data = await list(nextSort, cursor ? '&cursor=' + encodeURIComponent(cursor) : '');
+        const numbered = await list(sort, '&page=' + page++);
+        assert.equal(numbered.total, matches.length);
+        assert.deepEqual(data.mods, numbered.mods);
+        for (const m of data.mods) {
+          assert.equal(m.upvotes, m.created % 5);
+          assert.equal(m.comments, m.created % 3);
+          seen.push(m.created);
+        }
+        cursor = data.cursor;
+        assert.ok(page < 10);
+      } while (cursor);
+      assert.deepEqual(seen, expected, sort);
+    }
+    const cursor = encodeURIComponent((await list('rated')).cursor);
+    assert.deepEqual((await list('top', '&cursor=' + cursor)).mods, (await list('rated', '&page=2')).mods);
+    assert.equal((await get('/workshop/mods?sort=comments&cursor=' + cursor)).status, 400);
+    const html = await read('/workshop?' + query + '&sort=top');
+    assert.match(html, /value="rated" selected>Most rated/);
+    assert.match(html, /value="comments">Most discussed/);
+    assert.match(html, /name="rated" value="1"/);
+    assert.match(html, /class="wk-rated"><a [^>]+aria-current="true"/);
+    assert.match(html, /href="\/workshop\?sort=rated">Clear filters/);
+    assert.match(html, /tag=fx&amp;sort=rated&amp;rated=1" aria-current="true">props/);
+    assert.match(pager(html), /sort=rated&amp;rated=1&amp;page=2/);
+    assert.match(html, /title="Ratings".*title="Comments".*title="Subscribers".*wk-card-date/);
+    assert.match(await read('/workshop?rated=1'), /Clear filters/);
+  });
 });

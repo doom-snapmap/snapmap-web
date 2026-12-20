@@ -1,4 +1,5 @@
 import { escapeHtml as e } from './markdown.js';
+import { commentSection, reactPill, TURNSTILE } from './community_pages.js';
 import { SITE, avatar, htmlResponse, icon, renderPage, returnOf } from './site_shell.js';
 
 export const WORKSHOP_TAGS = ['demons', 'weapons', 'props', 'modules', 'gameplay', 'fx', 'audio', 'campaign', 'editor'];
@@ -11,8 +12,10 @@ const DATE = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', year: 'numeric'
 const NUMBER = new Intl.NumberFormat('en');
 const SORTS = [
   ['updated', 'Recently updated'],
-  ['newest', 'Newest'],
-  ['subscribers', 'Most subscribed']
+  ['rated', 'Most rated'],
+  ['subscribers', 'Most subscribed'],
+  ['comments', 'Most discussed'],
+  ['newest', 'Newest']
 ];
 
 // Media keys live in the MEDIA bucket and are served by /media/*. Render only conservative
@@ -43,11 +46,12 @@ function galleryItems(media) {
     .map((m) => ({ key: m.key, url: mediaUrl(m.key) }));
 }
 
-function catalogHref({ q, tags, sort }, page) {
+function catalogHref({ q, tags, sort, rated }, page) {
   const params = new URLSearchParams();
   if (q) params.set('q', q);
   for (const tag of tags) params.append('tag', tag);
   if (sort) params.set('sort', sort);
+  if (rated) params.set('rated', '1');
   if (page) params.set('page', page);
   return '/workshop' + (params.size ? '?' + e(params.toString()) : '');
 }
@@ -73,7 +77,7 @@ function when(ms) {
 function plural(n, word) {
   return NUMBER.format(n) + ' ' + word + (n === 1 ? '' : 's');
 }
-function tagPills(list, limit = Infinity) {
+function tagPills(list, limit = Infinity, filters = {}) {
   if (!list.length) return '';
   const shown = list.slice(0, limit);
   return (
@@ -81,7 +85,7 @@ function tagPills(list, limit = Infinity) {
     shown
       .map(
         (t) =>
-          '<li><a class="st-pill" href="/workshop?tag=' + encodeURIComponent(t) + '">' + e(t) + '</a></li>'
+          '<li><a class="st-pill" href="' + catalogHref({ ...filters, tags: [t] }) + '">' + e(t) + '</a></li>'
       )
       .join('') +
     (list.length > limit ? '<li><span class="st-pill">+' + (list.length - limit) + '</span></li>' : '') +
@@ -93,7 +97,11 @@ function tagPills(list, limit = Infinity) {
 function placeholder() {
   return '<div class="wk-ph" aria-hidden="true">' + icon('package', 'wk-ph-icon') + '</div>';
 }
-function card(m) {
+function stat(label, symbol, value) {
+  return '<span class="wk-stat" title="' + label + '">' + icon(symbol, 'ic-sm') +
+    NUMBER.format(Number(value) || 0) + '<span class="sr-only"> ' + label + '</span></span>';
+}
+function card(m, filters) {
   const src = coverSrc(m.cover);
   const media = src
     ? '<img src="' + e(src) + '" alt="" loading="lazy" decoding="async" width="640" height="360">'
@@ -107,12 +115,12 @@ function card(m) {
     e(m.name) +
     '</a></h2>' +
     (m.summary ? '<p class="wk-summary">' + e(m.summary) + '</p>' : '') +
-    tagPills(m.tags, 3) +
+    tagPills(m.tags, 3, filters) +
     '</div><footer class="wk-card-foot">' +
-    '<span class="wk-stat" title="Subscribers">' +
-    icon('users', 'ic-sm') +
-    NUMBER.format(Number(m.subscribers) || 0) +
-    '</span><span class="wk-card-date">' +
+    stat('Ratings', 'thumbs-up', m.upvotes) +
+    stat('Comments', 'message', m.comments) +
+    stat('Subscribers', 'users', m.subscribers) +
+    '<span class="wk-card-date">' +
     when(m.updated) +
     '</span></footer></article>'
   );
@@ -122,7 +130,7 @@ function emptyState(filtered) {
     return (
       '<div class="st-empty"><span class="st-empty-icon">' +
       icon('search') +
-      '</span><h2>No mods match these filters</h2><p>Try a different search term or remove a tag.</p></div>'
+      '</span><h2>No mods match these filters</h2><p>Try another search or clear the filters.</p></div>'
     );
   return (
     '<div class="st-empty"><span class="st-empty-icon">' +
@@ -144,13 +152,18 @@ function tagFilters(filters, topTags) {
       '</a></li>'
     );
   }
-  let chips = chip('All', [], !tags.length);
+  const { rated, sort } = filters;
+  const toggle = { ...filters, rated: !rated, sort: !rated && (!sort || sort === 'updated') ? 'rated' : sort };
+  let chips = '<li class="wk-rated"><a class="st-chip" href="' + catalogHref(toggle) +
+    '" title="Only show mods with ratings"' + (rated ? ' aria-current="true"' : '') + '>' +
+    icon('thumbs-up', 'ic-sm') + 'Rated</a></li>';
+  chips += chip(rated ? 'All tags' : 'All', [], !tags.length);
   for (const tag of choices) {
     const selected = tags.includes(tag);
     const next = selected ? tags.filter((t) => t !== tag) : [...tags, tag];
     chips += chip(tag, next, selected, counts.get(tag));
   }
-  return '<nav class="wk-tagrow" aria-label="Filter by tag"><ul class="st-chips">' + chips + '</ul></nav>';
+  return '<nav class="wk-tagrow" aria-label="Filter by rating and tag"><ul class="st-chips">' + chips + '</ul></nav>';
 }
 
 function pagination(filters, page, pages) {
@@ -176,10 +189,11 @@ function pagination(filters, page, pages) {
 
 function catalog(data, url, extra) {
   const q = (url.searchParams.get('q') || '').trim();
-  const sort = url.searchParams.get('sort') || '';
+  const sort = url.searchParams.has('sort') ? data.sort : '';
+  const rated = url.searchParams.get('rated') === '1';
   const { tags, total, page, per_page: size, total_pages: pages } = data;
-  const filters = { q, tags, sort };
-  const filtered = Boolean(q || tags.length);
+  const filters = { q, tags, sort, rated };
+  const filtered = Boolean(q || tags.length || rated);
   const options = SORTS.map(([v, t]) => '<option value="' + v + '"' + ((sort || 'updated') === v ? ' selected' : '') + '>' + t + '</option>').join('');
   const hiddenTags = tags.map((tag) => '<input type="hidden" name="tag" value="' + e(tag) + '">').join('');
   const start = (page - 1) * size + 1;
@@ -196,10 +210,11 @@ function catalog(data, url, extra) {
     icon('search') +
     '<input class="st-input" type="search" name="q" value="' + e(q) + '" maxlength="200" placeholder="Search mods" aria-label="Search mods">' +
     '<button class="st-btn st-btn-ghost st-icon-btn st-btn-sm wk-clear" type="button" aria-label="Clear search" hidden>' + icon('x') + '</button></div>' +
+    (rated ? '<input type="hidden" name="rated" value="1">' : '') +
     hiddenTags + '<select class="st-select wk-sort" name="sort" aria-label="Sort by">' + options +
     '</select><button class="st-btn st-btn-primary wk-submit" type="submit">Search</button></form>' +
     tagFilters(filters, extra.topTags || []) + summary +
-    (data.mods.length ? '<div class="wk-grid">' + data.mods.map(card).join('') + '</div>' : emptyState(filtered)) +
+    (data.mods.length ? '<div class="wk-grid">' + data.mods.map(m => card(m, filters)).join('') + '</div>' : emptyState(filtered)) +
     pagination(filters, page, pages) +
     '</div>'
   );
@@ -487,7 +502,7 @@ function manageDialog(data) {
         '>Unlisted - accessible only by direct link</option>' +
         '</select></div>' +
         '<div class="wk-manage-danger"><div><span class="st-label">Unpublish mod</span>' +
-        '<p class="st-hint">Deletes this listing, files, screenshots and subscriptions. You keep the mod ID if you publish it again later.</p></div>' +
+        '<p class="st-hint">Deletes this listing, files, screenshots, subscriptions, ratings and comments. You keep the mod ID if you publish it again later.</p></div>' +
         '<button type="button" class="st-btn st-btn-danger st-btn-sm" data-unpublish>Unpublish mod</button></div>'
       : '<p class="st-hint">This mod is unpublished. Publish it again from Snapmap+ to relist it.</p>') +
     '</div>' +
@@ -507,7 +522,7 @@ function reportDialog(data) {
     '</button></div><div class="st-dialog-body"><div class="st-field"><label class="st-label" for="ws-report-reason">Reason</label><textarea class="st-textarea" id="ws-report-reason" name="reason" maxlength="2000" required placeholder="What is wrong with this mod?"></textarea><span class="st-hint">Moderators review every report. Up to 2000 characters.</span></div><p class="st-status" role="status"></p></div><div class="st-dialog-foot"><button type="button" class="st-btn st-btn-secondary" data-report-close>Cancel</button><button type="submit" class="st-btn st-btn-primary">Send report</button></div></form></dialog>'
   );
 }
-function listing(data, account, url, extra) {
+function listing(data, account, url, extra, env) {
   const available = data.state === 'listed' || data.state === 'unlisted';
   const isMod = Boolean(account && ['mod', 'admin'].includes(account.role));
   const isOwner = Boolean(account && account.id === data.owner);
@@ -548,6 +563,20 @@ function listing(data, account, url, extra) {
     bylineParts.push('<span class="wk-byline-item">Updated ' + when(data.updated) + '</span>');
   }
   const meta = bylineParts.length ? '<div class="wk-byline">' + bylineParts.join('') + '</div>' : '';
+  const base = '/workshop/mods/' + data.id;
+  const post = available && {
+    ...extra.discussion,
+    owner: data.owner, url: '/workshop/' + data.slug, commentPath: '/workshop/comments/',
+    threadPath: base + '/comments', reactionUrl: base + '/reactions'
+  };
+  const rating = !available ? '' : account
+    ? reactPill(data, account, post.upvotes, post.viewerReacted, false, post.reactionUrl)
+    : '<a class="react-pill" href="' + e(signInHref(url)) + '" data-signin-open aria-haspopup="dialog">' +
+      icon('thumbs-up') + 'Sign in to upvote <span class="react-count">' + NUMBER.format(post.upvotes) + '</span></a>';
+  const social = available
+    ? '<div class="wk-social">' + rating + '<a href="#comments">' + icon('message') +
+      plural(post.commentCount, 'comment') + '</a></div>'
+    : '';
   const hero =
     '<header class="wk-hero"><h1 class="st-title wk-title">' +
     e(data.name) +
@@ -555,6 +584,7 @@ function listing(data, account, url, extra) {
     meta +
     (available && data.summary ? '<p class="wk-lead">' + e(data.summary) + '</p>' : '') +
     (available ? tagPills(data.tags) : '') +
+    social +
     '</header>';
   const readme =
     available && data.body_html
@@ -578,7 +608,8 @@ function listing(data, account, url, extra) {
       ? '<div class="st-panel wk-owner-tools">' + (canManageListing ? listingEditor(data) : '') + mediaManager(data, items, url) + '</div>'
       : '') +
     railActions(data, account, url, available, head, isOwner, canManageListing) +
-    (readme ? '<div class="wk-content">' + readme + '</div>' : '') +
+    (available ? '<div class="wk-content">' + readme +
+      commentSection({ post, actor: account, url, env }) + '</div>' : '') +
     '</div></div>' +
     (canManageListing ? manageDialog(data) : '') +
     (account && !isOwner ? reportDialog(data) : '')
@@ -593,21 +624,23 @@ export function workshopPage(url, slug, data, account, env = {}, extra = {}) {
       : data.summary || data.name
     : 'Browse and download mods for DOOM (2016) SnapMap.';
   const canonical = SITE + '/workshop' + (slug ? '/' + data.slug : '');
-  const cover = slug && (data.state === 'listed' || data.state === 'unlisted') ? galleryItems(extra.media)[0] || null : null;
+  const available = slug && (data.state === 'listed' || data.state === 'unlisted');
+  const cover = available ? galleryItems(extra.media)[0] || null : null;
   const html = renderPage({
     title,
     description,
     canonical,
     ogType: slug ? 'article' : 'website',
     ...(cover ? { image: SITE + cover.url } : {}),
-    styles: ['/assets/workshop.css'],
-    scripts: ['/assets/workshop.js'],
+    styles: available ? ['/assets/community.css', '/assets/workshop.css'] : ['/assets/workshop.css'],
+    scripts: available && account ? ['/assets/workshop.js', '/assets/community.js'] : ['/assets/workshop.js'],
+    head: available && account && env.TURNSTILE_SITE_KEY ? TURNSTILE : '',
     bodyClass: 'page-workshop',
     current: 'workshop',
     account,
     url,
     env,
-    main: slug ? listing(data, account, url, extra) : catalog(data, url, extra)
+    main: slug ? listing(data, account, url, extra, env) : catalog(data, url, extra)
   });
   return htmlResponse(html, {
     status: slug && data.state === 'removed' ? 451 : 200,

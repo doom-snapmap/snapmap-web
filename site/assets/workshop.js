@@ -797,7 +797,7 @@
           unpubArmed = true;
           unpubBtn.setAttribute('data-armed', '');
           unpubBtn.textContent = 'Click again to unpublish';
-          setManageStatus('This deletes the listing, releases, screenshots and subscriptions. Publishing again starts at v1.', '');
+          setManageStatus('This deletes the listing, releases, screenshots, subscriptions, ratings and comments. Publishing again starts at v1.', '');
           unpubTimer = window.setTimeout(disarmUnpublish, 5000);
           return;
         }

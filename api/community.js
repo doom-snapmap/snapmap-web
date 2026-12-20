@@ -19,7 +19,7 @@ function fail(message, status) {
 // The public face of an author: username, display name, picture and moderator badge. The
 // account id names the sign-in provider, so it is kept off every JSON reply: it stays a
 // non-enumerable property that the server's edit checks read and JSON.stringify skips.
-function author(row) {
+export function author(row) {
   const shape = {
     login: row.handle || '',
     name: row.display || row.handle || 'Deleted user',
@@ -184,17 +184,24 @@ async function discussion(db, number, after, focus = null, viewer = null) {
     for (const c of post.comments) c.viewerReacted = upvoted.has(c.id);
   }
   post.thread = post.comments;
-  const entries = new Map(post.thread.map((c) => [c.id, { ...c, replies: [] }]));
-  post.comments = [];
-  for (const c of entries.values()) {
-    if (c.parent && entries.has(c.parent)) entries.get(c.parent).replies.push(c);
-    else post.comments.push(c);
-  }
+  post.comments = nestComments(post.thread);
   post.pageInfo = {
     hasNextPage: comments.results.length > PAGE,
     endCursor: comments.results.length > PAGE ? String(Number(after || 0) + PAGE) : null
   };
   return post;
+}
+
+// Resolve replies within this chronological page. A reply whose parent is
+// on an earlier page keeps its parent id and cannot itself receive replies.
+export function nestComments(thread) {
+  const entries = new Map(thread.map(c => [c.id, { ...c, replies: [] }]));
+  const comments = [];
+  for (const c of entries.values()) {
+    if (c.parent && entries.has(c.parent)) entries.get(c.parent).replies.push(c);
+    else comments.push(c);
+  }
+  return comments;
 }
 
 async function categories(db) {
@@ -236,47 +243,59 @@ export async function verifyChallenge(req, env, token, action) {
     fail('Verification failed.', 403);
 }
 
-function bounded(value, min, max, label) {
+export function bounded(value, min, max, label) {
   if (typeof value !== 'string') fail('Invalid ' + label + '.', 400);
   const text = value.trim();
   if (text.length < min || text.length > max) fail('Invalid ' + label + '.', 400);
   return text;
 }
 const COMMUNITY_MEDIA_RE = /\/media\/(community\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/g;
-function extractCommunityMediaKeys(markdown) {
+// Every Markdown surface that can reference a shared upload participates in both cleanup paths.
+const MEDIA_SOURCES = ['post', 'comment', 'mod', 'mod_comment'];
+export function extractCommunityMediaKeys(markdown) {
   const keys = new Set();
   if (typeof markdown !== 'string' || !markdown) return keys;
   for (const match of markdown.matchAll(COMMUNITY_MEDIA_RE)) keys.add(match[1]);
   return keys;
 }
-async function deleteUnreferencedCommunityMedia(env, keys) {
-  if (!env.MEDIA || !keys.size) return;
-  for (const key of keys) {
-    const needle = '/media/' + key;
-    const stillUsed = await env.DB.prepare(
-      'SELECT 1 FROM post WHERE instr(body_md,?)>0 UNION ALL SELECT 1 FROM comment WHERE instr(body_md,?)>0 LIMIT 1'
-    )
-      .bind(needle, needle)
-      .first();
-    if (!stillUsed) await env.MEDIA.delete(key).catch(() => {});
+export async function deleteUnreferencedCommunityMedia(env, keys) {
+  if (!env.MEDIA || !keys.size) return 0;
+  let deleted = 0;
+  const candidates = [...keys];
+  const references = MEDIA_SOURCES.map(table =>
+    "SELECT 1 FROM " + table + " WHERE instr(body_md,'/media/' || candidate.value)>0"
+  ).join(' UNION ALL ');
+  for (let i = 0; i < candidates.length; i += 250) {
+    const { results } = await env.DB.prepare(
+      'SELECT value FROM json_each(?) AS candidate WHERE NOT EXISTS (' + references + ')'
+    ).bind(JSON.stringify(candidates.slice(i, i + 250))).all();
+    if (!results.length) continue;
+    try {
+      await env.MEDIA.delete(results.map(r => r.value));
+      deleted += results.length;
+    } catch {
+      // An upload that could not be deleted remains eligible for the scheduled sweep.
+    }
   }
+  return deleted;
 }
 export async function sweepMediaOrphans(env, { minAgeMs = 86400000, nowMs = Date.now(), maxPages = 50 } = {}) {
   if (!env.MEDIA) return { deleted: 0 };
   const cutoff = nowMs - minAgeMs;
   const referenced = new Set();
-  const [avatarRows, workshopRows, postRows, commentRows] = await Promise.all([
+  const [avatarRows, workshopRows, ...bodies] = await Promise.all([
     env.DB.prepare("SELECT avatar_key FROM account WHERE avatar_key<>''").all(),
     env.DB.prepare('SELECT key FROM mod_media').all(),
-    env.DB.prepare("SELECT body_md FROM post WHERE instr(body_md,'/media/community/')>0").all(),
-    env.DB.prepare("SELECT body_md FROM comment WHERE instr(body_md,'/media/community/')>0").all()
+    ...MEDIA_SOURCES.map(table =>
+      env.DB.prepare("SELECT body_md FROM " + table + " WHERE instr(body_md,'/media/community/')>0").all()
+    )
   ]);
   for (const r of avatarRows.results || []) referenced.add('avatars/' + r.avatar_key);
   for (const r of workshopRows.results || []) referenced.add(r.key);
-  for (const r of postRows.results || []) for (const k of extractCommunityMediaKeys(r.body_md)) referenced.add(k);
-  for (const r of commentRows.results || []) for (const k of extractCommunityMediaKeys(r.body_md)) referenced.add(k);
+  for (const { results } of bodies)
+    for (const r of results) for (const k of extractCommunityMediaKeys(r.body_md)) referenced.add(k);
 
-  const orphans = [];
+  const orphans = [], uploads = new Set();
   let pages = 0;
   for (const prefix of ['community/', 'avatars/', 'workshop/']) {
     let cursor;
@@ -285,7 +304,9 @@ export async function sweepMediaOrphans(env, { minAgeMs = 86400000, nowMs = Date
       const listed = await env.MEDIA.list(cursor ? { prefix, cursor } : { prefix });
       for (const obj of listed.objects || []) {
         const uploadedMs = obj.uploaded ? new Date(obj.uploaded).getTime() : 0;
-        if (uploadedMs && uploadedMs <= cutoff && !referenced.has(obj.key)) orphans.push(obj.key);
+        if (!uploadedMs || uploadedMs > cutoff || referenced.has(obj.key)) continue;
+        if (prefix === 'community/') uploads.add(obj.key);
+        else orphans.push(obj.key);
       }
       if (!listed.truncated || !listed.cursor) break;
       cursor = listed.cursor;
@@ -294,13 +315,23 @@ export async function sweepMediaOrphans(env, { minAgeMs = 86400000, nowMs = Date
   for (let i = 0; i < orphans.length; i += 1000) {
     await env.MEDIA.delete(orphans.slice(i, i + 1000));
   }
-  return { deleted: orphans.length };
+  // A previously unused upload may have been posted during the bucket walk.
+  const deleted = await deleteUnreferencedCommunityMedia(env, uploads);
+  return { deleted: orphans.length + deleted };
 }
 
-function mayEdit(actor, row) {
+export function mayEdit(actor, row) {
   if (!row) fail('Not found.', 404);
   if (row.author !== actor.id && !['admin', 'mod'].includes(actor.role))
     fail('Only the author or a moderator can edit this.', 403);
+}
+
+// Separate namespaces for uploads and private browser drafts. A renamed
+// account keeps its drafts and a new owner of the old handle cannot see them.
+export async function accountScope(actor, purpose) {
+  const bytes = new TextEncoder().encode(purpose + ':' + actor.id);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return [...digest.slice(0, 8)].map(n => n.toString(16).padStart(2, '0')).join('');
 }
 
 async function mutate(req, env, path, actor) {
@@ -319,10 +350,7 @@ async function mutate(req, env, path, actor) {
       type = ['webp', 'image/webp'];
     if (!type) fail('Choose a PNG, JPEG, GIF or WebP image.', 415);
     // The folder is an opaque digest of the account id, so an image URL never names a sign-in provider.
-    const folder = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('media:' + actor.id)))]
-      .slice(0, 8)
-      .map((n) => n.toString(16).padStart(2, '0'))
-      .join('');
+    const folder = await accountScope(actor, 'media');
     const key = 'community/' + folder + '/' + crypto.randomUUID().replaceAll('-', '') + '.' + type[0];
     await env.MEDIA.put(key, buf, {
       httpMetadata: { contentType: type[1], cacheControl: 'public, max-age=31536000, immutable' }
@@ -457,6 +485,7 @@ async function mutate(req, env, path, actor) {
           .prepare('UPDATE comment SET legacy_revision=NULL,body_md=?,body_html=?,updated=? WHERE id=?')
           .bind(md, html, now, id)
           .run();
+      await deleteUnreferencedCommunityMedia(env, extractCommunityMediaKeys(row.body_md));
     }
     return { ok: true, number: post ? Number(id) : undefined };
   }

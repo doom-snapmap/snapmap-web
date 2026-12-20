@@ -11,7 +11,7 @@ import {
 } from './site_shell.js';
 
 const SITE_ORIGIN = 'https://www.snapmapplus.com';
-const TURNSTILE = '<script async defer src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script>';
+export const TURNSTILE = '<script async defer src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script>';
 // Category presentation: tone (the Studio asset tints) and icon.
 const CATEGORY_STYLE = {
   announcements: { tone: 'gold', icon: 'megaphone' },
@@ -85,7 +85,10 @@ function signinPanel({ url, env, heading, line }) {
   );
 }
 
-function form({ actor, url, env, target, method = 'POST', post = false, cats = [], entry = null, parent = null }) {
+function form({
+  actor, url, env, target, method = 'POST', post = false, cats = [],
+  entry = null, parent = null, workshop = false, draftScope = ''
+}) {
   const sitekey = env.TURNSTILE_SITE_KEY;
   if (!actor)
     return signinPanel({
@@ -118,13 +121,18 @@ function form({ actor, url, env, target, method = 'POST', post = false, cats = [
     .join('');
   const label = post ? 'Post' : parent ? 'Reply' : 'Comment';
   return (
-    '<form class="compose-form" data-compose data-target="' +
+    '<form class="compose-form"' + (workshop ? ' method="post" action="' + e(target) + '"' : '') +
+    ' data-compose data-target="' +
     e(target) +
-    '" data-method="' +
+    '"' + (draftScope ? ' data-viewer="' + e(draftScope) + '"' : '') +
+    ' data-method="' +
     method +
     '" data-parent="' +
     e(parent) +
     '">' +
+    (workshop && parent ? '<input type="hidden" name="replyToId" value="' + e(parent) + '">' : '') +
+    (workshop && entry ? '<input type="hidden" name="intent" value="save">' : '') +
+    (workshop && !entry ? '<noscript><p class="st-hint">Enable JavaScript for verification to post a comment.</p></noscript>' : '') +
     (post
       ? '<div class="st-field"><label class="st-label" for="c-title">Title</label><input class="st-input cm-title-input" id="c-title" type="text" name="title" required minlength="3" maxlength="200" placeholder="What is this about?" value="' +
         e(entry?.title) +
@@ -151,8 +159,8 @@ function form({ actor, url, env, target, method = 'POST', post = false, cats = [
     (entry?.bodyHTML || '') +
     '</template>' +
     (method === 'POST'
-      ? '<div class="st-field cm-verify"><span class="st-label">Verification</span><div class="cm-turnstile"><div class="cf-turnstile" data-action="community_' +
-        (post ? 'post' : 'comment') +
+      ? '<div class="st-field cm-verify"><span class="st-label">Verification</span><div class="cm-turnstile"><div class="cf-turnstile" data-action="' +
+        (post ? 'community_post' : workshop ? 'workshop_comment' : 'community_comment') +
         '" data-sitekey="' +
         e(sitekey) +
         '"></div></div></div>'
@@ -164,7 +172,7 @@ function form({ actor, url, env, target, method = 'POST', post = false, cats = [
 }
 
 // The Upvote pill: a real button when signed in, a quiet count when not.
-function reactPill(entry, actor, total, active, compact = false) {
+export function reactPill(entry, actor, total, active, compact = false, reactionUrl = '') {
   const size = compact ? ' react-pill-sm' : '';
   if (!actor)
     return (
@@ -178,8 +186,14 @@ function reactPill(entry, actor, total, active, compact = false) {
       total +
       '</span><span class="sr-only"> reactions</span></span>'
     );
+  const open = reactionUrl
+    ? '<form method="post" class="wk-vote" action="' + e(reactionUrl) + '">' +
+      '<input type="hidden" name="content" value="THUMBS_UP">' +
+      (compact ? '<input type="hidden" name="commentId" value="' + e(entry.id) + '">' : '') +
+      '<button type="submit" name="intent" value="' + (active ? 'remove' : 'add') + '"'
+    : '<button type="button"';
   return (
-    '<button type="button" class="react-pill' +
+    open + ' class="react-pill' +
     size +
     '" data-react="' +
     e(entry.id) +
@@ -192,8 +206,10 @@ function reactPill(entry, actor, total, active, compact = false) {
     '<span class="react-label' +
     (compact ? ' sr-only' : '') +
     '">Upvote</span>' +
-    (total ? '<span class="react-count" aria-hidden="true">' + total + '</span>' : '') +
-    '</button>'
+    (reactionUrl
+      ? '<span class="react-count" aria-live="polite">' + total + '</span>'
+      : total ? '<span class="react-count" aria-hidden="true">' + total + '</span>' : '') +
+    '</button>' + (reactionUrl ? '</form>' : '')
   );
 }
 function canManage(entry, actor) {
@@ -207,7 +223,7 @@ function manageLinks(entry, post, actor, small) {
     : post.url + '?editComment=' + encodeURIComponent(entry.id) + '#compose-comment';
   const endpoint = isPost
     ? '/community/discussions/' + post.number
-    : '/community/comments/' + encodeURIComponent(entry.id);
+    : (post.commentPath || '/community/comments/') + encodeURIComponent(entry.id);
   const size = small ? ' st-btn-sm' : '';
   return (
     '<a class="st-btn ' +
@@ -218,13 +234,17 @@ function manageLinks(entry, post, actor, small) {
     '">Edit</a><button class="st-btn st-btn-' +
     (small ? 'ghost cm-danger' : 'danger') +
     size +
-    '" type="button" data-delete="' +
+    '" type="button"' + (post.reactionUrl ? ' hidden' : '') + ' data-delete="' +
     e(endpoint) +
-    '">Delete</button>'
+    '">Delete</button>' +
+    (post.reactionUrl
+      ? '<noscript><details><summary>Delete</summary><form method="post" action="' + e(endpoint) +
+        '"><button class="st-btn st-btn-danger st-btn-sm" name="intent" value="delete">Confirm delete</button></form></details></noscript>'
+      : '')
   );
 }
 
-function commentHtml(c, post, actor) {
+function commentHtml(c, post, actor, nested = false) {
   const total = c.reactions.reduce((n, r) => n + r.count, 0);
   const replyLink =
     actor && !c.parent
@@ -243,26 +263,32 @@ function commentHtml(c, post, actor) {
     '<span class="cm-name">' +
     e(c.author.name) +
     '</span>' +
+    (post.owner && post.owner === c.author.id ? '<span class="st-badge st-badge-ok">Author</span>' : '') +
     modBadge(c.author) +
     (c.isAnswer ? '<span class="st-badge st-badge-ok">' + icon('check-circle') + 'Accepted answer</span>' : '') +
     '<span class="st-sep"></span>' +
-    when(c.createdAt) +
+    (post.reactionUrl ? '<a href="' + e(c.url) + '">' + when(c.createdAt) + '</a>' : when(c.createdAt)) +
     '</header><div class="st-md comment-body">' +
     c.bodyHTML +
     '</div><div class="cm-comment-actions">' +
-    reactPill(c, actor, total, c.viewerReacted, true) +
+    reactPill(c, actor, total, c.viewerReacted, true, post.reactionUrl) +
+    (c.parent && !nested
+      ? '<a class="st-btn st-btn-ghost st-btn-sm" href="' +
+        e(post.url + '?comment=' + encodeURIComponent(c.parent) + '#comment-' + encodeURIComponent(c.parent)) +
+        '">View parent comment</a>'
+      : '') +
     replyLink +
     manageLinks(c, post, actor, true) +
     '</div>' +
     (c.replies?.length
-      ? '<div class="cm-replies">' + c.replies.map((r) => commentHtml(r, post, actor)).join('') + '</div>'
+      ? '<div class="cm-replies">' + c.replies.map((r) => commentHtml(r, post, actor, true)).join('') + '</div>'
       : '') +
     '</article>'
   );
 }
 
-function showPost(data) {
-  const { post, actor, url, env } = data;
+export function commentSection({ post, actor, url, env }) {
+  const workshop = Boolean(post.reactionUrl);
   const parent = url.searchParams.get('reply'),
     edit = url.searchParams.get('editComment');
   const entry = edit ? post.thread.find((c) => c.id === edit) : null;
@@ -274,19 +300,50 @@ function showPost(data) {
     entry,
     parent,
     method: entry ? 'PATCH' : 'POST',
+    workshop,
+    draftScope: post.draftScope,
     target: entry
-      ? '/community/comments/' + encodeURIComponent(entry.id)
-      : '/community/discussions/' + post.number + '/comments'
+      ? (post.commentPath || '/community/comments/') + encodeURIComponent(entry.id)
+      : post.threadPath || '/community/discussions/' + post.number + '/comments'
   });
   const heading = entry ? 'Edit comment' : parent ? 'Write a reply' : 'Leave a comment';
   const context = actor && target
     ? '<p class="cm-compose-context">' +
       icon(entry ? 'pencil' : 'reply', 'ic-sm') +
-      (entry ? 'Editing your comment' : 'Replying to <strong>' + e(target.author.name) + '</strong>') +
+      (entry ? 'Editing a comment' : 'Replying to <strong>' + e(target.author.name) + '</strong>') +
       '<a href="' +
       e(post.url) +
       '#compose-comment">Cancel</a></p>'
     : '';
+  const count = workshop ? plural(post.commentCount, 'comment', 'comments') : plural(post.commentCount, 'reply', 'replies');
+  const { previous, endCursor } = post.pageInfo;
+  const pageLink = (offset, rel, label) => offset == null ? '' :
+    '<a class="st-btn st-btn-secondary" rel="' + rel + '" href="' + e(post.url) + '?after=' +
+    e(offset) + '#comments">' + label + '</a>';
+  const pages = previous != null || endCursor != null
+    ? '<nav class="st-pagination" aria-label="Comment pages">' +
+      pageLink(previous, 'prev', 'Previous page') + pageLink(endCursor, 'next', 'Next page') + '</nav>'
+    : '';
+  return (
+    '<section id="comments" class="cm-comments" aria-labelledby="replies-heading">' +
+    '<div class="st-section-head"><h2 class="st-h2" id="replies-heading">' + count + '</h2>' +
+    (workshop && post.comments.length && actor ? '<a class="st-link-btn" href="#compose-comment">Add comment</a>' : '') +
+    '</div>' +
+    (post.comments.length
+      ? '<div class="cm-comment-list">' + post.comments.map((c) => commentHtml(c, post, actor)).join('') + '</div>'
+      : '<p class="cm-no-replies">' + (post.commentCount ? 'No comments on this page.' : 'Start the conversation below.') + '</p>') +
+    pages +
+    '<div id="compose-comment" class="' +
+    (actor ? 'st-panel st-panel-pad cm-compose-card' : 'cm-compose-card') +
+    '">' +
+    (actor && (entry || env.TURNSTILE_SITE_KEY) ? '<h2 class="st-h3">' + heading + '</h2>' + context : '') +
+    compose +
+    '</div></section>'
+  );
+}
+
+function showPost(data) {
+  const { post, actor } = data;
   const total = post.reactionCount;
   const answered = post.answerable && post.answered;
   return (
@@ -320,19 +377,8 @@ function showPost(data) {
     icon('message') +
     plural(post.commentCount, 'reply', 'replies') +
     '</span></div></article>' +
-    '<div class="cm-comments" role="region" aria-labelledby="replies-heading"><div class="st-section-head"><h2 class="st-h2" id="replies-heading">' +
-    plural(post.commentCount, 'reply', 'replies') +
-    '</h2></div>' +
-    (post.comments.length
-      ? '<div class="cm-comment-list">' + post.comments.map((c) => commentHtml(c, post, actor)).join('') + '</div>'
-      : '<p class="cm-no-replies">No replies yet. Start the conversation below.</p>') +
-    pagination(url, post.pageInfo) +
-    '<div id="compose-comment" class="' +
-    (actor ? 'st-panel st-panel-pad cm-compose-card' : 'cm-compose-card') +
-    '">' +
-    (actor && !(entry === null && !env.TURNSTILE_SITE_KEY) ? '<h2 class="st-h3">' + heading + '</h2>' + context : '') +
-    compose +
-    '</div></div></div>'
+    commentSection(data) +
+    '</div>'
   );
 }
 

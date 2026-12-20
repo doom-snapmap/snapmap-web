@@ -1,4 +1,4 @@
-/* Enhance the server-rendered Community forms and discussion actions. */
+/* Shared Community and Workshop editors and discussion actions. */
 (function () {
   "use strict";
   function esc(value) {
@@ -48,6 +48,7 @@
     if (modalEl) return modalEl;
     modalEl = document.createElement("dialog");
     modalEl.className = "st-dialog smp-modal";
+    modalEl.setAttribute("aria-labelledby", "cm-modal-title");
     document.body.appendChild(modalEl);
     return modalEl;
   }
@@ -58,7 +59,7 @@
     return new Promise(function (resolve) {
       dlg.innerHTML =
         '<div class="st-dialog-head">' +
-          '<h2 class="modal-title' + (opts.danger ? " is-danger" : "") + '">' +
+          '<h2 id="cm-modal-title" class="modal-title' + (opts.danger ? " is-danger" : "") + '">' +
             ic(opts.danger ? "alert" : "check") + esc(opts.title) + "</h2>" +
         "</div>" +
         '<div class="st-dialog-body">' +
@@ -175,13 +176,22 @@
   function blockMd(node) {
     var blocks = [];
     var kids = node.childNodes;
+    // A contenteditable can place text, formatting and pasted images directly
+    // at its root. Serialize adjacent inline nodes together as one paragraph.
+    var run = [];
+    function flushRun() {
+      if (!run.length) return;
+      var paragraph = inlineMd({ childNodes: run }).trim();
+      if (paragraph) blocks.push(paragraph);
+      run = [];
+    }
     for (var i = 0; i < kids.length; i++) {
       var n = kids[i];
-      if (n.nodeType === 3) {
-        var t = escapeMd(n.nodeValue.replace(/\s+/g, " ")).trim();
-        if (t) blocks.push(t);
+      if (n.nodeType === 3 || /^(BR|STRONG|B|EM|I|DEL|S|STRIKE|CODE|A|IMG|SPAN)$/.test(n.tagName)) {
+        run.push(n);
         continue;
       }
+      flushRun();
       if (n.nodeType !== 1) continue;
       var tag = n.tagName;
       if (tag === "SCRIPT" || tag === "STYLE" || tag === "SVG" || tag === "BUTTON" || tag === "TEMPLATE") continue;
@@ -213,6 +223,7 @@
         if (flow) blocks.push(flow);
       }
     }
+    flushRun();
     return blocks.join("\n\n");
   }
 
@@ -222,10 +233,10 @@
 
   /* ---------- rich text editor ---------- */
 
-  function uploadImageFile(file, onDone, onNote) {
+  async function uploadImageFile(file, onDone, onNote) {
     if (!file) return;
     onNote("Uploading " + (file.name || "image") + "...");
-    fetch("/media/upload", { method: "POST", credentials: "same-origin", body: file })
+    await fetch("/media/upload", { method: "POST", credentials: "same-origin", body: file })
       .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
       .then(function (r) {
         if (r.ok && r.data.url) { onNote(""); onDone(r.data.url); }
@@ -331,6 +342,12 @@
       exec("formatBlock", curBlock() === tag ? "<p>" : "<" + tag + ">");
     }
 
+    let pending = 0;
+    async function upload(image) {
+      pending++;
+      try { await uploadImageFile(image, insertImage, setNote); }
+      finally { pending--; }
+    }
     function insertImage(url) {
       area.focus();
       exec("insertHTML", '<img src="' + esc(url) + '" alt="screenshot">');
@@ -369,21 +386,21 @@
     });
 
     file.addEventListener("change", function () {
-      uploadImageFile(this.files[0], insertImage, setNote);
+      upload(this.files[0]);
       this.value = "";
     });
     area.addEventListener("dragover", function (e) { e.preventDefault(); });
     area.addEventListener("drop", function (e) {
       e.preventDefault();
       if (e.dataTransfer.files.length) {
-        uploadImageFile(e.dataTransfer.files[0], insertImage, setNote);
+        upload(e.dataTransfer.files[0]);
       }
     });
     area.addEventListener("paste", function (e) {
       var files = e.clipboardData && e.clipboardData.files;
       if (files && files.length) {
         e.preventDefault();
-        uploadImageFile(files[0], insertImage, setNote);
+        upload(files[0]);
         return;
       }
       e.preventDefault();   // paste as plain text - formatting comes from the toolbar
@@ -421,6 +438,7 @@
       cancelBtn: cancelBtn,
       setNote: setNote,
       isEmpty: function () { return !area.textContent.trim() && !area.querySelector("img"); },
+      get uploading() { return pending > 0; },
       getMarkdown: function () { return htmlToMarkdown(area); },
       focus: function () { area.focus(); },
     };
@@ -459,7 +477,9 @@
 
   function bindForm(form) {
     const textarea=form.elements.body, status=form.querySelector("[data-status]");
-    const draftKey="community:draft:"+form.dataset.target+":"+(form.dataset.parent||"");
+    const draftKey=form.dataset.viewer
+      ? "workshop:draft:"+JSON.stringify([form.dataset.viewer, form.dataset.target, form.dataset.parent])
+      : "community:draft:"+form.dataset.target+":"+(form.dataset.parent||"");
     let saved=null;
     if (form.dataset.method==="POST") {
       try { saved=JSON.parse(localStorage.getItem(draftKey)); } catch {}
@@ -489,17 +509,60 @@
     textarea.hidden=true;
     textarea.required=false;
     editor.area.setAttribute("role","textbox");
-    editor.area.setAttribute("aria-label",form.elements.title?"Post":"Comment");
+    editor.area.setAttribute("aria-label",textarea.labels[0].textContent);
     editor.area.setAttribute("aria-multiline","true");
     textarea.after(editor.root,editor.note);
+    const markdown=()=>edited || !textarea.value ? editor.getMarkdown() : textarea.value;
+    function uploading() {
+      if (!editor.uploading) return false;
+      status.textContent="Wait for the image upload to finish.";
+      return true;
+    }
+    const preview=document.createElement("button");
+    preview.type="button";
+    preview.className="st-btn st-btn-ghost st-btn-sm cm-preview";
+    preview.textContent="Preview";
+    preview.setAttribute("aria-pressed","false");
+    const rendered=document.createElement("div");
+    rendered.className="st-md rte-preview";
+    rendered.hidden=true;
+    editor.area.after(rendered);
+    const toolbar=editor.root.querySelector(".rte-toolbar");
+    toolbar.append(preview);
+    preview.addEventListener("click",async ()=>{
+      if (uploading()) return;
+      const show=rendered.hidden;
+      if (show) {
+        const text=markdown();
+        if (!text) { status.textContent="Write something first."; editor.focus(); return; }
+        preview.disabled=true;
+        status.textContent="Loading preview...";
+        try {
+          const data=await api("/community/preview","POST",{text});
+          // Only the server's escaped Markdown renderer supplies this markup.
+          rendered.innerHTML=data.html;
+          status.textContent="";
+          if (uploading() || text!==markdown()) return;
+        } catch (error) {
+          status.textContent=error.message;
+          return;
+        } finally { preview.disabled=false; }
+      }
+      toolbar.querySelectorAll("[data-t]").forEach(button=>{button.disabled=show;});
+      editor.area.hidden=show;
+      rendered.hidden=!show;
+      preview.textContent=show?"Write":"Preview";
+      preview.setAttribute("aria-pressed",String(show));
+      if (!show) editor.focus();
+    });
     if (form.dataset.method==="POST") form.addEventListener("input",()=>{
       try { localStorage.setItem(draftKey,JSON.stringify({title:form.elements.title?.value,body:editor.getMarkdown()})); } catch {}
     });
     form.addEventListener("submit",async event=>{
       event.preventDefault();
       const submit=form.querySelector('[type="submit"]');
-      if (submit.disabled) return;
-      const payload={body:edited || !textarea.value ? editor.getMarkdown() : textarea.value};
+      if (submit.disabled || uploading()) return;
+      const payload={body:markdown()};
       if (!payload.body) { status.textContent="Write something first."; editor.focus(); return; }
       const widget=form.querySelector(".cf-turnstile");
       if (widget) {
@@ -521,23 +584,30 @@
       }
     });
   }
+  document.querySelectorAll("[data-delete][hidden]").forEach(button=>{button.hidden=false;});
   document.querySelectorAll("[data-compose]").forEach(bindForm);
   document.querySelectorAll(".post-body,.comment-body").forEach(enhanceVideos);
   document.addEventListener("click",async event=>{
     const button=event.target.closest("[data-delete],[data-react]");
     if (!button || button.disabled) return;
+    event.preventDefault();
     if (button.dataset.delete && !await confirmModal({title:"Delete this entry?",message:"Anyone viewing this discussion will see the change.",confirmLabel:"Delete",danger:true})) return;
     button.disabled=true;
     try {
       if (button.dataset.react) {
         const removing=button.getAttribute("aria-pressed")==="true";
-        const data=await api("/community/reactions",removing?"DELETE":"POST",{subjectId:button.dataset.react,content:"THUMBS_UP"});
+        const endpoint=button.form?.action;
+        const payload={content:"THUMBS_UP"};
+        if (!endpoint) payload.subjectId=button.dataset.react;
+        else if (button.form.elements.commentId) payload.commentId=button.dataset.react;
+        const data=await api(endpoint || "/community/reactions",removing?"DELETE":"POST",payload);
         const reacted=typeof data.reacted==="boolean"?data.reacted:!removing;
         button.setAttribute("aria-pressed",reacted?"true":"false");
+        if (endpoint) button.value=reacted?"remove":"add";
         if (typeof data.count==="number") {
           button.title=data.count+(data.count===1?" reaction":" reactions");
           let countEl=button.querySelector(".react-count");
-          if (data.count>0) {
+          if (data.count>0 || endpoint) {
             if (!countEl) {
               countEl=document.createElement("span");
               countEl.className="react-count";
@@ -551,8 +621,13 @@
         }
         button.disabled=false;
       } else {
-        await api(button.dataset.delete,"DELETE");
-        location.assign(button.dataset.delete.startsWith("/community/discussions/")?"/community":location.pathname);
+        const data=await api(button.dataset.delete,"DELETE");
+        const next=new URL(data.url || (button.dataset.delete.startsWith("/community/discussions/")?"/community":location.pathname), location.href);
+        if (next.pathname===location.pathname && next.search===location.search) {
+          // A fragment-only navigation would leave the deleted entry on screen.
+          history.replaceState(null,"",next);
+          location.reload();
+        } else location.assign(next);
       }
     } catch (error) { toast(error.message,true); button.disabled=false; }
   });

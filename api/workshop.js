@@ -3,6 +3,8 @@ import { renderMarkdown } from './markdown.js';
 import { readBody, readJsonObject, RequestError } from './request_body.js';
 import { authOf, verifyBody } from './mods_publisher.js';
 import { checkRate } from './rate.js';
+import { deleteUnreferencedCommunityMedia, extractCommunityMediaKeys } from './community.js';
+import { socialWrite, threadParams, workshopThread } from './workshop_social.js';
 import { readWorkshopManifest, replaceWorkshopClaim, setWorkshopBlockedBlobs } from './mods_store.js';
 import { workshopPage, mediaUrl, WORKSHOP_TAGS } from './workshop_pages.js';
 
@@ -67,6 +69,8 @@ function summarize(r) {
     state: r.state,
     head_seq: r.head_seq,
     subscribers: r.subscribers,
+    upvotes: r.upvotes ?? 0,
+    comments: r.comments ?? 0,
     created: r.created,
     updated: r.updated,
     ...(r.removed_reason ? { reason: r.removed_reason } : {})
@@ -119,12 +123,14 @@ async function browse(db, url, forPage = false) {
   const q = string(url.searchParams.get('q') || '', 200);
   const requestedTags = url.searchParams.getAll('tag').flatMap((t) => t.split(','));
   const tags = [...new Set(requestedTags.map((t) => string(t.trim().toLowerCase(), 40)).filter(Boolean))];
-  const sort = url.searchParams.get('sort') || 'updated';
-  const sorts = { updated: 'updated', subscribers: 'subscribers', newest: 'created' };
+  const requested = url.searchParams.get('sort') || 'updated';
+  const sort = requested === 'top' ? 'rated' : requested;
+  const sorts = { updated: 'updated', rated: 'upvotes', subscribers: 'subscribers', comments: 'comments', newest: 'created' };
   if (!Object.hasOwn(sorts, sort)) fail('Unknown sort order.', 400);
   const column = 'm.' + sorts[sort];
-  const select = 'SELECT m.id,m.slug,m.name,m.summary,m.tags,m.state,m.head_seq,m.subscribers,m.created,m.updated';
+  const select = 'SELECT m.id,m.slug,m.name,m.summary,m.tags,m.state,m.head_seq,m.subscribers,m.upvotes,m.comments,m.created,m.updated';
   let query = " FROM mod m WHERE m.state='listed'";
+  if (url.searchParams.get('rated') === '1') query += ' AND m.upvotes>0';
   const args = [];
   if (q) {
     const terms = q.match(/[\p{L}\p{N}_]+/gu);
@@ -196,7 +202,7 @@ async function browse(db, url, forPage = false) {
     })),
     cursor: found.length > limit ? btoa(JSON.stringify([sort, last[sorts[sort]], last.id])) : null,
     ...pagination,
-    ...(forPage ? { tags } : {})
+    ...(forPage ? { tags, sort } : {})
   };
 }
 
@@ -495,10 +501,14 @@ async function deleteListing(env, id, owner, legacy = false) {
   if (m.reported) fail('This listing has an open report pending review.', 409);
   const gen = await generation(db, id, owner, m.gen);
   if (!gen) fail('The mod changed during this operation. Refresh and retry.', 409);
-  const [, , media] = await db.batch([
+  const [, , media, bodies] = await db.batch([
     guard(db, id, gen),
     stmt(db, 'UPDATE workshop_generation SET owner=? WHERE id=?', owner, id),
     stmt(db, 'DELETE FROM mod_media WHERE mod=? RETURNING key', id),
+    stmt(db, `SELECT body_md FROM mod WHERE id=?
+      UNION ALL SELECT body_md FROM mod_comment WHERE mod=? AND instr(body_md,'/media/community/')>0`, id, id),
+    stmt(db, 'DELETE FROM mod_reaction WHERE mod=?', id),
+    stmt(db, 'DELETE FROM mod_comment WHERE mod=?', id),
     stmt(db, 'DELETE FROM release_section WHERE mod=?', id),
     stmt(db, 'DELETE FROM release WHERE mod=?', id),
     stmt(db, 'DELETE FROM workshop_blob WHERE mod=?', id),
@@ -506,6 +516,9 @@ async function deleteListing(env, id, owner, legacy = false) {
     stmt(db, 'DELETE FROM subscription WHERE mod=?', id),
     stmt(db, 'DELETE FROM mod WHERE id=?', id)
   ]);
+  const uploads = new Set();
+  for (const row of bodies.results) for (const key of extractCommunityMediaKeys(row.body_md)) uploads.add(key);
+  await deleteUnreferencedCommunityMedia(env, uploads);
   const keys = media.results.map(r => r.key);
   if (keys.length && env.MEDIA) await env.MEDIA.delete(keys).catch(() => {});
   await cleanClaim(env, id, gen);
@@ -569,6 +582,8 @@ async function patchListing(req, env, id) {
       id
     )
   ]);
+  if (changes.body_md !== undefined)
+    await deleteUnreferencedCommunityMedia(env, extractCommunityMediaKeys(m.body_md));
   await cleanClaim(env, id, gen);
   return json(summarize(await first(db, 'SELECT * FROM mod WHERE id=?', id)));
 }
@@ -1038,11 +1053,14 @@ async function reorderModMedia(req, env, id) {
 
 // Display-only data for the HTML pages (author, media, popular tags). Loaded after a
 // cache miss with separate queries so the JSON API shapes stay unchanged.
-async function pageExtras(db, slug, data) {
+async function pageExtras(db, slug, data, url, account) {
   if (slug) {
     if (data.state === 'removed') return {};
-    const author = await first(db, 'SELECT id,display,handle,avatar,role FROM account WHERE id=?', data.owner);
-    return { author: author || null, media: data.media || [] };
+    const [author, discussion] = await Promise.all([
+      first(db, 'SELECT id,display,handle,avatar,role FROM account WHERE id=?', data.owner),
+      data.state === 'unpublished' ? null : workshopThread(db, data.id, url.searchParams, account)
+    ]);
+    return { author, media: data.media || [], discussion };
   }
   // Include the counts for core and selected tags even below the popularity cutoff.
   const topTags = await rows(db, `WITH counts AS (
@@ -1059,8 +1077,11 @@ async function publicHtml(req, env, ctx, slug) {
       if (source.searchParams.has(field)) url.searchParams.set(field, source.searchParams.get(field));
     }
     for (const tag of source.searchParams.getAll('tag')) url.searchParams.append('tag', tag);
+    if (source.searchParams.get('rated') === '1') url.searchParams.set('rated', '1');
+    if (url.searchParams.get('sort') === 'top') url.searchParams.set('sort', 'rated');
   }
   const account = await optionalSession(req, env);
+  if (slug) url.search = threadParams(source.searchParams, account).toString();
   if (slug && account) {
     for (const field of ['notice', 'error']) {
       const value = source.searchParams.get(field);
@@ -1077,7 +1098,7 @@ async function publicHtml(req, env, ctx, slug) {
     if (hit) return hit;
   }
   const data = slug ? await detail(env.DB, slug, true) : await browse(env.DB, url, true);
-  const response = workshopPage(url, slug, data, account, env, await pageExtras(env.DB, slug, data));
+  const response = workshopPage(url, slug, data, account, env, await pageExtras(env.DB, slug, data, url, account));
   if (cache && response.status === 200) ctx.waitUntil(cache.put(key.toString(), response.clone()));
   return response;
 }
@@ -1093,9 +1114,17 @@ export async function handleWorkshop(req, env, ctx) {
     if (area === 'heads' && !id && req.method === 'POST') return json(await heads(req, env.DB));
     if ((area === 'publish' || area === 'releases') && !id && req.method === 'POST') return await publish(req, env);
     if (area === 'admin' && id && !action && req.method === 'POST') return await moderate(req, env, id);
+    if (area === 'comments' && route.length === 2 && ['PATCH', 'DELETE', 'POST'].includes(req.method))
+      return await socialWrite(req, env, id, 'edit');
     if (area === 'mods') {
       if (!id && read) return json(await browse(env.DB, url));
       requiredId(id);
+      if (route.length === 3 && action === 'comments') {
+        if (read) return json(await workshopThread(env.DB, id, threadParams(url.searchParams)));
+        if (req.method === 'POST') return await socialWrite(req, env, id, 'comment');
+      }
+      if (route.length === 3 && action === 'reactions' && ['POST', 'DELETE'].includes(req.method))
+        return await socialWrite(req, env, id, 'reaction');
       if (action === 'media') {
         if (route.length === 3 && read) return await getModMedia(req, env, id);
         if (route.length === 3 && req.method === 'POST') return await uploadModMedia(req, env, id);

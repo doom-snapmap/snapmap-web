@@ -456,6 +456,8 @@ async function linkCallback(req, env, provider, attempt, user, site) {
                AND NOT EXISTS (SELECT 1 FROM post WHERE author=a.id)
                AND NOT EXISTS (SELECT 1 FROM comment WHERE author=a.id)
                AND NOT EXISTS (SELECT 1 FROM reaction WHERE author=a.id)
+               AND NOT EXISTS (SELECT 1 FROM mod_comment WHERE author=a.id)
+               AND NOT EXISTS (SELECT 1 FROM mod_reaction WHERE author=a.id)
                AND NOT EXISTS (SELECT 1 FROM report WHERE reporter=a.id)
                AND NOT EXISTS (SELECT 1 FROM audit WHERE actor=a.id)
                AND NOT EXISTS (SELECT 1 FROM login_attempt WHERE link_account=a.id)
@@ -476,6 +478,8 @@ async function linkCallback(req, env, provider, attempt, user, site) {
            AND NOT EXISTS (SELECT 1 FROM post WHERE author=?)
            AND NOT EXISTS (SELECT 1 FROM comment WHERE author=?)
            AND NOT EXISTS (SELECT 1 FROM reaction WHERE author=?)
+           AND NOT EXISTS (SELECT 1 FROM mod_comment WHERE author=account.id)
+           AND NOT EXISTS (SELECT 1 FROM mod_reaction WHERE author=account.id)
            AND NOT EXISTS (SELECT 1 FROM report WHERE reporter=?)
            AND NOT EXISTS (SELECT 1 FROM audit WHERE actor=?)
            AND NOT EXISTS (SELECT 1 FROM login_attempt WHERE link_account=?)`

@@ -46,7 +46,7 @@ async function simulatedProviders() {
     }
     if (req.method !== 'POST' || req.headers.get('origin') !== site) return new RuntimeResponse(null, { status: 403 });
     const action = await req.text();
-    if (!['community_post', 'community_comment'].includes(action)) return new RuntimeResponse(null, { status: 400 });
+    if (!['community_post', 'community_comment', 'workshop_comment'].includes(action)) return new RuntimeResponse(null, { status: 400 });
     const value = token(),
       now = Date.now();
     for (const [key, entry] of challenges) if (entry.expires <= now) challenges.delete(key);

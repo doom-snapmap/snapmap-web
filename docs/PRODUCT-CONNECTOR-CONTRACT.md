@@ -85,8 +85,13 @@ Persist the pending journal entry before native publish. Wait for the pending cl
 
 | Route | Input | Output |
 |---|---|---|
-| GET /workshop/mods | q, tag, sort=updated/newest/subscribers, opaque cursor (URL-encode it) or page and per_page | {"mods":[listing...],"cursor":string or null}. Each listing includes cover ("/media/..." or "") and media_count |
+| GET /workshop/mods | q, tag (repeat or comma-separate), rated=1, sort=updated/rated/subscribers/comments/newest, opaque cursor (URL-encode it) or page and per_page | {"mods":[listing...],"cursor":string or null}. Each listing includes cover ("/media/..." or "") and media_count |
 | GET /workshop/mods/<id> | Public | Listing, author (public handle, display name and avatar; never the account id), body_md, body_html, homepage, media ([{key,url,position}]) and releases containing only the current live release |
+| GET /workshop/mods/<id>/comments | Public, optional after (offset) or comment (UUID) | {commentCount,thread,comments,pageInfo}. thread is chronological, comments nests replies on this page. |
+| POST /workshop/mods/<id>/comments | Browser session, {"body":"Markdown","turnstile":"...","replyToId":"<optional parent UUID>"} | 201 {id,url}. Only top-level comments on this mod accept replies. |
+| PATCH /workshop/comments/<commentId> | Browser session, {"body":"Markdown"} | {ok,url}. Comment author or moderator. |
+| DELETE /workshop/comments/<commentId> | Browser session | {ok,url}. Comment author or moderator. Replies become top-level comments. |
+| POST or DELETE /workshop/mods/<id>/reactions | Browser session, {"content":"THUMBS_UP"} with optional commentId (UUID on this mod) | {ok,reacted,count}. POST adds and DELETE removes one vote idempotently. Omit commentId to rate the listing. |
 | POST /workshop/heads | {"mods":["liftpack"]}, up to 256 | {"liftpack":{"seq":2,"unit":"<hex64>","bytes":123,"name":"Foundry Lift","state":"listed","product_min":"1.0.0"}}. Missing id gives {"state":"missing"}. Removed/unpublished heads have null unit. A removal can supply reason. |
 | POST /workshop/mods/<id>/releases | Linked signed key, {"unit":"<hex64>","label":"v2","notes":"New lift","product_min":"1.0.0","name":"Foundry Lift","summary":"A moving platform","tags":["props"]}. Only unit required. | 201 with seq/unit/bytes and computed changes, 200 for the current unit with listing_updated set to true if metadata changed |
 | POST /workshop/releases or /workshop/publish | Linked signed key, same release body plus id | Same publish result. An ID reserved by another account returns 403. |
@@ -103,7 +108,11 @@ Repeat tag or separate values with commas to require every selected tag. Full-te
 
 Publish and PATCH accept a nonempty name up to 100 characters, a summary up to 500 and up to 12 tags of 1-40 characters each. Tags are trimmed, lowercased, deduplicated and sorted. Use an empty summary or empty tags array to clear that field. On a new unit, omitted fields use the manifest's mod.name, mod.description and mod.tags when present. On the current unit only explicit fields change. The release sequence stays the same.
 
-Listing fields include id, slug, name, summary, tags[], state, head_seq, subscribers, created, updated, plus cover and media_count on browse and media[] on detail. Release records include seq, unit, label, notes_md, bytes, changed_bytes, roots[], removed_roots[], changed_roots[], requires, product_min, state, and created. The background heads check omits root lists. Workshop times use Unix milliseconds.
+Listing fields include id, slug, name, summary, tags[], state, head_seq, subscribers, upvotes, comments, created, updated, plus cover and media_count on browse and media[] on detail. Release records include seq, unit, label, notes_md, bytes, changed_bytes, roots[], removed_roots[], changed_roots[], requires, product_min, state, and created. The background heads check omits root lists. Listing and release times use Unix milliseconds.
+
+The catalog defaults to recently updated. The rated sort orders by listing upvotes (top is an alias), comments by total comments including replies, subscribers by subscribers and newest by creation time. Each sorts descending with ascending id for ties. Keep all filters and the sort when passing a cursor. The rated=1 filter excludes zero-vote listings independently of sort. Comment votes do not rate the listing. Social activity leaves updated unchanged.
+
+Comments use ISO-8601 UTC createdAt and updatedAt. Pages contain up to 20 entries ordered by created time and UUID. Pass pageInfo.endCursor as after for the next page or comment to locate an entry. Public authors expose login, name, avatarUrl and an optional moderator role. Browser writes require the active session cookie and a trusted Origin. New comments and replies require a fresh workshop_comment Turnstile token. Comment bodies accept 1-60000 characters. Listed and unlisted mods support discussions. Missing and unpublished mods return 404, removed mods return 451 and only moderators can delete comments on removed mods. Unpublishing deletes the discussion and all votes.
 
 Publishing replaces the Workshop download and charges each unique blob in the new release once toward the mod and account quotas. The prior release loses its Workshop claim immediately. A published map's independent claim keeps its own files through Workshop updates and author unpublish. A release whose bytes have already been purged needs a fresh publish after moderation restore.
 

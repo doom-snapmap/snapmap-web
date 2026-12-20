@@ -163,13 +163,15 @@ button.react-pill:disabled { opacity: 0.55; cursor: default; }
   font: 700 11px/1 var(--ui); cursor: pointer;
 }
 .rte-btn:hover { background: var(--s-panel2); color: var(--s-text); }
+.cm-preview { margin-left: auto; }
+.rte-btn:disabled { opacity: 0.5; cursor: default; }
 .rte-btn.on { background: var(--s-sel); color: var(--s-sel-text); }
 .rte-sep { width: 1px; align-self: stretch; margin: 5px 4px; background: var(--s-border2); }
-.rte-area {
+.rte-area, .rte-preview {
   min-height: 240px; max-height: 60vh; overflow-y: auto; padding: 12px 14px; outline: none;
   font-size: 15px; line-height: 1.65; color: var(--s-text);
 }
-.rte-compact .rte-area { min-height: 120px; }
+.rte-compact .rte-area, .rte-compact .rte-preview { min-height: 120px; }
 .rte-area:focus-visible { outline: none; }
 .rte-area:empty::before { content: attr(data-placeholder); color: var(--s-placeholder); pointer-events: none; }
 .rte-area img { display: block; max-width: min(100%, 520px); margin: 10px 0; }
