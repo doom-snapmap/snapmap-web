@@ -511,9 +511,25 @@ test('Workshop mod screenshots API, auth, validation, caps, ordering, caching an
         );
 
         // Click second thumbnail in gallery to switch active hero image
+        const firstThumbHref = await page.locator('#ws-gallery [data-shot]').nth(0).getAttribute('href');
         const secondThumbHref = await page.locator('#ws-gallery [data-shot]').nth(1).getAttribute('href');
+        const thirdThumbHref = await page.locator('#ws-gallery [data-shot]').nth(2).getAttribute('href');
         await page.locator('#ws-gallery [data-shot]').nth(1).click();
         assert.equal(await page.locator('#ws-shot').getAttribute('src'), secondThumbHref);
+
+        // Tap main carousel image to open lightbox, cycle with lightbox arrows, and verify inline sync
+        await page.locator('#ws-shot').click();
+        await page.waitForSelector('dialog.wk-lightbox[open]');
+        assert.equal(await page.locator('dialog.wk-lightbox img').getAttribute('src'), secondThumbHref);
+        await page.locator('dialog.wk-lightbox .wk-shot-next').click();
+        assert.equal(await page.locator('dialog.wk-lightbox img').getAttribute('src'), thirdThumbHref);
+        assert.equal(await page.locator('#ws-shot').getAttribute('src'), thirdThumbHref);
+        await page.locator('dialog.wk-lightbox .wk-shot-prev').click();
+        await page.locator('dialog.wk-lightbox .wk-shot-prev').click();
+        assert.equal(await page.locator('dialog.wk-lightbox img').getAttribute('src'), firstThumbHref);
+        assert.equal(await page.locator('#ws-shot').getAttribute('src'), firstThumbHref);
+        await page.locator('dialog.wk-lightbox .lightbox-close').click();
+        assert.equal(await page.locator('dialog.wk-lightbox[open]').count(), 0);
 
         // Remove the first screenshot via UI button
         const delReq = page.waitForResponse((r) => r.url().includes(mediaBase + '/') && r.request().method() === 'DELETE');

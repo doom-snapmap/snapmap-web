@@ -119,23 +119,65 @@ function releaseSections(db, id, seq, values) {
   }
   return { inline, overflow };
 }
+function relevanceOrder(q, tokens) {
+  const needle = q.trim().toLowerCase();
+  const clauses = [
+    '(CASE WHEN lower(m.name)=? OR lower(m.slug)=? OR m.id=? OR lower(COALESCE(a.handle,\'\'))=? OR lower(COALESCE(a.display,\'\'))=? THEN 400 ELSE 0 END)',
+    '(CASE WHEN EXISTS (SELECT 1 FROM json_each(m.tags) WHERE value=?) THEN 320 ELSE 0 END)',
+    '(CASE WHEN instr(lower(m.name),?)=1 THEN 240 WHEN instr(lower(m.name),?)>1 THEN 160 ELSE 0 END)',
+    '(CASE WHEN instr(lower(COALESCE(a.display,\'\') || \' \' || COALESCE(a.handle,\'\')),?)>0 THEN 140 ELSE 0 END)',
+    '(CASE WHEN instr(lower(m.tags),?)>0 THEN 110 ELSE 0 END)',
+    '(CASE WHEN instr(lower(m.summary),?)>0 THEN 70 ELSE 0 END)'
+  ];
+  const args = [needle, needle, needle, needle, needle, needle, needle, needle, needle, needle, needle];
+  for (const term of tokens) {
+    clauses.push(
+      '(CASE WHEN instr(lower(m.name),?)>0 THEN 45 ELSE 0 END)',
+      '(CASE WHEN instr(lower(m.tags),?)>0 THEN 35 ELSE 0 END)',
+      '(CASE WHEN instr(lower(COALESCE(a.display,\'\') || \' \' || COALESCE(a.handle,\'\')),?)>0 THEN 35 ELSE 0 END)',
+      '(CASE WHEN instr(lower(m.summary),?)>0 THEN 20 ELSE 0 END)'
+    );
+    args.push(term, term, term, term);
+  }
+  return { sql: '(' + clauses.join(' + ') + ') DESC,m.upvotes DESC,m.subscribers DESC,m.updated DESC,m.id', args };
+}
+
 async function browse(db, url, forPage = false) {
   const q = string(url.searchParams.get('q') || '', 200);
   const requestedTags = url.searchParams.getAll('tag').flatMap((t) => t.split(','));
   const tags = [...new Set(requestedTags.map((t) => string(t.trim().toLowerCase(), 40)).filter(Boolean))];
-  const requested = url.searchParams.get('sort') || 'updated';
-  const sort = requested === 'top' ? 'rated' : requested;
+  const rawSort = (url.searchParams.get('sort') || '').trim();
+  const terms = q ? q.toLowerCase().match(/[\p{L}\p{N}_]+/gu) : null;
+  const tokens = terms ? [...new Set(terms)].slice(0, 12) : [];
+  const cursor = !forPage && url.searchParams.get('cursor');
   const sorts = { updated: 'updated', rated: 'upvotes', subscribers: 'subscribers', comments: 'comments', newest: 'created' };
-  if (!Object.hasOwn(sorts, sort)) fail('Unknown sort order.', 400);
-  const column = 'm.' + sorts[sort];
-  const select = 'SELECT m.id,m.slug,m.name,m.summary,m.tags,m.state,m.head_seq,m.subscribers,m.upvotes,m.comments,m.created,m.updated';
-  let query = " FROM mod m WHERE m.state='listed'";
+  let sort;
+  if (!rawSort) {
+    sort = forPage && tokens.length ? 'relevance' : 'updated';
+  } else if (rawSort === 'top') {
+    sort = 'rated';
+  } else if (rawSort === 'relevance') {
+    if (cursor) fail('Invalid cursor.', 400);
+    sort = tokens.length ? 'relevance' : 'updated';
+  } else if (Object.hasOwn(sorts, rawSort)) {
+    sort = rawSort;
+  } else {
+    fail('Unknown sort order.', 400);
+  }
+  const column = sort === 'relevance' ? null : 'm.' + sorts[sort];
+  const select =
+    'SELECT m.id,m.slug,m.name,m.summary,m.tags,m.state,m.head_seq,m.subscribers,m.upvotes,m.comments,m.created,m.updated,' +
+    'a.handle AS author_handle,a.display AS author_display,a.avatar AS author_avatar';
+  let query = " FROM mod m LEFT JOIN account a ON a.id=m.owner WHERE m.state='listed'";
   const args = [];
   if (q) {
-    const terms = q.match(/[\p{L}\p{N}_]+/gu);
-    if (terms) {
-      query += ' AND m.rowid IN (SELECT rowid FROM mod_fts WHERE mod_fts MATCH ?)';
-      args.push(terms.map((term) => '"' + term + '"*').join(' AND '));
+    if (tokens.length) {
+      for (const term of tokens) {
+        query +=
+          ' AND (m.rowid IN (SELECT rowid FROM mod_fts WHERE mod_fts MATCH ?)' +
+          " OR instr(lower(m.id || ' ' || m.slug || ' ' || COALESCE(a.handle,'') || ' ' || COALESCE(a.display,'')),?)>0)";
+        args.push('"' + term + '"*', term);
+      }
     } else query += ' AND 0';
   }
   if (tags.length > MAX_TAGS) {
@@ -148,7 +190,6 @@ async function browse(db, url, forPage = false) {
     }
   }
   // The first and subsequent cursor requests do not need a count.
-  const cursor = !forPage && url.searchParams.get('cursor');
   let limit = API_PAGE_SIZE, offset = 0;
   let pagination = {};
   if (cursor) {
@@ -158,11 +199,11 @@ async function browse(db, url, forPage = false) {
     } catch {
       fail('Invalid cursor.', 400);
     }
-    if (!Array.isArray(c) || c.length !== 3 || c[0] !== sort || !Number.isSafeInteger(c[1]) || !ID.test(c[2]))
+    if (!column || !Array.isArray(c) || c.length !== 3 || c[0] !== sort || !Number.isSafeInteger(c[1]) || !ID.test(c[2]))
       fail('Invalid cursor.', 400);
     query += ' AND (' + column + '<? OR (' + column + '=? AND m.id>?))';
     args.push(c[1], c[1], c[2]);
-  } else if (forPage || url.searchParams.has('page') || url.searchParams.has('per_page')) {
+  } else if (forPage || sort === 'relevance' || url.searchParams.has('page') || url.searchParams.has('per_page')) {
     const { total } = await first(db, 'SELECT COUNT(*) AS total' + query, ...args);
     const size = Number(url.searchParams.get('per_page'));
     if (forPage) limit = WEB_PAGE_SIZE;
@@ -172,8 +213,17 @@ async function browse(db, url, forPage = false) {
     offset = (page - 1) * limit;
     pagination = { total, page, per_page: limit, total_pages: pages };
   }
-  const found = await rows(db, select + query + ' ORDER BY ' + column + ' DESC,m.id LIMIT ? OFFSET ?',
-    ...args, forPage ? limit : limit + 1, offset);
+  const rel = sort === 'relevance' ? relevanceOrder(q, tokens) : null;
+  const orderSql = rel ? rel.sql : column + ' DESC,m.id';
+  const orderArgs = rel ? rel.args : [];
+  const found = await rows(
+    db,
+    select + query + ' ORDER BY ' + orderSql + ' LIMIT ? OFFSET ?',
+    ...args,
+    ...orderArgs,
+    forPage || sort === 'relevance' ? limit : limit + 1,
+    offset
+  );
   const page = found.slice(0, limit);
   const ids = page.map((m) => m.id);
   const mediaRows = ids.length
@@ -196,10 +246,13 @@ async function browse(db, url, forPage = false) {
   return {
     mods: page.map((r) => ({
       ...summarize(r),
+      ...(r.author_handle
+        ? { author: { handle: r.author_handle, display: r.author_display || r.author_handle, avatar: r.author_avatar || '' } }
+        : {}),
       cover: covers.get(r.id) || '',
       media_count: counts.get(r.id) || 0
     })),
-    cursor: found.length > limit ? btoa(JSON.stringify([sort, last[sorts[sort]], last.id])) : null,
+    cursor: column && found.length > limit ? btoa(JSON.stringify([sort, last[sorts[sort]], last.id])) : null,
     ...pagination,
     ...(forPage ? { tags, sort } : {})
   };
@@ -1061,21 +1114,19 @@ async function pageExtras(db, slug, data, url, account) {
     ]);
     return { author, media: data.media || [], discussion };
   }
-  // Include the counts for core and selected tags even below the popularity cutoff.
-  const topTags = await rows(db, `WITH counts AS (
-    SELECT value AS tag,COUNT(*) AS n FROM mod,json_each(mod.tags) WHERE mod.state='listed' GROUP BY value
-  ) SELECT tag,n FROM counts WHERE tag IN (SELECT tag FROM counts ORDER BY n DESC,tag LIMIT 12)
-    OR tag IN (SELECT value FROM json_each(?)) ORDER BY n DESC,tag`, JSON.stringify([...WORKSHOP_TAGS, ...data.tags]));
-  return { topTags };
+  return {};
 }
 async function publicHtml(req, env, ctx, slug) {
   const source = new URL(req.url);
   const url = new URL(source.pathname, source.origin);
   if (!slug) {
     for (const field of ['q', 'sort', 'page']) {
-      if (source.searchParams.has(field)) url.searchParams.set(field, source.searchParams.get(field));
+      const val = source.searchParams.get(field);
+      if (val) url.searchParams.set(field, val);
     }
-    for (const tag of source.searchParams.getAll('tag')) url.searchParams.append('tag', tag);
+    for (const tag of source.searchParams.getAll('tag')) {
+      if (tag) url.searchParams.append('tag', tag);
+    }
     if (url.searchParams.get('sort') === 'top') url.searchParams.set('sort', 'rated');
   }
   const account = await optionalSession(req, env);

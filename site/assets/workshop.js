@@ -5,8 +5,55 @@
     if (status) status.textContent = text;
   }
 
-  // Catalog: the sort menu applies on change. Without JS the Search button submits the form.
-  const sort = document.querySelector('.wk-toolbar select[name=sort]');
+  function makeSvg(paths, cls) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', cls || 'ic ic-sm');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', '16');
+    svg.setAttribute('height', '16');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.8');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    paths.forEach(function (d) {
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', d);
+      svg.appendChild(path);
+    });
+    return svg;
+  }
+
+  // Dates are rendered as absolute text on the server. Recent ones read better as relative.
+  const rtf = typeof Intl !== 'undefined' && Intl.RelativeTimeFormat ? new Intl.RelativeTimeFormat('en', { numeric: 'auto' }) : null;
+  function formatRelativeDates(root) {
+    if (!rtf || !root) return;
+    root.querySelectorAll('time[data-rel]').forEach(function (node) {
+      const then = Date.parse(node.getAttribute('datetime'));
+      if (Number.isNaN(then)) return;
+      const seconds = (then - Date.now()) / 1000;
+      const units = [
+        ['day', 86400, 30],
+        ['hour', 3600, 24],
+        ['minute', 60, 60]
+      ];
+      if (!node.title) node.title = node.textContent;
+      if (seconds > 0 || seconds < -30 * 86400) return;
+      for (const [unit, span] of units) {
+        if (Math.abs(seconds) >= span) {
+          node.textContent = rtf.format(Math.round(seconds / span), unit);
+          return;
+        }
+      }
+      node.textContent = 'just now';
+    });
+  }
+  formatRelativeDates(document);
+
+  // Catalog: sort menu, clear search button, and multi-select tag filter dropdown.
+  const catalogForm = document.getElementById('ws-catalog-form') || document.querySelector('.wk-toolbar');
+  const sort = catalogForm ? catalogForm.querySelector('select[name=sort]') : null;
   if (sort && sort.form)
     sort.addEventListener('change', function () {
       sort.form.requestSubmit();
@@ -26,51 +73,269 @@
     syncClear();
   }
 
-  // Dates are rendered as absolute text on the server. Recent ones read better as relative.
-  const rtf = typeof Intl !== 'undefined' && Intl.RelativeTimeFormat ? new Intl.RelativeTimeFormat('en', { numeric: 'auto' }) : null;
-  if (rtf)
-    document.querySelectorAll('time[data-rel]').forEach(function (node) {
-      const then = Date.parse(node.getAttribute('datetime'));
-      if (Number.isNaN(then)) return;
-      const seconds = (then - Date.now()) / 1000;
-      const units = [
-        ['day', 86400, 30],
-        ['hour', 3600, 24],
-        ['minute', 60, 60]
-      ];
-      node.title = node.textContent;
-      if (seconds > 0 || seconds < -30 * 86400) return;
-      for (const [unit, span] of units) {
-        if (Math.abs(seconds) >= span) {
-          node.textContent = rtf.format(Math.round(seconds / span), unit);
-          return;
-        }
+  const filterEl = document.getElementById('ws-filter');
+  if (filterEl && catalogForm) {
+    const summaryBtn = filterEl.querySelector('.wk-filter-btn');
+    const countBadge = document.getElementById('ws-filter-count');
+    const allBtn = filterEl.querySelector('[data-filter-all]');
+    const boxes = Array.from(filterEl.querySelectorAll('.wk-filter-cb'));
+    let filterAbort = null;
+    let filterTimer = 0;
+
+    function syncFilterSummary() {
+      const active = boxes.filter((cb) => cb.checked).map((cb) => cb.value);
+      const customCount = catalogForm.querySelectorAll('[data-custom-tag]').length;
+      const count = active.length;
+      if (summaryBtn) {
+        summaryBtn.classList.toggle('is-active', count > 0);
+        const title = count ? 'Filter by tag (' + active.join(', ') + ')' : 'Filter by tag';
+        summaryBtn.title = title;
+        summaryBtn.setAttribute('aria-label', title);
       }
-      node.textContent = 'just now';
+      if (countBadge) {
+        countBadge.hidden = count === 0;
+        countBadge.textContent = String(count);
+      }
+      if (allBtn) {
+        allBtn.setAttribute('aria-pressed', count === 0 && customCount === 0 ? 'true' : 'false');
+      }
+    }
+
+    function buildCatalogUrl() {
+      const params = new URLSearchParams();
+      const qVal = search ? search.value.trim() : '';
+      if (qVal) params.set('q', qVal);
+      boxes.forEach(function (cb) {
+        if (cb.checked) params.append('tag', cb.value);
+      });
+      catalogForm.querySelectorAll('[data-custom-tag]').forEach(function (inp) {
+        if (inp.value) params.append('tag', inp.value);
+      });
+      if (sort && sort.value) params.set('sort', sort.value);
+      return '/workshop' + (params.size ? '?' + params.toString() : '');
+    }
+
+    async function refreshCatalogResults() {
+      const resultsEl = document.getElementById('ws-catalog-results');
+      const nextUrl = buildCatalogUrl();
+      if (!resultsEl || typeof DOMParser === 'undefined') {
+        window.location.assign(nextUrl);
+        return;
+      }
+      if (filterAbort) filterAbort.abort();
+      const controller = new AbortController();
+      filterAbort = controller;
+      try {
+        const res = await fetch(nextUrl, { credentials: 'same-origin', signal: controller.signal });
+        if (!res.ok) return;
+        const html = await res.text();
+        if (controller.signal.aborted) return;
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const nextResults = doc.getElementById('ws-catalog-results');
+        if (!nextResults) return;
+        resultsEl.replaceWith(nextResults);
+        const nextSort = doc.querySelector('.wk-toolbar select[name=sort]');
+        if (sort && nextSort) {
+          sort.replaceChildren(...Array.from(nextSort.children));
+        }
+        formatRelativeDates(nextResults);
+        window.history.replaceState(null, '', nextUrl);
+      } catch (err) {
+        if (!err || err.name !== 'AbortError') window.location.assign(nextUrl);
+      }
+    }
+
+    function scheduleCatalogRefresh() {
+      window.clearTimeout(filterTimer);
+      filterTimer = window.setTimeout(refreshCatalogResults, 90);
+    }
+
+    boxes.forEach(function (cb) {
+      cb.addEventListener('change', function () {
+        syncFilterSummary();
+        scheduleCatalogRefresh();
+      });
     });
+
+    if (allBtn) {
+      allBtn.addEventListener('click', function () {
+        boxes.forEach(function (cb) { cb.checked = false; });
+        catalogForm.querySelectorAll('[data-custom-tag]').forEach(function (inp) { inp.remove(); });
+        syncFilterSummary();
+        scheduleCatalogRefresh();
+      });
+    }
+
+    document.addEventListener('pointerdown', function (event) {
+      if (filterEl.open && (!event.target || !filterEl.contains(event.target))) {
+        filterEl.open = false;
+      }
+    });
+    filterEl.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape' && filterEl.open) {
+        event.preventDefault();
+        filterEl.open = false;
+        if (summaryBtn) summaryBtn.focus();
+      }
+    });
+    syncFilterSummary();
+  }
 
   // Hide no-script fallback submit buttons when script runs.
   document.querySelectorAll('.wk-nojs').forEach(function (node) {
     node.hidden = true;
   });
 
-  // Gallery: thumbnails, prev/next chevrons, and keyboard arrows swap the active image.
+  // Gallery: thumbnails, prev/next chevrons, keyboard arrows, and full-screen lightbox viewer.
   const galleryEl = document.getElementById('ws-gallery');
+  let lightboxDlg = null;
+  let lightboxImg = null;
+  let lightboxCap = null;
+  let lightboxPrev = null;
+  let lightboxNext = null;
+  let lightboxCount = null;
+
+  function galleryShotList() {
+    if (!galleryEl) return [];
+    const thumbs = Array.from(galleryEl.querySelectorAll('[data-shot]'));
+    if (thumbs.length) return thumbs.map((el) => el.getAttribute('href'));
+    const shot = document.getElementById('ws-shot');
+    return shot && shot.getAttribute('src') ? [shot.getAttribute('src')] : [];
+  }
+
+  function syncLightbox() {
+    if (!lightboxDlg || !lightboxDlg.open) return;
+    const urls = galleryShotList();
+    if (!urls.length) {
+      lightboxDlg.close();
+      return;
+    }
+    const idx = Math.min(urls.length - 1, Math.max(0, currentShotIndex()));
+    const modName = (galleryEl && galleryEl.dataset.modName) || 'Mod';
+    lightboxImg.src = urls[idx];
+    lightboxImg.alt = 'Screenshot ' + (idx + 1) + ' of ' + modName;
+    lightboxCap.textContent = modName;
+    const multi = urls.length > 1;
+    lightboxPrev.hidden = !multi;
+    lightboxNext.hidden = !multi;
+    lightboxCount.hidden = !multi;
+    lightboxCount.textContent = idx + 1 + ' / ' + urls.length;
+  }
+
+  function ensureLightbox() {
+    if (lightboxDlg || typeof HTMLDialogElement === 'undefined') return lightboxDlg;
+    const dlg = document.createElement('dialog');
+    dlg.className = 'lightbox wk-lightbox';
+    dlg.setAttribute('aria-label', 'Image viewer');
+
+    const fig = document.createElement('figure');
+    const stage = document.createElement('div');
+    stage.className = 'wk-lightbox-stage';
+    lightboxImg = document.createElement('img');
+    lightboxImg.alt = '';
+    stage.appendChild(lightboxImg);
+
+    lightboxPrev = document.createElement('button');
+    lightboxPrev.type = 'button';
+    lightboxPrev.className = 'wk-shot-nav wk-shot-prev';
+    lightboxPrev.setAttribute('aria-label', 'Previous screenshot');
+    lightboxPrev.appendChild(makeSvg(['m15 18-6-6 6-6'], 'ic'));
+    lightboxPrev.addEventListener('click', function () {
+      selectShot(currentShotIndex() - 1);
+    });
+    stage.appendChild(lightboxPrev);
+
+    lightboxNext = document.createElement('button');
+    lightboxNext.type = 'button';
+    lightboxNext.className = 'wk-shot-nav wk-shot-next';
+    lightboxNext.setAttribute('aria-label', 'Next screenshot');
+    lightboxNext.appendChild(makeSvg(['m9 18 6-6-6-6'], 'ic'));
+    lightboxNext.addEventListener('click', function () {
+      selectShot(currentShotIndex() + 1);
+    });
+    stage.appendChild(lightboxNext);
+
+    fig.appendChild(stage);
+
+    const capWrap = document.createElement('figcaption');
+    lightboxCap = document.createElement('span');
+    lightboxCount = document.createElement('span');
+    lightboxCount.setAttribute('aria-live', 'polite');
+    capWrap.appendChild(lightboxCap);
+    capWrap.appendChild(lightboxCount);
+    fig.appendChild(capWrap);
+    dlg.appendChild(fig);
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'lightbox-close';
+    closeBtn.setAttribute('aria-label', 'Close image viewer');
+    closeBtn.appendChild(makeSvg(['M18 6 6 18', 'm6 6 12 12'], 'ic'));
+    closeBtn.addEventListener('click', function () { dlg.close(); });
+    dlg.appendChild(closeBtn);
+
+    dlg.addEventListener('click', function (event) {
+      if (event.target === dlg) dlg.close();
+    });
+    dlg.addEventListener('keydown', function (event) {
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        selectShot(currentShotIndex() - 1);
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        selectShot(currentShotIndex() + 1);
+      }
+    });
+
+    let touchStartX = null;
+    let touchStartY = null;
+    stage.addEventListener('touchstart', function (event) {
+      if (event.touches && event.touches.length === 1) {
+        touchStartX = event.touches[0].clientX;
+        touchStartY = event.touches[0].clientY;
+      }
+    }, { passive: true });
+    stage.addEventListener('touchend', function (event) {
+      if (touchStartX === null || !event.changedTouches || !event.changedTouches.length) return;
+      const dx = event.changedTouches[0].clientX - touchStartX;
+      const dy = event.changedTouches[0].clientY - touchStartY;
+      touchStartX = null;
+      touchStartY = null;
+      if (Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+        selectShot(currentShotIndex() + (dx < 0 ? 1 : -1));
+      }
+    }, { passive: true });
+
+    document.body.appendChild(dlg);
+    lightboxDlg = dlg;
+    return dlg;
+  }
+
+  function openLightbox() {
+    const dlg = ensureLightbox();
+    if (!dlg || !galleryShotList().length) return;
+    if (!dlg.open) dlg.showModal();
+    syncLightbox();
+  }
+
   function selectShot(index) {
     if (!galleryEl) return;
     const thumbs = Array.from(galleryEl.querySelectorAll('[data-shot]'));
     const shot = document.getElementById('ws-shot');
-    if (!shot || !thumbs.length) return;
-    const next = ((index % thumbs.length) + thumbs.length) % thumbs.length;
-    const thumb = thumbs[next];
-    shot.src = thumb.getAttribute('href');
-    shot.alt = 'Screenshot ' + (next + 1) + ' of ' + galleryEl.dataset.modName;
-    thumbs.forEach(function (other, i) {
-      if (i === next) other.setAttribute('aria-current', 'true');
-      else other.removeAttribute('aria-current');
-    });
-    const counter = document.getElementById('ws-shot-count');
-    if (counter) counter.textContent = next + 1 + ' / ' + thumbs.length;
+    if (!shot) return;
+    if (thumbs.length) {
+      const next = ((index % thumbs.length) + thumbs.length) % thumbs.length;
+      const thumb = thumbs[next];
+      shot.src = thumb.getAttribute('href');
+      shot.alt = 'Screenshot ' + (next + 1) + ' of ' + galleryEl.dataset.modName;
+      thumbs.forEach(function (other, i) {
+        if (i === next) other.setAttribute('aria-current', 'true');
+        else other.removeAttribute('aria-current');
+      });
+      const counter = document.getElementById('ws-shot-count');
+      if (counter) counter.textContent = next + 1 + ' / ' + thumbs.length;
+    }
+    syncLightbox();
   }
   function currentShotIndex() {
     if (!galleryEl) return 0;
@@ -90,6 +355,11 @@
         selectShot(currentShotIndex() + 1);
         return;
       }
+      if (event.target && event.target.id === 'ws-shot') {
+        event.preventDefault();
+        openLightbox();
+        return;
+      }
       const thumb = event.target.closest ? event.target.closest('[data-shot]') : null;
       if (!thumb || !galleryEl.contains(thumb)) return;
       event.preventDefault();
@@ -104,6 +374,9 @@
       } else if (event.key === 'ArrowRight') {
         event.preventDefault();
         selectShot(currentShotIndex() + 1);
+      } else if ((event.key === 'Enter' || event.key === ' ') && event.target && event.target.classList && event.target.classList.contains('wk-shot')) {
+        event.preventDefault();
+        openLightbox();
       }
     });
   }
@@ -316,25 +589,6 @@
       return fallback;
     }
 
-    function makeSvg(paths, cls) {
-      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      svg.setAttribute('class', cls || 'ic ic-sm');
-      svg.setAttribute('viewBox', '0 0 24 24');
-      svg.setAttribute('width', '16');
-      svg.setAttribute('height', '16');
-      svg.setAttribute('fill', 'none');
-      svg.setAttribute('stroke', 'currentColor');
-      svg.setAttribute('stroke-width', '1.8');
-      svg.setAttribute('stroke-linecap', 'round');
-      svg.setAttribute('stroke-linejoin', 'round');
-      svg.setAttribute('aria-hidden', 'true');
-      paths.forEach(function (d) {
-        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-        path.setAttribute('d', d);
-        svg.appendChild(path);
-      });
-      return svg;
-    }
     function makeChevron(dir) {
       return makeSvg([dir === 'left' ? 'm15 18-6-6 6-6' : 'm9 18 6-6-6-6'], 'ic ic-sm');
     }

@@ -1003,6 +1003,8 @@ async function updateProfile(env, user, data) {
     if (/UNIQUE/i.test(String(err?.message))) refuse(409, 'handle_taken');
     throw err;
   }
+  if (handle !== user.handle || display !== (user.display || user.handle))
+    await env.DB.prepare('UPDATE workshop_revision SET revision=revision+1').run().catch(() => {});
   return publicProfile({ ...user, handle, display, bio });
 }
 
@@ -1050,6 +1052,7 @@ async function setAvatar(env, user, avatarUrl, key) {
       .bind(avatarUrl, key, user.id, current.avatar_key)
       .run();
     if (done.meta.changes) {
+      await env.DB.prepare('UPDATE workshop_revision SET revision=revision+1').run().catch(() => {});
       if (current.avatar_key && current.avatar_key !== key)
         await env.MEDIA.delete('avatars/' + current.avatar_key).catch(() => {});
       return;

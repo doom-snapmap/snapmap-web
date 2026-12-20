@@ -85,7 +85,7 @@ Persist the pending journal entry before native publish. Wait for the pending cl
 
 | Route | Input | Output |
 |---|---|---|
-| GET /workshop/mods | q, tag (repeat or comma-separate), sort=updated/rated/subscribers/comments/newest, opaque cursor (URL-encode it) or page and per_page | {"mods":[listing...],"cursor":string or null}. Each listing includes cover ("/media/..." or "") and media_count |
+| GET /workshop/mods | q, tag (repeat or comma-separate), sort=relevance/updated/rated/subscribers/comments/newest, opaque cursor (URL-encode it) or page and per_page | {"mods":[listing...],"cursor":string or null}. Each listing includes author ({handle,display,avatar}), cover ("/media/..." or "") and media_count |
 | GET /workshop/mods/<id> | Public | Listing, author (public handle, display name and avatar; never the account id), body_md, body_html, homepage, media ([{key,url,position}]) and releases containing only the current live release |
 | GET /workshop/mods/<id>/comments | Public, optional after (offset) or comment (UUID) | {commentCount,thread,comments,pageInfo}. thread is chronological, comments nests replies on this page. |
 | POST /workshop/mods/<id>/comments | Browser session, {"body":"Markdown","turnstile":"...","replyToId":"<optional parent UUID>"} | 201 {id,url}. Only top-level comments on this mod accept replies. |
@@ -104,13 +104,13 @@ Persist the pending journal entry before native publish. Wait for the pending cl
 | POST /workshop/mods/<id>/report | Browser session, {"reason":"..."} | Report acknowledgment |
 | POST /workshop/admin/delist, /takedown, /restore | Moderator or admin, {"id":"liftpack","reason":"...","report_id":1}. Report id optional. | {id,action,state}; audit record |
 
-Repeat tag or separate values with commas to require every selected tag. Full-text search includes tags. Cursor requests return up to 24 listings. For numbered results, send page (one-based) or per_page (1-24) without a cursor. The response adds page, per_page, total and total_pages for the current filters. The website shows 12 per page.
+Repeat tag or separate values with commas to require every selected tag. Search matches mod names, summaries, READMEs, tags, slugs, IDs, and author display names or handles across terms. Cursor requests return up to 24 listings. For numbered results, send page (one-based) or per_page (1-24) without a cursor. The response adds page, per_page, total and total_pages for the current filters. The website shows 12 per page.
 
 Publish and PATCH accept a nonempty name up to 100 characters, a summary up to 500 and up to 12 tags of 1-40 characters each. Tags are trimmed, lowercased, deduplicated and sorted. Use an empty summary or empty tags array to clear that field. On a new unit, omitted fields use the manifest's mod.name, mod.description and mod.tags when present. On the current unit only explicit fields change. The release sequence stays the same.
 
 Listing fields include id, slug, name, summary, tags[], state, head_seq, subscribers, upvotes, comments, created, updated, plus cover and media_count on browse and media[] on detail. Release records include seq, unit, label, notes_md, bytes, changed_bytes, roots[], removed_roots[], changed_roots[], requires, product_min, state, and created. The background heads check omits root lists. Listing and release times use Unix milliseconds.
 
-The catalog defaults to recently updated. The rated sort orders by listing upvotes (top is an alias), comments by total comments including replies, subscribers by subscribers and newest by creation time. Each sorts descending with ascending id for ties. Keep all filters and the sort when passing a cursor. Comment votes do not rate the listing. Social activity leaves updated unchanged.
+The catalog defaults to recently updated, or field-weighted search relevance on numbered web searches when q is set and no explicit column sort is chosen. The rated sort orders by listing upvotes (top is an alias), comments by total comments including replies, subscribers by subscribers and newest by creation time. Each column sort orders descending with ascending id for ties. Keep all filters and the sort when passing a cursor. Comment votes do not rate the listing. Social activity leaves updated unchanged.
 
 Comments use ISO-8601 UTC createdAt and updatedAt. Pages contain up to 20 entries ordered by created time and UUID. Pass pageInfo.endCursor as after for the next page or comment to locate an entry. Public authors expose login, name, avatarUrl and an optional moderator role. Browser writes require the active session cookie and a trusted Origin. New comments and replies require a fresh workshop_comment Turnstile token. Comment bodies accept 1-60000 characters. Listed and unlisted mods support discussions. Missing and unpublished mods return 404, removed mods return 451 and only moderators can delete comments on removed mods. Unpublishing deletes the discussion and all votes.
 

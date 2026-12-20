@@ -231,7 +231,17 @@ test('Workshop social features on local workerd, D1, R2 and the edge cache', asy
       page.on('console', msg => { if (/violates .*Content Security Policy/i.test(msg.text())) errors.push(msg.text()); });
       page.setDefaultTimeout(8000);
       await page.goto(url + '/workshop');
-      assert.equal(await page.locator('.wk-rated').count(), 0);
+      assert.equal(await page.locator('.wk-tagrow').count(), 0);
+      await page.locator('#ws-filter > summary').click();
+      assert.equal(await page.locator('#ws-filter[open]').count(), 1);
+      await page.locator('#ws-filter .wk-filter-item', { hasText: 'Props' }).click();
+      await page.waitForURL(/tag=props/);
+      assert.equal(await page.locator('#ws-filter[open]').count(), 1, 'menu stays open while tapping multiple tags');
+      assert.equal(await page.locator('#ws-filter-count').innerText(), '1');
+      await page.locator('#ws-filter [data-filter-all]').click();
+      await page.waitForFunction(() => !location.search.includes('tag='));
+      await page.keyboard.press('Escape');
+      assert.equal(await page.locator('#ws-filter[open]').count(), 0);
       await page.locator('.wk-sort').selectOption('rated');
       await page.waitForURL(/sort=rated/);
       assert.equal(await page.locator('.wk-sort').inputValue(), 'rated');

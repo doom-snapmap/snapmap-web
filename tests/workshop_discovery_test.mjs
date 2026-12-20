@@ -62,11 +62,19 @@ test('Workshop release metadata, search, category filters and page links', async
     assert.deepEqual([m.name, m.summary, m.tags, m.head_seq], [name, summary, tags, seq]);
   };
 
-  await t.test('empty taxonomy is visible without counts or a pager', async () => {
+  await t.test('filter dropdown exposes only canonical tags with checkmarks and no pager when empty', async () => {
     const html = await read('/workshop');
-    for (const tag of ['All', 'demons', 'weapons', 'props', 'modules', 'gameplay', 'fx', 'audio', 'campaign', 'editor'])
-      assert.ok(html.includes('>' + tag + '</a>'), tag);
-    assert.doesNotMatch(html, /wk-pagination|wk-chip-n|datalist|wk-tagfield/);
+    const menu = html.match(/<details class="wk-filter"[\s\S]*?<\/details>/)?.[0] || '';
+    assert.ok(menu.includes('All tags'), 'All tags option present');
+    for (const [val, label] of [
+      ['demons', 'Demons'], ['weapons', 'Weapons'], ['props', 'Props'], ['modules', 'Modules'],
+      ['gameplay', 'Gameplay'], ['fx', 'FX'], ['audio', 'Audio'], ['campaign', 'Campaign'], ['editor', 'Editor']
+    ]) {
+      assert.ok(menu.includes('name="tag" value="' + val + '"'), val);
+      assert.ok(menu.includes('>' + label + '</span>'), label);
+    }
+    assert.ok(menu.includes('class="wk-filter-check"'), 'checkmark icon present');
+    assert.doesNotMatch(html, /wk-pagination|wk-tagrow|wk-chip-n|datalist|wk-tagfield/);
     assert.match(html, /class="st-btn st-btn-primary wk-submit" type="submit">Search<\/button>/);
     assert.doesNotMatch(html.match(/class="st-page-head".*?<form/)[0], /st-meta|subscriptions|\d+ mods/);
   });
@@ -155,16 +163,20 @@ test('Workshop release metadata, search, category filters and page links', async
     assert.equal((await get('/workshop/mods?cursor=bad')).status, 400);
   });
 
-  await t.test('SSR uses exact totals and preserves active search, sort and all tags across pages', async () => {
+  await t.test('SSR uses exact totals, hides custom tags from Filter menu, and shows title date and footer author', async () => {
     const single = await read('/workshop?q=cosmic&tag=props');
     assert.match(single, /Showing 1-12 of 120 mods/);
-    assert.match(single, /props<span class="wk-chip-n">129<\/span>/);
+    assert.match(single, /value="relevance" selected>Best match/);
+    assert.match(single, /class="wk-filter-btn is-active"/);
+    assert.match(single, /id="ws-filter-count">1<\/span>/);
+    assert.match(single, /class="wk-card-head"><h2 class="wk-card-title">[\s\S]*?<\/h2><span class="wk-card-date">/);
+    assert.match(single, /class="wk-card-author" title="Author">/);
     const first = await read('/workshop?' + filter + '&page=1');
     assert.equal(cards(first), 12);
     assert.match(first, /Showing 1-12 of 110 mods/);
     assert.match(first, /href="\/workshop\/pack-110"/);
-    assert.match(first, /name="tag" value="props".*name="tag" value="fx"/);
-    assert.match(first, /href="\/workshop\?q=cosmic&amp;tag=fx&amp;sort=subscribers" aria-current="true">props/);
+    assert.match(first, /id="ws-filter-count">2<\/span>/);
+    assert.match(first, /value="props" checked[\s\S]*?value="fx" checked|value="fx" checked[\s\S]*?value="props" checked/);
     assert.match(first, /href="\/workshop\?sort=subscribers">Clear filters/);
     assert.match(pager(first), /aria-label="Previous page" aria-disabled="true"/);
     assert.match(pager(first), /aria-current="page">1<.*&hellip;.*>10</);
@@ -182,9 +194,44 @@ test('Workshop release metadata, search, category filters and page links', async
     assert.equal(cards(last), 2);
     assert.match(pager(last), /aria-label="Next page" aria-disabled="true"/);
     const custom = await read('/workshop?tag=Rare%26New&sort=newest&page=-1');
-    assert.match(custom, /href="\/workshop\?sort=newest" aria-current="true">rare&amp;new<\/a>/);
+    const customMenu = custom.match(/<details class="wk-filter"[\s\S]*?<\/details>/)?.[0] || '';
+    assert.ok(!customMenu.toLowerCase().includes('rare'), 'custom tag excluded from Filter dropdown');
+    assert.match(custom, /data-custom-tag value="rare&amp;new"/);
     assert.match(custom, /No mods match/);
     assert.equal(pager(custom), '');
+  });
+
+  await t.test('search bar matches author names, handles, custom tags, descriptions, mod names, and ranks relevance', async () => {
+    await db.prepare("INSERT INTO account(id,handle,display,created) VALUES('m2','stonyfever','StonyFever57649',2)").run();
+    await db.prepare(`INSERT INTO mod(id,owner,slug,name,summary,body_md,tags,state,head_seq,created,updated,subscribers,upvotes)
+      VALUES
+      ('bosspack','m2','campaign-boss-demons','Campaign Boss Demons','Build arenas for the Cyberdemon and Hell Guards.','Full boss guide.','["demons","hellguard-custom"]','listed',1,200,200,5,3),
+      ('readmepk','author','arena-notes','Arena Notes','General layout tips.','Mentions Cyberdemon once deep in the README body.','["editor"]','listed',1,250,250,50,20)`).run();
+
+    // Search by author display name and handle
+    const byDisplay = await read('/workshop/mods?q=StonyFever57649');
+    assert.equal(byDisplay.mods.length, 1);
+    assert.equal(byDisplay.mods[0].id, 'bosspack');
+    assert.equal(byDisplay.mods[0].author.display, 'StonyFever57649');
+    assert.equal(Object.prototype.hasOwnProperty.call(byDisplay.mods[0].author, 'id'), false);
+
+    const byHandleAndWord = await read('/workshop/mods?q=@stonyfever+hell+guards');
+    assert.equal(byHandleAndWord.mods.length, 1);
+    assert.equal(byHandleAndWord.mods[0].id, 'bosspack');
+
+    // Search by custom tag not shown in the Filter dropdown
+    const byCustomTag = await read('/workshop/mods?q=hellguard-custom');
+    assert.equal(byCustomTag.mods.length, 1);
+    assert.equal(byCustomTag.mods[0].id, 'bosspack');
+
+    // Relevance ranking: summary/title match on "Cyberdemon" outranks newer, higher-vote README-only mention
+    const webRelHtml = await read('/workshop?q=Cyberdemon');
+    const orderInHtml = [...webRelHtml.matchAll(/class="wk-card-link" href="\/workshop\/([^"]+)"/g)].map((m) => m[1]);
+    assert.deepEqual(orderInHtml.slice(0, 2), ['campaign-boss-demons', 'arena-notes']);
+    const menuInRel = webRelHtml.match(/<details class="wk-filter"[\s\S]*?<\/details>/)?.[0] || '';
+    assert.ok(!menuInRel.includes('hellguard-custom'), 'published custom tag still excluded from Filter dropdown');
+
+    await db.prepare("DELETE FROM mod WHERE id IN ('bosspack','readmepk')").run();
   });
 
   await t.test('rating and comment sorts combine with FTS, tags and every numbered and cursor page, including ties', async () => {
@@ -224,8 +271,10 @@ test('Workshop release metadata, search, category filters and page links', async
     assert.match(html, /value="comments">Most discussed/);
     assert.doesNotMatch(html, /wk-rated|name="rated"/);
     assert.match(html, /href="\/workshop\?sort=rated">Clear filters/);
-    assert.match(html, /tag=fx&amp;sort=rated" aria-current="true">props/);
+    assert.match(html, /id="ws-filter-count">2<\/span>/);
+    assert.match(html, /class="wk-filter-cb" type="checkbox" name="tag" value="props" checked/);
+    assert.match(html, /class="wk-filter-cb" type="checkbox" name="tag" value="fx" checked/);
     assert.match(pager(html), /sort=rated&amp;page=2/);
-    assert.match(html, /title="Ratings".*title="Comments".*title="Subscribers".*wk-card-date/);
+    assert.match(html, /title="Ratings".*title="Comments".*title="Subscribers".*wk-card-author/);
   });
 });

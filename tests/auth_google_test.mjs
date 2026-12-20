@@ -312,11 +312,18 @@ test('Google sign-in, provider list, Sign in page, form sign-out, account and li
         assert.match(res.headers.get('cache-control') || '', /private.*no-store|no-store/i, route + ' cache-control');
         assert.match(res.headers.get('vary') || '', /\bCookie\b/i, route + ' vary');
       }
+      const viewer = await signIn('777666555');
+      const viewerMe = await (await get('/auth/me', { headers: { Cookie: viewer } })).json();
+      assert.equal((await get('/workshop', { headers: { Cookie: viewer } })).status, 200);
       const anonWorkshop = await get('/workshop');
       assert.equal(anonWorkshop.status, 200);
       assert.match(anonWorkshop.headers.get('vary') || '', /\bCookie\b/i);
       const anonHtml = await anonWorkshop.text();
-      assert.ok(!anonHtml.includes(handle), 'signed-out workshop never leaks signed-in identity');
+      const anonHeader = anonHtml.match(/<header[\s\S]*?<\/header>/)?.[0] || '';
+      assert.ok(!anonHeader.includes(handle), 'signed-out workshop header never leaks signed-in identity');
+      assert.ok(!anonHtml.includes('class="account-link"') && !anonHtml.includes('role-badge'), 'signed-out workshop never caches signed-in chrome');
+      assert.ok(!anonHtml.includes(viewerMe.handle), 'signed-out workshop never leaks non-author signed-in visitor');
+      assert.ok(anonHtml.includes('<span class="wk-card-author-name">' + handle + '</span>'), 'public catalog card shows mod author');
       assert.ok(anonHtml.includes('data-signin-open'), 'signed-out workshop renders Sign in control');
     });
   } finally {

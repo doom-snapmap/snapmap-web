@@ -3,6 +3,18 @@ import { commentSection, reactPill, TURNSTILE } from './community_pages.js';
 import { SITE, avatar, htmlResponse, icon, renderPage, returnOf } from './site_shell.js';
 
 export const WORKSHOP_TAGS = ['demons', 'weapons', 'props', 'modules', 'gameplay', 'fx', 'audio', 'campaign', 'editor'];
+const WORKSHOP_TAG_LABELS = [
+  ['demons', 'Demons'],
+  ['weapons', 'Weapons'],
+  ['props', 'Props'],
+  ['modules', 'Modules'],
+  ['gameplay', 'Gameplay'],
+  ['fx', 'FX'],
+  ['audio', 'Audio'],
+  ['campaign', 'Campaign'],
+  ['editor', 'Editor']
+];
+const CANONICAL_TAG_SET = new Set(WORKSHOP_TAGS);
 
 // Mod Workshop pages: the public catalog (/workshop) and a listing (/workshop/<slug>).
 // extra carries the display-only data publicHtml loads on a cache miss (authors, media,
@@ -100,6 +112,15 @@ function stat(label, symbol, value) {
   return '<span class="wk-stat" title="' + label + '">' + icon(symbol, 'ic-sm') +
     NUMBER.format(Number(value) || 0) + '<span class="sr-only"> ' + label + '</span></span>';
 }
+function cardAuthor(author) {
+  if (!author || (!author.display && !author.handle)) return '';
+  const name = author.display || author.handle;
+  return (
+    '<span class="wk-card-author" title="' + e(name) + '">' +
+    avatar(author, 'sm') +
+    '<span class="wk-card-author-name">' + e(name) + '</span></span>'
+  );
+}
 function card(m, filters) {
   const src = coverSrc(m.cover);
   const media = src
@@ -108,20 +129,21 @@ function card(m, filters) {
   return (
     '<article class="wk-card"><div class="wk-media">' +
     media +
-    '</div><div class="wk-card-body"><h2 class="wk-card-title"><a class="wk-card-link" href="/workshop/' +
+    '</div><div class="wk-card-body"><div class="wk-card-head"><h2 class="wk-card-title"><a class="wk-card-link" href="/workshop/' +
     e(m.slug) +
     '">' +
     e(m.name) +
-    '</a></h2>' +
+    '</a></h2><span class="wk-card-date">' +
+    when(m.updated) +
+    '</span></div>' +
     (m.summary ? '<p class="wk-summary">' + e(m.summary) + '</p>' : '') +
     tagPills(m.tags, 3, filters) +
     '</div><footer class="wk-card-foot">' +
     stat('Ratings', 'thumbs-up', m.upvotes) +
     stat('Comments', 'message', m.comments) +
     stat('Subscribers', 'users', m.subscribers) +
-    '<span class="wk-card-date">' +
-    when(m.updated) +
-    '</span></footer></article>'
+    cardAuthor(m.author) +
+    '</footer></article>'
   );
 }
 function emptyState(filtered) {
@@ -139,25 +161,49 @@ function emptyState(filtered) {
     '">Read the Workshop guide</a></div></div>'
   );
 }
-function tagFilters(filters, topTags) {
-  const { tags } = filters;
-  const counts = new Map(topTags.map(({ tag, n }) => [tag, n]));
-  const choices = new Set([...WORKSHOP_TAGS, ...counts.keys(), ...tags]);
-  function chip(label, next, active, count) {
+function filterDropdown(tags) {
+  const activeCanonical = tags.filter((t) => CANONICAL_TAG_SET.has(t));
+  const count = activeCanonical.length;
+  const title = count ? 'Filter by tag (' + activeCanonical.join(', ') + ')' : 'Filter by tag';
+  const items = WORKSHOP_TAG_LABELS.map(([tag, label]) => {
+    const checked = tags.includes(tag);
     return (
-      '<li><a class="st-chip" href="' + catalogHref({ ...filters, tags: next }) + '"' +
-      (active ? ' aria-current="true"' : '') + '>' + e(label) +
-      (count ? '<span class="wk-chip-n">' + NUMBER.format(count) + '</span>' : '') +
-      '</a></li>'
+      '<label class="wk-filter-item"><input class="wk-filter-cb" type="checkbox" name="tag" value="' +
+      tag +
+      '"' +
+      (checked ? ' checked' : '') +
+      '><span class="wk-filter-name">' +
+      e(label) +
+      '</span><span class="wk-filter-check" aria-hidden="true">' +
+      icon('check', 'ic-sm') +
+      '</span></label>'
     );
-  }
-  let chips = chip('All', [], !tags.length);
-  for (const tag of choices) {
-    const selected = tags.includes(tag);
-    const next = selected ? tags.filter((t) => t !== tag) : [...tags, tag];
-    chips += chip(tag, next, selected, counts.get(tag));
-  }
-  return '<nav class="wk-tagrow" aria-label="Filter by tag"><ul class="st-chips">' + chips + '</ul></nav>';
+  }).join('');
+  return (
+    '<details class="wk-filter" id="ws-filter"><summary class="wk-filter-btn' +
+    (count ? ' is-active' : '') +
+    '" aria-label="' +
+    e(title) +
+    '" title="' +
+    e(title) +
+    '">' +
+    icon('filter', 'ic-sm') +
+    '<span class="wk-filter-label">Filter</span>' +
+    '<span class="wk-filter-badge" id="ws-filter-count"' +
+    (count ? '' : ' hidden') +
+    '>' +
+    count +
+    '</span>' +
+    icon('chevron-down', 'ic-sm wk-filter-caret') +
+    '</summary><div class="wk-filter-menu" role="group" aria-label="Filter by tag">' +
+    '<button type="button" class="wk-filter-item wk-filter-all" data-filter-all aria-pressed="' +
+    (tags.length === 0 ? 'true' : 'false') +
+    '"><span class="wk-filter-name">All tags</span><span class="wk-filter-check" aria-hidden="true">' +
+    icon('check', 'ic-sm') +
+    '</span></button><div class="wk-filter-sep" role="separator"></div>' +
+    items +
+    '</div></details>'
+  );
 }
 
 function pagination(filters, page, pages) {
@@ -181,34 +227,48 @@ function pagination(filters, page, pages) {
   return '<nav class="wk-pagination" aria-label="Pagination">' + buttons + '</nav>';
 }
 
-function catalog(data, url, extra) {
+function catalog(data, url) {
   const q = (url.searchParams.get('q') || '').trim();
-  const sort = url.searchParams.has('sort') ? data.sort : '';
+  const explicitSort = url.searchParams.has('sort') && url.searchParams.get('sort') !== '';
+  const sort = explicitSort ? data.sort : '';
   const { tags, total, page, per_page: size, total_pages: pages } = data;
   const filters = { q, tags, sort };
   const filtered = Boolean(q || tags.length);
-  const options = SORTS.map(([v, t]) => '<option value="' + v + '"' + ((sort || 'updated') === v ? ' selected' : '') + '>' + t + '</option>').join('');
-  const hiddenTags = tags.map((tag) => '<input type="hidden" name="tag" value="' + e(tag) + '">').join('');
+  const sortList = data.sort === 'relevance' || (q && (!sort || sort === 'relevance'))
+    ? [['relevance', 'Best match'], ...SORTS]
+    : [['', 'Recently updated'], ...SORTS.slice(1)];
+  const selectedSort = data.sort === 'relevance' ? 'relevance' : sort === 'updated' && sortList[0][0] === '' ? '' : sort;
+  const options = sortList
+    .map(([v, t]) => '<option value="' + v + '"' + (selectedSort === v ? ' selected' : '') + '>' + t + '</option>')
+    .join('');
+  // Non-canonical tags from card pill links stay active without appearing in the Filter dropdown.
+  const customHiddenTags = tags
+    .filter((tag) => !CANONICAL_TAG_SET.has(tag))
+    .map((tag) => '<input type="hidden" name="tag" data-custom-tag value="' + e(tag) + '">')
+    .join('');
+  const clearSort = sort === 'relevance' ? '' : sort;
   const start = (page - 1) * size + 1;
   const range = pages > 1 ? 'Showing ' + NUMBER.format(start) + '-' + NUMBER.format(Math.min(total, page * size)) + ' of ' : '';
   const summary = filtered || pages > 1
     ? '<div class="wk-results"><span>' + range + plural(total, 'mod') + '</span>' +
-      (filtered ? '<a class="st-link-btn" href="' + catalogHref({ sort, tags: [] }) + '">Clear filters</a>' : '') +
+      (filtered ? '<a class="st-link-btn" href="' + catalogHref({ sort: clearSort, tags: [] }) + '">Clear filters</a>' : '') +
       '</div>'
     : '';
   return (
     '<div class="st-wrap"><div class="st-page-head"><div><h1 class="st-title">Mod Workshop</h1><p class="st-subtitle">Browse and subscribe to community mods for DOOM SnapMap.</p></div>' +
     '<div class="wk-head-side"><a class="st-btn st-btn-secondary st-btn-sm" href="' + GUIDE + '">How to publish</a></div></div>' +
-    '<form class="st-toolbar wk-toolbar" method="get" action="/workshop" role="search"><div class="st-search wk-q">' +
+    '<form class="st-toolbar wk-toolbar" id="ws-catalog-form" method="get" action="/workshop" role="search"><div class="wk-search-row"><div class="st-search wk-q">' +
     icon('search') +
-    '<input class="st-input" type="search" name="q" value="' + e(q) + '" maxlength="200" placeholder="Search mods" aria-label="Search mods">' +
+    '<input class="st-input" type="search" name="q" value="' + e(q) + '" maxlength="200" placeholder="Search mods, tags, authors" aria-label="Search mods">' +
     '<button class="st-btn st-btn-ghost st-icon-btn st-btn-sm wk-clear" type="button" aria-label="Clear search" hidden>' + icon('x') + '</button></div>' +
-    hiddenTags + '<select class="st-select wk-sort" name="sort" aria-label="Sort by">' + options +
+    filterDropdown(tags) +
+    '</div>' +
+    customHiddenTags + '<select class="st-select wk-sort" name="sort" aria-label="Sort by">' + options +
     '</select><button class="st-btn st-btn-primary wk-submit" type="submit">Search</button></form>' +
-    tagFilters(filters, extra.topTags || []) + summary +
-    (data.mods.length ? '<div class="wk-grid">' + data.mods.map(m => card(m, filters)).join('') + '</div>' : emptyState(filtered)) +
+    '<div id="ws-catalog-results">' + summary +
+    (data.mods.length ? '<div class="wk-grid">' + data.mods.map((m) => card(m, filters)).join('') + '</div>' : emptyState(filtered)) +
     pagination(filters, page, pages) +
-    '</div>'
+    '</div></div>'
   );
 }
 
