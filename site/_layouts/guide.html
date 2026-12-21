@@ -18,10 +18,22 @@
 {% assign nav_current = page.current | default: "" %}
 {% include header.html current=nav_current %}
 
-<main>
+<main id="main">
   <div class="wrap">
     <div class="guide-shell">
-      <aside class="guide-toc" aria-label="On this page">
+      <aside class="guide-toc" aria-label="Guide navigation">
+        {% if page.current == 'modding-guide' %}
+        <nav class="guide-hub-nav" aria-label="Modding Guide pages">
+          <div class="guide-hub-title">Modding Guide</div>
+          <ol class="guide-hub-list">
+            <li><a href="/guides/modding"{% if page.url == '/guides/modding' %} class="active" aria-current="page"{% endif %}>1. Overview &amp; Props</a></li>
+            <li><a href="/guides/modding/weapons-and-skins"{% if page.url == '/guides/modding/weapons-and-skins' %} class="active" aria-current="page"{% endif %}>2. Weapons, Skins &amp; HUDs</a></li>
+            <li><a href="/guides/modding/demons"{% if page.url == '/guides/modding/demons' %} class="active" aria-current="page"{% endif %}>3. Custom Demons &amp; AI</a></li>
+            <li><a href="/guides/modding/converters-and-graphics"{% if page.url == '/guides/modding/converters-and-graphics' %} class="active" aria-current="page"{% endif %}>4. Converters &amp; Graphics</a></li>
+            <li><a href="/guides/modding/api"{% if page.url == '/guides/modding/api' %} class="active" aria-current="page"{% endif %}>5. Lua Engine API &amp; Kits</a></li>
+          </ol>
+        </nav>
+        {% endif %}
         <details id="guide-toc-details" open>
           <summary class="guide-toc-title">On this page</summary>
           <ol id="guide-toc-list"></ol>

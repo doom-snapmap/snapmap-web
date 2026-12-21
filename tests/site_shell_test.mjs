@@ -13,6 +13,10 @@ const pages = [
   ['changelog.html', 'changelog', '/changelog'],
   ['guides/player.html', 'player-guide', '/guides/player'],
   ['guides/modding.html', 'modding-guide', '/guides/modding'],
+  ['guides/modding/weapons-and-skins.html', 'modding-guide', '/guides/modding/weapons-and-skins'],
+  ['guides/modding/demons.html', 'modding-guide', '/guides/modding/demons'],
+  ['guides/modding/converters-and-graphics.html', 'modding-guide', '/guides/modding/converters-and-graphics'],
+  ['guides/modding/api.html', 'modding-guide', '/guides/modding/api'],
   ['privacy.html', '', '/privacy'],
   ['404.html', '', '/404']
 ];

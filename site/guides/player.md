@@ -2,1486 +2,780 @@
 layout: guide
 current: player-guide
 title: Guide to Snapmap+
+description: Installing Snapmap+, playing modded DOOM (2016) SnapMap levels, subscribing on the Mod Workshop, and building maps with Snapmap+ Studio.
 ---
 
 # Guide to Snapmap+
 
 ## What is Snapmap+
 
-Snapmap+ is a tool that reads and writes a DOOM (2016) SnapMap file directly, instead of going through
-the game's built-in editor UI. That gives you three things the stock editor can't:
+Snapmap+ is a PC companion tool and modding runtime for **DOOM (2016) SnapMap** on Steam (build `13954591`). It wakes up only when DOOM enters SnapMap (`+com_gameType 1`), so you can leave it installed permanently while playing Campaign or Multiplayer without affecting them.
 
-- **Properties the Properties menu doesn't expose.** Every entity in DOOM's engine has far more fields
-  than SnapMap's UI shows you — Snapmap+ lets you read and write all of them.
-- **No editor guardrails.** Name length limits, size limits, and the fixed lists of textures/models/
-  effects the Properties menu picks from aren't rules the engine enforces — they're just what the stock
-  editor's UI happens to offer. Because Snapmap+ writes the map file directly instead of going through
-  that UI, none of those limits apply: you can scale something past the normal max size, or set a texture
-  that isn't in SnapMap's own picker at all.
-- **Entities SnapMap was never built to place.** The DOOM engine contains far more object types than
-  SnapMap's palette exposes. Snapmap+ can place and configure any of them.
+DOOM 2016 ships two executables, `DOOMx64vk.exe` (Vulkan) and `DOOMx64.exe` (OpenGL), and restarts into the other one whenever `r_renderAPI` changes. Snapmap+ attaches automatically to whichever renderer is running, with nothing to pick or configure.
 
-Edits that use stock engine behavior and installed assets can travel with the
-**map file itself**, including to console players. Features that supply new
-runtime resources have additional requirements: **resized Grid Rooms require
-Snapmap+ on the player's PC** and cannot be delivered to vanilla or console players.
+<div class="guide-cards">
+  <div class="guide-card">
+    <h4>For Players</h4>
+    <p>Jump straight into modded community maps and 4-player co-op lobbies. Snapmap+ fetches the exact modded demons, weapons, props, and arenas a map needs automatically when you press Play, and lets you subscribe to packs on the Mod Workshop.</p>
+  </div>
+  <div class="guide-card">
+    <h4>For Map Authors</h4>
+    <p>Build with resized Grid Rooms, walkable AI Navigation on Blocking Boxes, Player Skin logic nodes, Campaign props, a visual Timeline graph, 3D Prefabs, and full entity declaration editing inside the 5-tab Snapmap+ Studio window.</p>
+  </div>
+</div>
 
-![Snapmap+ full window: Entities tab open, DOOM editor visible behind it](/images/snapmap-window-and-doom.png)
+<figure class="guide-shot">
+  <img src="/images/snapmap-window-and-doom.png" alt="DOOM SnapMap editor running beside the 5-tab Snapmap+ Studio window" loading="lazy">
+  <figcaption>The Snapmap+ Studio companion window running beside DOOM's SnapMap editor in Borderless mode.</figcaption>
+</figure>
+
+### What Plays Everywhere vs. What Needs Snapmap+
+
+Many edits you make with Snapmap+ write ordinary SnapMap entity data that works on unmodified PCs, Xbox, and PlayStation. Features that supply new runtime code, custom navigation, resized room geometry, or modded assets require Snapmap+ on every PC in the match.
+
+| Feature Used in Map | Plays in Vanilla & Console SnapMap? | Adds `mods` Tag & Notice on Publish? |
+|---|---|---|
+| Raw declaration edits on stock SnapMap assets, reclassing to stock SnapMap classes, `*Custom` > **Lift** or **Timeline**, **Placing Objects Anywhere**, **Blueprint Camera Zoom**, `SnapMap`-source assets, and **224 Cross-Platform Textures** | **Yes (PC, Xbox, PlayStation)** | **No** |
+| **Unlock View Distance** (`200,000` units + Object Mode Default-room fog clear) | **Yes** (vanilla DOOM ignores the extra Snapmap+ block and loads at stock view distance) | **No** |
+| **Editor-only mods** (local editor UI or property-sheet tweaks) | **Yes** (never saved into maps) | **No** |
+| `*Custom` > **Player Skin** (`Default Armor`, `Bare Hands`, `Praetor Suit`, or mod skins) | **No (Requires Snapmap+ on PC)** | **Yes** |
+| **Resizing Grid Rooms** (any non-default X, Y, or Z size) | **No (Requires Snapmap+ on PC)** | **Yes** |
+| **Unlock Map Bounds** (`+/-32,671` units, `+/-52` floors) | **Requires Snapmap+ if any module sits past `+/-16,000`** (vanilla rejects out-of-bounds rooms on load) | Checked in **Map > Installed Mods** |
+| **AI Navigation on Blocking Boxes** | **Requires Snapmap+ for custom box routes** (unmodified local loads fall back to stock room floors) | **Yes** |
+| **Campaign-only stock assets** (`Campaign` badge in **Assets** or placed via `sh_target_any`) | **No (Requires Snapmap+ on PC)**; zero mod download because files read straight from each player's DOOM install | **Yes** |
+| **Installed Mods** (placed Toybox items or modules, **Use in this map**, or **World Explorer** pieces in `Extracted Assets`) | **No (Requires Snapmap+ on PC)**; downloaded automatically when players open the map | **Yes** |
+
+<div class="guide-callout is-tip">
+  <p><strong>Check your map anytime:</strong> Open <strong>Map &gt; Installed Mods</strong> in the Studio menu bar and look at the <strong>Who can play it</strong> card to see whether your open map still plays in vanilla SnapMap or requires Snapmap+.</p>
+</div>
 
 ---
 
 ## Installing Snapmap+
 
-Snapmap+ works with DOOM (2016) as Steam installs it today. Nothing about your game needs to change
-first: no downgrade, no depot download, no special launch options.
+Snapmap+ works directly with your current Steam install of DOOM (2016). You don't need to downgrade your game, download old Steam depots, or set launch flags.
 
-Download **`snapmap-plus.exe`** from the [Snapmap+ site](/) (or from the project's GitHub Releases page)
-and **double-click it**. It finds your DOOM install automatically by looking through your Steam
-libraries, asks you to confirm, and places its files. That's the whole install. (In the in-game
-console, Snapmap+'s commands and cvars all carry the short `sh_` prefix — `sh_help` lists them.)
+1. Download **`snapmap-plus.exe`** from the [Snapmap+ home page](/) (or GitHub Releases).
+2. **Close DOOM completely** if it is running so its files aren't locked.
+3. **Double-click `snapmap-plus.exe`** and press <kbd>Enter</kbd> to confirm.
 
-A few practical notes:
+The installer locates DOOM across your Steam libraries, makes sure the Microsoft Edge WebView2 runtime is installed, registers `snapmapplus://` links for one-click Workshop subscriptions from your browser, and places two files in your DOOM folder: `XINPUT1_4.dll` and `snapmap-plus\snapmap-plus-ui-13954591.dll`.
 
-- **Close DOOM first.** A running game locks the files — the installer detects this and asks you to
-  close it rather than failing cryptically.
-- If auto-detection can't find DOOM (a non-Steam copy, say), run it from a terminal instead and point
-  it at the folder: `snapmap-plus install --doom "C:\path\to\DOOM"`.
-- While Snapmap+ is in **beta**, the installer says "No stable release has been published yet" and
-  installs the newest beta automatically — nothing extra to do.
-- **Already installed?** Double-clicking `snapmap-plus.exe` again shows your installed version, tells you
-  when a newer one is available (press Enter to update), and takes any command — `update`, `changelog`,
-  `uninstall`, `status` — right there, no terminal needed.
-- **Updating later:** run `snapmap-plus update` — it updates both Snapmap+ and `snapmap-plus.exe`
-  itself. You never need to re-download anything from the site.
-- **Coming from the original SnapHak?** If your DOOM folder still has the original (closed-source)
-  SnapHak in it, the installer notices, tells you, and removes its files as part of the install —
-  Snapmap+ fully replaces it, so nothing of the old tool needs to stay behind. Your maps and prefabs
-  carry straight over: they are copied from the old `%USERPROFILE%\snaphak` folder into Snapmap+'s
-  own data folder (`%LOCALAPPDATA%\snapmap-plus`). Your old editor tweaks and custom strings (the
-  `overrides` and `strings` folders of SnapHak and early Snapmap+) become one mod named **My
-  overrides** in your mods list, and those two folders go to the Recycle Bin. Nothing to redo.
-- **Uninstalling:** `snapmap-plus uninstall` restores your DOOM folder to exactly what it was before.
-  Your own Snapmap+ data (`config.json`, prefabs, mods, rawmaps under `%LOCALAPPDATA%\snapmap-plus`) is
-  left untouched.
-- `snapmap-plus help` in a terminal lists everything else: `status`, `changelog`, `version`.
-  `status` and `version` also print your game's identity, the same line the app puts on reports.
+<div class="guide-callout is-note">
+  <p><strong>Code signing and SmartScreen:</strong> <code>snapmap-plus.exe</code> and both DLLs are Authenticode signed via Microsoft Artifact Signing and built from source on GitHub Actions. If Windows SmartScreen prompts on a freshly published release while download reputation settles, click <strong>More info</strong> to confirm the publisher signature, then choose <strong>Run anyway</strong>.</p>
+</div>
 
-What actually lands in your DOOM folder is small: `XINPUT1_4.dll` in the folder itself and one
-`snapmap-plus-ui-*.dll` inside a `snapmap-plus\` subfolder. `snapmap-plus.exe` and both DLLs are
-Authenticode code-signed via Microsoft Artifact Signing and built from source in GitHub Actions
-(if Windows SmartScreen prompts on a newly published build while download reputation settles,
-**More info** confirms the verified publisher signature before **Run anyway**). Everything is checked
-before a single file is touched, and the installer keeps a record so uninstall reverses exactly what
-it placed. Your settings are separate: Snapmap+ creates `%LOCALAPPDATA%\snapmap-plus\config.json` the
-first time it starts, rather than shipping one in the installer.
+### Updating, Migrating & Managing Your Install
 
+Double-clicking `snapmap-plus.exe` again later handles updates and maintenance from one interactive window without needing a terminal:
+
+- **Automatic self-update:** If a newer release exists, `snapmap-plus.exe` updates itself first, relaunches, and lets you press <kbd>Enter</kbd> to update your DOOM folder in one step.
+- **Interactive commands:** At the `snapmap-plus>` prompt (or from PowerShell / Command Prompt), you can run `update`, `changelog`, `status`, `migrate`, `convert`, `uninstall`, or `help`. Pass `--doom "C:\path\to\DOOM"` if your game lives outside Steam's library list, or pass `--beta` to opt into pre-release builds once a stable release is out.
+- **Converting older exports:** Drag and drop an older `.json` or `.zip` map or prefab export straight onto `snapmap-plus.exe` (or run `snapmap-plus convert "<file>"`) to bring it up to the current format.
+- **Upgrading from original SnapHak or pre-1.0 Snapmap+:** The installer removes legacy SnapHak DLLs from `<DOOM>\` and asks before migrating your data. Once confirmed, it backs up untouched originals into `%LOCALAPPDATA%\snapmap-plus\backups\pre-1.0\<timestamp>\`, checks `%LOCALAPPDATA%\open-snaphak` and `%USERPROFILE%\snaphak`, packs earlier `overrides` and `strings` into `mods\my-overrides\`, moves `rawmap.json` into `rawmaps\`, folds `pinned.json` favorites into `config.json`, and writes converted copies of older modded native saves to `rawmaps\Updated saves\`.
+- **Uninstalling:** Run `snapmap-plus uninstall` to restore your DOOM directory to pure vanilla (putting back any third-party proxy DLL it backed up). Your personal data folder is left untouched.
+
+All of your settings, mods, prefabs, and backups live together under **`%LOCALAPPDATA%\snapmap-plus\`**:
+
+| Path | What lives there |
+|---|---|
+| `config.json` | Your Studio theme, selection sync mode, pinned **Assets** favorites, and remembered folder paths. |
+| `mods\` | Local mod folders you installed or built yourself (plus `snapmap-plus.json` subscription and claim records). |
+| `workshop\` | Mods you subscribed to on the Mod Workshop (`workshop\<id>\`), updated automatically when you click **Update**. |
+| `prefabs\` | Your saved Object and Module prefabs, organized in folders. |
+| `rawmaps\` | Default `rawmap.json` / `rawmap.zip` exports and `Updated saves\` from pre-1.0 migrations. |
+| `publishing\` | This PC's cryptographic publishing identity (back it up to a `.snapmap-plus-key` file in **Settings**). |
+| `cache\` | Downloaded mod units from community maps you played (`cache\content\`), engine-ready served files, and the WebView2 profile. |
+| `backups\` | Pre-1.0 migration backups (`backups\pre-1.0\`) and any replaced third-party DLL backup (`backups\installer\`). |
 
 ---
 
-## Opening Snapmap+
+## Playing Modded Maps & Using the Workshop
 
-**Either renderer works — you don't have to pick one.** DOOM 2016 ships two executables built from the
-same source, `DOOMx64vk.exe` (Vulkan) and `DOOMx64.exe` (OpenGL), and switches between them by relaunching
-itself, so one Steam launch can land you in either. Snapmap+ installs once and loads into whichever
-executable is actually running. Nothing to configure.
+If you installed Snapmap+ just to play custom levels with friends or grab new demons and props for the editor, you don't need to touch a single configuration file.
 
-The renderer lives in the `r_renderAPI` cvar (`0` is OpenGL, `1` is Vulkan), stored in
-`%USERPROFILE%\Saved Games\id Software\DOOM\base\DOOMConfig.local`. Changing it is what makes DOOM restart
-into the other executable — useful to know if you're chasing a graphics problem, but not something Snapmap+
-asks you to touch. OpenGL support is new: it is proven against the shipped OpenGL executable in our tests,
-so if you see Snapmap+ behave differently there than under Vulkan, that's worth reporting.
+### Playing a Modded Map
 
-Once installed, open a SnapMap in editor mode. A second window — the Snapmap+ panel — will appear
-alongside the DOOM window; you'll need to switch windows (Alt+Tab) to see it, since it doesn't overlay
-the game.
+Published maps that require Snapmap+ carry the **`mods`** search tag in DOOM's browser and start their description with `Needs Snapmap+: snapmapplus.com`.
 
-**Set DOOM's display mode to Windowed or Borderless while you're editing with Snapmap+ — avoid true
-Fullscreen.** Snapmap+'s panel is a separate OS window, and switching away from a truly-fullscreen DOOM
-window to look at it can crash the game. Borderless and Windowed don't have that problem.
+Press **Play** on any modded map and Snapmap+ downloads the exact files the map's author published automatically in the background. DOOM's loading line shows the progress (`Getting this map's mod content...`), and the match starts as soon as the files arrive. In a co-op lobby, everyone stays in the lobby while missing files download, and the host's match begins once all players have the content.
 
-### The window
+Downloaded map content goes into `cache\content\` rather than your `mods\` or `workshop\` folders, so playing someone else's map never alters your own editor Toybox or overwrites mods you have installed.
 
-Snapmap+'s panel has five tabs — **Assets**, **Entities**, **Timelines**, **Prefabs**, and **Mods** — and a couple
-of controls that stay visible no matter which tab you're on:
+<figure class="guide-shot">
+  <img src="/images/mods-spider-mastermind.jpg" alt="Fighting a modded Spider Mastermind boss inside a SnapMap arena during Play" loading="lazy">
+  <figcaption>A modded Spider Mastermind boss arena running in SnapMap Play after an automatic background unit download.</figcaption>
+</figure>
 
-![Snapmap+ full window: title bar, tabs, Camera Origin, View menu](/images/window-tour-dark.png)
+<div class="guide-callout is-tip">
+  <p><strong>Cache and script controls:</strong> When you open the SnapMap editor, Studio's <strong>Settings &gt; Mods</strong> page lets you click <strong>Clear cache</strong> anytime to free disk space from online maps you played (while keeping files needed by your saved maps and prefabs). That same page also holds <strong>Play maps whose mods include scripts</strong>, which is on by default.</p>
+</div>
 
-**View → Light Theme / Dark Theme** switches the panel's whole color scheme. It doesn't follow your
-system theme automatically — pick whichever you prefer. Snapmap+ remembers the choice and applies it
-before the window first appears on later launches, so a saved dark theme does not flash light while
-loading.
+### Using the Workshop
 
-`config.json` is safe to leave alone. If you deliberately delete it, Snapmap+ treats that as **Reset
-preferences** and recreates the default light setting, Show Hidden off and Entity selection mode off on the
-next startup. If the file is damaged, Snapmap+ keeps a timestamped `.corrupt.json` backup, restores defaults,
-and tells you once. If it cannot save a window setting, that setting still works for the current session and
-the window explains that it was not remembered. Updates, uninstall, and reinstall preserve the file.
+Subscribing to a mod on the Workshop adds its demons, weapons, props, or modules directly to your own SnapMap editor Toybox. You can subscribe either from your web browser or inside Studio:
 
-The **status bar** along the bottom stays visible on every tab too:
+<div class="guide-cards">
+  <div class="guide-card">
+    <h4>On the Website (<code>/workshop</code>)</h4>
+    <p>Visit <a href="/workshop">snapmapplus.com/workshop</a> to browse packs without launching DOOM. Click <strong>Subscribe in Snapmap+</strong> and confirm the Windows prompt to add a mod immediately, or sign in so your subscriptions sync across every PC you link.</p>
+  </div>
+  <div class="guide-card">
+    <h4>Inside Studio (<code>Mods &gt; Workshop</code>)</h4>
+    <p>Open any map in the SnapMap editor, switch to the <strong>Mods</strong> tab in Studio, and click the package-shaped <strong>Workshop</strong> icon in the panel header to browse, subscribe, and update in place.</p>
+  </div>
+</div>
 
-![Status bar: connection dot and version, Selected count, X/Y/Z camera fields, Lock position, Updated stamp, help icon](/images/status-bar-dark.png)
+<figure class="guide-shot">
+  <img src="/images/mods-workshop-modal-dark.png" alt="The Mod Workshop window in Snapmap+ Studio showing Browse, Subscribed, and This PC tabs" loading="lazy">
+  <figcaption>The in-app <strong>Workshop</strong> window opened from the <strong>Mods</strong> tab header.</figcaption>
+</figure>
 
-- The green dot plus version string on the left confirms Snapmap+ is connected and tells you which
-  build you're running.
-- **Selected** shows how many entities are currently selected.
-- **X / Y / Z** is your editor camera's live position, and updates continuously while you move around —
-  handy for finding coordinates to paste into a property. Check **Lock position** to pin the fields (and
-  the camera) in place instead of tracking your movement live; editing a locked field's value moves the
-  camera there.
-- **Updated** (far right) is a live timestamp of the last change Snapmap+ picked up from the map.
-- The **?** icon next to it opens the feedback dialog — see [Reporting Bugs and Requesting
-  Features](#reporting-bugs-and-requesting-features).
+Inside the **Workshop** window, three tabs handle everything:
+
+- **Browse:** Search by keyword or filter by category tags, click any mod card to view all tags and step through its 16:9 screenshot gallery with <kbd>Left</kbd> and <kbd>Right</kbd>, and click **Subscribe**. New subscriptions download automatically into `workshop\<id>\`.
+- **Subscribed:** Snapmap+ checks for updates in the background and places a blue dot on the Workshop button when a new release is out. Click **Update** whenever you're ready to grab changed files (if you are currently in Play or a lobby, the swap waits safely until you return to the editor or menus). Open the **`...`** (**More**) menu on a row to **Make my own copy** or **Unsubscribe...**, and check **Your published maps** at the bottom to see if any map you published still pins an older release.
+- **This PC:** Click **Link this PC** to generate an 8-character code for [snapmapplus.com/link](/link). Linking connects your desktop install to your web account so browser subscriptions follow you automatically.
+
+If you also keep a folder for the same mod in `mods\`, Studio notes **Local copy in mods** and gives your local folder priority over the Workshop download. Want to build your own mod pack or publish one to the Workshop? Head over to the [Modding Guide](/guides/modding).
 
 ---
 
-## The Entities Tab
+## Opening Snapmap+ & the Studio Window
 
-![Entities tab: list populated, one row selected](/images/entities-tab-dark.png)
+Open any map in DOOM's SnapMap editor and the **Snapmap+ Studio** window opens automatically beside the game. Use <kbd>Alt</kbd>+<kbd>Tab</kbd> (or place it on a second monitor) to work in it. Studio hides itself whenever you enter Play, menus, or lobbies so it stays out of your way during combat, and closes automatically when you leave the SnapMap editor.
 
-The Entities tab lists every entity placed in your map, by its **reference ID** and, if you've given it
-one, its display name. The list keeps itself up to date automatically as you edit — **Refresh** is there
-if you ever want to force an immediate re-sync yourself.
+<div class="guide-callout is-warn">
+  <p><strong>Use Windowed or Borderless display mode:</strong> Set DOOM's video display mode to <strong>Windowed</strong> or <strong>Borderless</strong> before switching to Studio. <kbd>Alt</kbd>+<kbd>Tab</kbd>bing out of exclusive <strong>Fullscreen</strong> DOOM can crash the game.</p>
+</div>
 
-- **Filter entities...** narrows the list by typing part of an ID or name.
-- **Show hidden** reveals the entities that exist in every map by default (the built-in filters like "any
-  player" / "any AI", etc.) — left unchecked, those are hidden so the list stays focused on what you
-  actually placed. Snapmap+ remembers the choice.
-- **Follow selection** makes the list track whatever you have selected in the SnapMap 3D editor — select
-  something in-game, and its row (and the Entity State panel) update to match. Turn it off if you'd
-  rather browse the list independently of what's selected in-game.
-- **Select in 3D** — the reverse direction: selecting a row (or rows) here also selects the matching
-  entity in the SnapMap 3D editor.
-- **Browse assets...** opens the [Assets tab](#the-assets-tab) as a modal, scoped to whichever entity is
-  currently selected — a shortcut for retexturing or reassigning a model/sound without switching tabs.
+<figure class="guide-shot">
+  <img src="/images/window-tour-dark.png" alt="Snapmap+ Studio window showing the File, Map, and Settings menu bar, the five main tabs, and the Settings modal" loading="lazy">
+  <figcaption>The Studio menu bar (<strong>File</strong>, <strong>Map</strong>, <strong>Settings</strong>), the five workspace tabs, and the searchable <strong>Settings</strong> dialog.</figcaption>
+</figure>
 
-Follow Selection and Select in 3D are opposite directions of one mode, so they cannot be enabled together.
-Snapmap+ remembers the direction you choose (or that both are off) for the next launch.
+### Menus & Settings
 
-- **Deselect** clears whatever's selected in the 3D editor. Occasionally clicking off an object in-game
-  doesn't fully deselect it — this button is a reliable way to force it.
+The top menu bar stays accessible from every tab, alongside **Minimize** and **Maximize / Restore** on the right:
 
-Right-clicking one or more selected rows gives you:
+- **File:** **Load Rawmap...**, **Save Rawmap**, and **Save Rawmap As...** for JSON and `.zip` map backups (see [Rawmaps](#rawmaps)).
+- **Map:** **Bake Navmesh** (hovering shows whether your custom AI navigation is up to date or stale) and **Installed Mods (N)** (opens the active map's mod summary, conflict choices, and player compatibility window).
+- **Settings:** Opens a searchable two-column preferences dialog (**Filter settings...** narrows all categories at once; **Reset defaults**, **Revert**, and **Apply** sit at the bottom):
+  1. **Editor:** Switch **Appearance** between **Light** and **Dark** (applied before the window first paints so dark mode never flashes white on startup) and toggle **Navigation** preferences (**Custom navigation**, **Navigation preview**, **Keep navigation on save**).
+  2. **Map:** Per-map toggles for **Unlock View Distance** and **Unlock Map Bounds**, plus any map settings declared by mods active in the open map.
+  3. **Mods:** Toggle **Play maps whose mods include scripts**, open your **Mods folder** in Explorer (**Open folder**), or sweep unpinned downloaded map files from **Map content cache** (**Clear cache**).
+  4. **Workshop & Publishing:** View **This PC** link status (**Link this PC...**) and manage your **Publishing key** (**Save backup...** and **Restore...** for your `.snapmap-plus-key` ownership file).
+  5. **Rawmaps:** View your active rawmap save path, **Choose Path...**, or click **Reset to Default**.
 
-- **Copy ID** — copies the reference ID(s) to your clipboard, for pasting into another entity's property
-  (e.g. a `targets` list — see [Targets and Logic Signaling](#targets-and-logic-signaling)).
-- **Delete** — deletes the entity(ies) exactly as pressing Delete in the 3D editor would, following
-  the same rules: objects the editor protects and room doors or caps are not deleted, and Ctrl+Z
-  undoes it like any other delete. A message says what was deleted, or why nothing was.
-- **Push to stack 0** — adds the entity(ies) to SnapStack's scratch stack 0 (see
-  [SnapStack](#snapstack-bulk-editing)).
-- **Clear stack 0** — empties stack 0 out, regardless of what's currently selected.
+Preferences save to `%LOCALAPPDATA%\snapmap-plus\config.json` and carry across updates and reinstalls. Deleting `config.json` resets preferences cleanly on next launch; if the file is ever damaged, Snapmap+ saves a `.corrupt.json` backup and restores defaults automatically.
 
-**Fly to entity:** select one entity and press the crosshair button beside **Revert**, or right-click
-the row and choose **Fly to entity**. Snapmap+ switches the editor to Object mode if you are in
-Blueprint and moves the camera in front of the entity with the cursor resting on it, so you can grab it
-or open its properties right away. The camera drops to the floor beneath you as it does after Tab; if
-you had **Lock position** on, it is released first.
+### Tabs & Status Bar
 
-Entities that ship as part of the map's module (rather than ones you placed yourself) also show up in
-this list — editing or deleting those isn't permanent; they reset the next time the map reloads. If you
-need one gone for good, deleting it directly won't stick — instead, signal it (via a `targets` list, or a
-Timeline) to a Remove node/command.
+Studio organizes your map workspace into five tabs from left to right: **Assets**, **Entities** (the default startup tab), **Timelines**, **Prefabs**, and **Mods**. Drag any vertical splitter between panes to resize it, or double-click the splitter to snap back to its default width.
+
+<figure class="guide-shot">
+  <img src="/images/status-bar-dark.png" alt="Snapmap+ Studio status bar showing connection status, Selected count, X Y Z camera coordinates, Lock position, and help button" loading="lazy">
+  <figcaption>The bottom status bar tracks connection status, selection count, live editable camera coordinates, and the <strong>?</strong> feedback button.</figcaption>
+</figure>
+
+Along the bottom edge, the status bar stays live across every tab:
+
+- **Connection dot & version:** A green dot beside `Snapmap+ <version>` confirms Studio is connected to the live editor.
+- **Selected:** Shows how many entities are currently selected.
+- **X / Y / Z & Lock position:** Displays your editor camera's live world coordinates. Type a number into **X**, **Y**, or **Z** and press <kbd>Enter</kbd> to teleport your editor camera straight to that spot (even without locking first), or check **Lock position** to pin the camera in place.
+- **`?` (Send feedback):** Opens the built-in bug report and feature suggestion dialog without leaving DOOM.
 
 ---
 
-## The Entity State Panel
+## Built-In Capabilities Inside DOOM's Editor
 
-Selecting an entity (in the list, or in-game with Follow Selection on) opens its **Entity State** panel
-on the right.
+Several Snapmap+ improvements work directly inside DOOM's own SnapMap menus and 3D viewport without switching to the Studio window. Beyond the building tools below, Snapmap+ also enables <kbd>Ctrl</kbd>+<kbd>C</kbd> and <kbd>Ctrl</kbd>+<kbd>V</kbd> clipboard copy-paste inside DOOM's own text and number property fields (including multiline datapad messages) and removes startup resource-preload waits so DOOM reaches the SnapMap hub in roughly 20 seconds.
 
-![Entity State panel with an entity loaded](/images/entity-state-panel-dark.png)
+### Placing Objects Anywhere
 
-- **ID** — the entity's reference ID, read-only, with a **Copy** button.
-- **Inherit** and **Classname** — together, these determine what *kind* of entity this is (see
-  [Reclassing an Entity](#reclassing-an-entity)). Each has a dropdown of known values, but you can also
-  type a value that isn't listed.
-- **Displayname** — the name shown in the SnapMap editor and in the Entities list (not shown to players
-  in-game). Editing it here bypasses the editor's character limit, and works even on entities the stock
-  editor won't let you rename (filters, for instance).
-- **Decl Text** — the entity's full underlying declaration, in the format described in
-  [Understanding the Decl Format](#understanding-the-decl-format). This is the same data the Properties
-  menu edits a slice of — here you see and can edit all of it. Syntax is colorized as you type, and
-  anything the checker flags (an unknown property, a value that doesn't look like the type it expects, an
-  enum value outside the known set) shows up as an underline plus a count in the corner — **hover a
-  warning to jump to it**. A count of "no problems" doesn't guarantee the map will load — the checker
-  catches likely mistakes, it doesn't validate everything the engine does.
-- **Focus mode** (the expand icon next to the problem count) — expands the decl editor to fill the
-  window, hiding the fields above and below it, for distraction-free editing of a long decl. Save,
-  Revert, and the problem count stay right there next to the toggle; press **Esc** or click the icon
-  again to leave.
-- **Save to Decl** — commits your edits (**Ctrl+S** works as a shortcut while the decl editor has focus).
-  Most visual changes won't appear in the 3D editor until you reload the map (copy-pasting the entity, or
-  playing the map, will reflect the change immediately even without a reload). **You still need to save
-  the map itself from SnapMap's own menu** — Save to Decl only writes the change into the in-memory map
-  the editor is holding.
-- **Revert** — discards your unsaved edits, reloading the entity's last-saved state.
-- **Inherit / Class Descriptions** (collapsible, below the editor) — a short description of what the
-  current inherit and classname actually are, when Snapmap+ has one on file.
+<div class="guide-compat-row">
+  <span class="guide-compat is-vanilla">Plays in vanilla &amp; console SnapMap</span>
+</div>
 
-![Focus mode active: decl editor filling the window](/images/focus-mode-dark.png)
+In stock SnapMap, demons, player starts, encounter spawners, AI path and combat points, item hints, and pickups turn red and refuse placement unless they touch a floor. With Snapmap+ active, they stay green in open air so you can place or move them anywhere inside a room in Object Mode.
+
+Pressing <kbd>Z</kbd> (**Drop to Floor**) still drops a held object straight down to the surface below, and normal overlap and inside-module bounds checks still apply. Because the map file only stores each object's coordinates, maps with mid-air placements open normally on vanilla PCs and consoles (in Play, a floating player start spawns the player on the floor beneath it, and floating demons drop to the floor once active).
+
+### The *Custom Toybox Tab & Player Skin Node
+
+Open Object Mode's **Create** menu and you'll find a **`*Custom`** category first in the list, served directly from memory:
+
+- **Lift** (`Plays in vanilla & console SnapMap`): A ready-to-use vertical `idMover` platform.
+- **Timeline** (`Plays in vanilla & console SnapMap`): A scriptable timeline entity ready to wire and open in the [Timelines tab](#the-timelines-tab).
+- **Player Skin** (`Requires Snapmap+ on PC`): A logic node that swaps first-person weapon hands and third-person armor on one player or the whole lobby.
+- **Unknown** (`Plays in vanilla & console SnapMap` when reclassed to a stock class): A blank `snapmaps/unknown` entity drawn as an editor-only wireframe box until you assign a model or [reclass it](#reclassing-targets-sh_target_any).
+
+<figure class="guide-shot">
+  <img src="/images/custom-palette-tab.jpg" alt="DOOM's Object Mode Create menu showing the *Custom Toybox tab with Unknown, Lift, Timeline, and Player Skin" loading="lazy">
+  <figcaption>The built-in <strong>*Custom</strong> Toybox tab in DOOM's Create menu: <strong>Unknown</strong>, <strong>Lift</strong>, <strong>Timeline</strong>, and <strong>Player Skin</strong>.</figcaption>
+</figure>
+
+#### Using the Player Skin Node
+
+<div class="guide-compat-row">
+  <span class="guide-compat is-plus">Requires Snapmap+ on PC</span>
+</div>
+
+Drop a **Player Skin** node from **`*Custom`** and open its properties in DOOM (or in Studio's **Entities > Properties** subtab):
+
+- **Skin:** Includes **Default Armor**, **Bare Hands**, and the campaign **Praetor Suit** out of the box, plus any skin provided by an installed mod. Picking a skin from a mod automatically slices just that skin into your map without needing **Use in this map**.
+- **Apply On Spawn:** Applies the chosen skin on initial spawn and on every respawn (if several nodes have **Apply On Spawn** enabled, the last node in map order wins).
+
+Each skin swap updates first-person weapon hands and third-person bodies together across Glory Kills, chainsaw syncs, custom cameras, and co-op teammate views, while hiding the local player's own helmet during first-person sync animations so the camera never clips inside the visor.
+
+<figure class="guide-shot">
+  <img src="/images/player-skin-ingame.jpg" alt="In-game Player Skin logic node properties and inputs inside DOOM's SnapMap editor" loading="lazy">
+  <figcaption>Configuring a <strong>Player Skin</strong> node's <strong>Skin</strong>, <strong>Apply On Spawn</strong>, and logic wires directly inside DOOM.</figcaption>
+</figure>
+
+<div class="guide-cards">
+  <div class="guide-card">
+    <h4><code>Apply</code> (Input)</h4>
+    <p>Changes only the activating player. Wire triggers, switches, or a <strong>Player Iterator</strong> into <strong>Apply</strong> when different players in 4-player co-op should wear different skins.</p>
+  </div>
+  <div class="guide-card">
+    <h4><code>Apply to All Players</code> (Input)</h4>
+    <p>Applies the skin to every player in the match, even when triggered by signals with no player activator such as <strong>On Map Started</strong> or a timer.</p>
+  </div>
+  <div class="guide-card">
+    <h4><code>Reset to Default</code> (Input)</h4>
+    <p>Restores stock <strong>Default Armor</strong> on the activating player.</p>
+  </div>
+  <div class="guide-card">
+    <h4><code>On Applied</code> (Output)</h4>
+    <p>Fires as soon as the skin change succeeds and forwards the activating player to the next node in your chain.</p>
+  </div>
+</div>
+
+<div class="guide-callout is-tip">
+  <p><strong>Mid-mission Praetor suit-up:</strong> Place one <strong>Player Skin</strong> node set to <strong>Bare Hands</strong> with <strong>Apply On Spawn</strong> turned on, then wire an armor pedestal trigger's <strong>On Used</strong> output into a second <strong>Player Skin</strong> node set to <strong>Praetor Suit</strong> &gt; <strong>Apply</strong>.</p>
+</div>
+
+### Resizing Grid Rooms
+
+<div class="guide-compat-row">
+  <span class="guide-compat is-plus">Requires Snapmap+ on PC</span>
+</div>
+
+Highlight any **Classic Grid Room** or **Modern Grid Room** in Blueprint or Object Mode and press <kbd>X</kbd> to open **Module Properties**, where **Grid Room Size** exposes independent X, Y, and Z dimensions (you can also run `sh_gridsize <x> <y> <z>` in the console).
+
+| Grid Room Type | Default X / Y / Z | Minimum X / Y / Z | Maximum X / Y / Z |
+|---|---|---|---|
+| **Classic Grid Room** | `2560 / 2560 / 2048` | `416 / 416 / 304` | Up to world bounds (`+/-16,000` native, `+/-32,671` unlocked) and neighboring rooms |
+| **Modern Grid Room** | `5120 / 5120 / 3392` | `864 / 272 / 432` | Up to world bounds (`+/-16,000` native, `+/-32,671` unlocked) and neighboring rooms |
+
+Resizing a room keeps everything around it coherent:
+
+- **Doors, branches & lighting:** Doorways keep their standard frame size, connected room branches shift automatically to stay joined, and built-in fill lights, ceiling lights, light probes, and flying-demon volumes scale proportionally across the room without altering brightness or color. Placed objects keep their room-local positions (check props near walls after shrinking a room).
+- **Giant rooms & tall ceilings:** DOOM normally hangs on load past 8,192 world-area culling cells (`512 x 512` units). Snapmap+ counts areas before Play and steps oversized maps up to the smallest coarser cell size (`1024`, `2048`, and so on) that fits, warning you in the editor (`Map Too Large`) if a room exceeds even the coarsest grid. Pressing <kbd>Tab</kbd> from Blueprint also traces across the full `66,048`-unit map height so you land cleanly on the floor of tall rooms instead of getting stuck near the roof.
+- **Clear clamp feedback:** If a connected neighbor or world bound stops an axis from growing further, the panel applies the largest size that fits and shows a toast naming the axis, the limiting module, and the coordinate it hit.
+
+To return a map with resized rooms to vanilla compatibility, restore every Grid Room to its default dimensions, remove any other Snapmap+-only features, and save the map.
+
+### Map Bounds and Blueprint Zoom
+
+Snapmap+ adds a third category tab, **SNAPMAP+ MOD SETTINGS**, to DOOM's **Settings > Properties** screen (click the third diamond at the top or press <kbd>Q</kbd> / <kbd>E</kbd>; the same toggles also appear in Studio under **Settings > Map**). Choose **Apply**, then save your map to keep changes.
+
+<figure class="guide-shot">
+  <img src="/images/ingame-mod-settings.jpg" alt="DOOM's Settings > Properties panel open to the SNAPMAP+ MOD SETTINGS tab showing Unlock View Distance and Unlock Map Bounds" loading="lazy">
+  <figcaption>Per-map toggles on DOOM's <strong>Settings &gt; Properties &gt; SNAPMAP+ MOD SETTINGS</strong> tab.</figcaption>
+</figure>
+
+- **Unlock Map Bounds** (`Requires Snapmap+ on PC` when modules sit past `+/-16,000`): Expands the buildable map cube from `+/-16,000` units to **`+/-32,671` game units** (the engine's signed 16-bit collision and navigation ceiling) and scales Blueprint floors from `+/-25` to **`+/-52`**. The setting is stored inside the map's `"snapmap-plus"` data section rather than a Toybox variable. Unmodified DOOM rechecks room bounds against `16,000` on load, so players need Snapmap+ whenever any module extends into the wider space.
+- **Blueprint Camera Zoom** (`Plays in vanilla & console SnapMap`): Raises Blueprint's zoom-out ceiling by `2.75x` on every map (`44,000` units above native maps, `~90,000` with unlocked bounds), enlarges the editor's fog-free box so the overview never turns blue, and extends module hover/pick range so you can see and grab modules across the entire grid. This is a local editor convenience and writes nothing to your map.
+
+### Unlock View Distance
+
+<div class="guide-compat-row">
+  <span class="guide-compat is-vanilla">Plays in vanilla &amp; console SnapMap</span>
+</div>
+
+Toggle **Unlock View Distance** on **SNAPMAP+ MOD SETTINGS** (or Studio **Settings > Map**), click **Apply**, and save your map:
+
+- **Off (default):** Uses DOOM's unmodified far-clip distances (`8,192` units in Play on a Default room, `60,000` in the editor darkening past `32,000`, or each Environment FX's own clip distance).
+- **On:** Pushes the far clip plane to **`200,000` game units** (the highest value the engine accepts) across Object Mode, Blueprint, and Play on both Vulkan and OpenGL. In Object Mode, it also clears the **Default** room's built-in distance fog so far walls stay crisp while you build.
+
+Turning **Unlock View Distance** on never strips your map's atmosphere: authored Environment FX fog, lighting, color grading, and **Set Environment** / **Player Set Environment** logic nodes all work exactly as DOOM draws them in previews and Play. Because the toggle lives in the map's `"snapmap-plus"` section (and disappears completely when turned back off), vanilla and console players can still load the map normally at stock view distance.
+
+### AI Navigation on Blocking Boxes
+
+<div class="guide-compat-row">
+  <span class="guide-compat is-plus">Requires Snapmap+ on PC</span>
+</div>
+
+Tick both **AI Navigation** and **Block Demons** on any Blocking Box (including default-sized boxes, rotated ramps and slopes, staircases, and overhanging bridges) to turn its exposed top or sloped faces into real demon pathfinding surfaces. For walls or barricades demons should route around rather than climb onto, keep **Block Demons** on and leave **AI Navigation** off.
+
+<figure class="guide-shot">
+  <img src="/images/ingame-navmesh-preview.jpg" alt="Green AI Navigation preview mesh drawn across stacked and rotated Blocking Boxes inside DOOM's SnapMap editor" loading="lazy">
+  <figcaption>Custom <strong>AI Navigation</strong> baked across rotated ramps and platforms, previewed in green inside Object Mode.</figcaption>
+</figure>
+
+- **Baking & automatic caching:** Trigger a bake anytime from DOOM's Start menu with **Build Navmesh** (right between **Save As** and **Play**) or from Studio via **Map > Bake Navmesh**. Snapmap+ bakes all three demon hull classes (`monster48`, `monster96`, `monster128`), cuts room floors around low boxes, places climb links roughly every 192 units along open edges, and updates the faint green placement grid when you hold a demon so you can see that demon's true clearance. Entering Play automatically re-bakes only the rooms whose boxes changed and reuses cached bakes for untouched rooms.
+- **Reading the preview overlay:** **Green** outlines show walkable `monster48` surfaces (keep wider landings and corners for large `monster96` and `monster128` demons like Hell Knights, Mancubi, or Barons). **Amber** marks boxes that shed extra jump links or were left out to stay inside engine per-room route limits, and **red** marks an area conflict.
+- **Controls & diagnostics:** Toggle **Custom navigation**, **Navigation preview**, and **Keep navigation on save** in **Settings > Editor > Navigation**, or run `sh_navmesh` in the console (<kbd>~</kbd>) to see per-room demon counts and why a shaded staircase face skipped a floor climb (`blocked` by an overhang or `inside` another step).
 
 ---
 
-## Understanding the Decl Format
+## The Assets Tab & 3D World Explorer
 
-The Decl Text editor uses the same syntax the engine itself uses to store entities, so it's worth
-learning the shape of it before you start editing.
+### Browsing & Filtering DOOM's Archives
 
-A property is written as `propertyName = value;` on its own line — the semicolon matters; a missing one
-can produce an error when the map loads. A value that's text (a file path, an entity ID) needs quotes:
+The **Assets** tab gives you a fast two-pane browser over every resource inside your installed DOOM archives, pairing a virtualized folder tree on the left with the interactive **Asset Workbench** and resizable **Inspector** drawer on the right. (To inspect files belonging to an installed mod rather than stock DOOM archives, use **Mods > Files**.)
 
-```
-propertyName = "some/file/path";
-```
+<figure class="guide-shot">
+  <img src="/images/assets-browser-overview-dark.png" alt="Snapmap+ Studio Assets tab showing the categorized archive tree, 3D Asset Workbench preview, and Inspector drawer" loading="lazy">
+  <figcaption>The two-pane <strong>Assets</strong> tab: 45 archive categories and <strong>Favorites</strong> on the left, the live <strong>Asset Workbench</strong> in the center, and the <strong>Inspector</strong> drawer on the right.</figcaption>
+</figure>
 
-Many properties are themselves a nested group of sub-properties, wrapped in braces:
+- **Favorites & 45 categories:** Click the star icon on any asset row or header to pin it to **Favorites** at the top of the tree. Below Favorites sit **21 top-level visual/audio categories** (Materials, Models, Modules, Sounds, FX, Particles, Brush models, Clip models, Images, Decal atlases, Lights, SWF / Flash, Animations, Environments, Skins, Ribbons, Flares, Electric bolts, Icons, Fonts, Videos) followed by **Gameplay & Logic** with **24 categories** (including **Entity defs**, **Editor defs**, Weapons, Projectiles, Perks, Encounters, and Gore).
+- **Search & funnel filters:** Type in **Filter assets...** to search across open or loaded catalogs. Click the funnel icon to filter by archive source (**All**, **SnapMap**, or **Campaign**) or toggle **Cross-platform textures** (the 224 megatexture tiles verified to look identical on PC, Xbox, and PlayStation). When a single entity is selected, toggle **Matches selection** to show only categories and favorites that entity's class can accept.
 
-```
-scale = {
-    x = 64;
-    y = 64;
-    z = 64;
-}
-```
+<div class="guide-callout is-note">
+  <p><strong>SnapMap vs. Campaign badges:</strong> Assets from <code>SnapMap</code> archives (and the 224 cross-platform textures) keep your map 100% vanilla-compatible. Assets badged <code>Campaign</code> require Snapmap+ on PC, though players download zero mod files because Snapmap+ reads them straight from each player's DOOM installation.</p>
+</div>
 
-Nesting can go arbitrarily deep — indentation is optional, but keeping it consistent makes it much
-easier to keep track of which brace closes which. If your braces don't balance (a `{` with no matching
-`}`, or vice versa), the map will fail to load. Everything for the entity needs to sit inside the
-outermost `edit { ... }` block. If you accidentally duplicate a property, only the last copy of it
-survives a save.
+### Previewing, Applying & Placing Assets
 
-Some properties are **lists**, using a slightly different shape:
+Selecting an asset mounts one of seven interactive Workbench stages decoded live from DOOM's megatextures, models, and Wwise banks:
 
-```
-renderModels = {
-    num = 3;
-    item[0] = "models/mapobjects/snapmaps/box_trigger.lwo";
-    item[1] = "models/mapobjects/snapmaps/dynamic_block_solid.lwo";
-    item[2] = "models/mapobjects/snapmaps/dynamic_block_textured.lwo";
-}
-```
+<div class="guide-cards">
+  <div class="guide-card">
+    <h4>Materials, Images &amp; Decals</h4>
+    <p>Inspect 2D tiles, 3D boxes/spheres, or your <strong>Selected Mesh</strong> across Lit and individual PBR channels. Apply via <strong>Custom Material</strong> (with automatic hotspot panel tiling on Blocking Volumes and <strong>Use hotspot tiling</strong>) or <strong>Virtual Mapping</strong> (<strong>Tile every</strong>, <strong>Bloom mask</strong>, UV drag), or place as an aspect-sized <strong>Blocking volume</strong> or <strong>Projected decal</strong>.</p>
+  </div>
+  <div class="guide-card">
+    <h4>Models, Modules &amp; Brush/Clip</h4>
+    <p>Orbit in 3D with <strong>Textured</strong>, <strong>Wireframe</strong>, <strong>Collision</strong>, <strong>Explode Pieces</strong>, and animation playback. Test skins or <strong>Try material...</strong> live before applying, toggle <strong>Center on cursor</strong> for off-origin pieces, or place whole <strong>Modules</strong> as <strong>Solid object</strong>, <strong>Geometry only</strong>, or <strong>Module (Blueprint)</strong>.</p>
+  </div>
+  <div class="guide-card">
+    <h4>Sounds, Lights, FX &amp; Environments</h4>
+    <p>Scrub audio waveforms or click <strong>Play in game</strong> (placing <strong>2D</strong>, <strong>3D</strong>, or <strong>Roomtone</strong> speakers); preview light projection cookies (<strong>Point light</strong> or <strong>Spotlight</strong>); orbit simulated <strong>FX</strong> and <strong>Particles</strong>; and compare <strong>Environments</strong> side by side in <strong>Corridor</strong> or <strong>Arena</strong> scenes.</p>
+  </div>
+  <div class="guide-card">
+    <h4>Media &amp; Placeable Entity Defs</h4>
+    <p>Preview <strong>Icons</strong>, <strong>Fonts</strong> (with a live type-tester), <strong>SWF / Flash</strong> timelines, and muted Bink <strong>Videos</strong>. Under <strong>Gameplay &amp; Logic &gt; Entity defs</strong>, pick any SnapMap or Campaign entity definition to drop it into your map with its 3D preview or write it into an entity's <strong>Inherits</strong> field.</p>
+  </div>
+</div>
 
-`item[N]` entries are the list's contents, numbered from 0; `num` is the count. **Keep `num` accurate** —
-too low, and Save to Decl will silently drop the out-of-range items; too high, and the game can crash
-when you try to play the map. You can freely add or remove items as long as you keep `num` matching.
+At the bottom of the **Inspector** drawer, the primary action button adapts to your editor selection: **Apply to `<entity>`** writes the asset onto your selected entity immediately (or explains any class restriction right above the button), while **Place in map** puts a fresh entity carrying that asset straight onto your 3D cursor in Object Mode. The header **Export** menu extracts `.glb`/`.obj` models, `.png` PBR channels, `.wav` audio, and `.decl` files for external modding; see the [Modding Guide](/guides/modding).
 
-A couple of things to keep in mind while editing:
+### Exploring Campaign Worlds (Explorer Mode)
 
-- Most visual changes won't show up in the 3D editor until you reload the map, copy-paste the entity,
-  or play the map — the underlying data is correct immediately, the editor's live view just doesn't
-  refresh itself.
-- Custom materials specifically don't preview in the editor at all except on Blocking Volumes — you'll
-  need to play the map to see how one actually looks, or temporarily apply it to a Blocking Volume if
-  you want an in-editor preview.
+<div class="guide-compat-row">
+  <span class="guide-compat is-plus">Requires Snapmap+ on PC (saves extracted pieces into a local mod)</span>
+</div>
+
+Want a specific catwalk, rock formation, doorway, or prop cluster from DOOM's single-player campaign? Open **Assets > Brush models**, select any Campaign `*/_world.bmodel` level, and click **Explore** on the 3D toolbar to stream the whole campaign level in 3D and slice geometry straight into your SnapMap.
+
+<figure class="guide-shot">
+  <img src="/images/assets-world-explorer-dark.png" alt="World Explorer Mode in Snapmap+ Studio isolating a prop inside a DOOM Campaign level with the Inspect drawer open" loading="lazy">
+  <figcaption>Flying through a Campaign <code>_world.bmodel</code> in <strong>Explorer Mode</strong>, selecting geometry, and clicking <strong>Place in map</strong>.</figcaption>
+</figure>
+
+<div class="guide-cards">
+  <div class="guide-card">
+    <h4>Orbit &amp; Fly Controls</h4>
+    <ul>
+      <li>Starts in whole-level <strong>Orbit</strong>; press <kbd>Tab</kbd> to switch between <strong>Orbit</strong> and <strong>Fly</strong>, or <kbd>Home</kbd> to reset view.</li>
+      <li>In <strong>Orbit</strong>, double-click any surface (or aim and press <kbd>F</kbd>) to dive straight to it in <strong>Fly</strong>.</li>
+      <li>In <strong>Fly</strong>, move with <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>, climb with <kbd>E</kbd> / <kbd>Space</kbd>, descend with <kbd>Q</kbd> / <kbd>C</kbd>, hold <kbd>Shift</kbd> to sprint or <kbd>Ctrl</kbd> / <kbd>Alt</kbd> to slow down, and roll the mouse wheel to adjust fly speed.</li>
+    </ul>
+  </div>
+  <div class="guide-card">
+    <h4>Picking &amp; Isolating Geometry</h4>
+    <ul>
+      <li>A plain <strong>Left-click</strong> selects an object, pauses flight, frees your cursor, and opens <strong>Inspect</strong>. Click back inside the accent-bordered 3D viewport to resume flying with <strong>Inspect</strong> still open.</li>
+      <li>Hold <kbd>Shift</kbd>+Click or <kbd>Ctrl</kbd>+Click to add/toggle pieces and <kbd>Alt</kbd>+Click to remove pieces mid-flight without freeing the cursor.</li>
+      <li>Press <kbd>1</kbd> for <strong>Object</strong> (use <kbd>[</kbd> / <kbd>]</kbd> or <kbd>Alt</kbd>+Wheel to narrow or broaden), <kbd>2</kbd> for <strong>Surface</strong>, <kbd>3</kbd> for <strong>Triangle</strong>, <kbd>H</kbd> / <kbd>U</kbd> to hide or unhide, <kbd>I</kbd> to <strong>Isolate</strong> (with <strong>Pick a pivot</strong>), and <kbd>X</kbd> to toggle <strong>Inspect</strong>.</li>
+    </ul>
+  </div>
+</div>
+
+Once your piece looks right, check **Destination** in the **Inspect** drawer (`Extracted Assets` by default, or any local mod folder), adjust **Pivot**, **Yaw**, **Scale**, and **Collision**, and click **Place in map**. Snapmap+ saves the static mesh into that local mod and puts the prop right on your cursor in DOOM's Object Mode. (For **Create Toybox entry** and `.glb`/`.obj`/`.bmodel` exports from Explorer Mode, see the [Modding Guide](/guides/modding).)
 
 ---
 
-## Common Properties
+## The Entities Tab & Entity State Inspector
 
-A handful of properties come up constantly:
+### Navigating & Syncing the Entity List
 
-**model** (inside `renderModelInfo`) sets what an entity looks like, referencing a model file path.
-Works on any entity.
+The **Entities** tab stays synced with your open map automatically, grouping every placed object under collapsible **Module** headers (plus **No Module** for map-wide logic and globals) so you never have to click a manual Refresh button.
 
-```
-renderModelInfo = {
-    model = "zion/characters/monsters/lostsoul/base/lostsoul.md6";
-}
-```
+<figure class="guide-shot">
+  <img src="/images/entities-tab-dark.png" alt="Snapmap+ Studio Entities tab showing module-grouped entities, search filter, funnel menu, and selection sync toggles" loading="lazy">
+  <figcaption>The <strong>Entities</strong> list grouped by room module, paired with <strong>Follow selection</strong> and <strong>Select in 3D</strong>.</figcaption>
+</figure>
 
-**scale** is a size multiplier on the model — `2` doubles it, decimals between 0 and 1 shrink it, and a
-negative value on one axis flips the model. This goes further than the in-game Size field for Blocking
-Volumes: you're not limited to whole numbers or the in-game max size.
+- **Filtering & hidden entities:** Type in **Filter entities...** to match IDs or display names. Click the funnel button to toggle **Show hidden**, which reveals room-internal and dev-layer entities in muted italic text (SnapMap's internal `snapmaps/filter/...` helper objects remain excluded so lists and pickers stay clean).
+- **Two-way selection sync:** Check **Follow selection** so clicking an object in DOOM opens it immediately in Studio, or check **Select in 3D** (the opposite direction) so clicking one or multiple rows in Studio selects them natively in DOOM's 3D viewport for group moving or deleting. Clicking blank toolbar or list chrome outside the right-hand **Entity State** pane clears your selection in both Studio and DOOM.
+- **Fly to & right-click actions:** Select one entity and click **Fly to** (or right-click and choose **Fly to entity**) to switch DOOM into Object Mode, release **Lock position** if checked, and place your camera directly in front of the object. Right-clicking one or more rows also offers **Copy ID**, **Add to SnapStack (stack 0)**, **Clear SnapStack (stack 0)**, and **Delete** (which runs DOOM's native <kbd>Ctrl</kbd>+<kbd>Z</kbd>-undoable deletion).
 
-**customMaterial** re-textures the entire model with the material specified:
+<div class="guide-callout is-note">
+  <p><strong>Removing room-baked props:</strong> Props that ship baked inside a SnapMap module reset on reload if you edit or delete them directly. To hide or remove one permanently during Play, target it from a <code>targets</code> list or a <strong>Timeline</strong> on map start.</p>
+</div>
 
-```
+### Entity State: Declaration, Properties & Description
+
+Selecting an entity loads its **Entity State** inspector on the right, giving you header shortcuts and three dedicated views of the entity:
+
+<figure class="guide-shot">
+  <img src="/images/entity-state-panel-dark.png" alt="Entity State panel showing Apply asset..., Fly to, Revert, Save, ID/Inherits/Class name/Display name fields, and Declaration/Properties/Description subtabs" loading="lazy">
+  <figcaption><strong>Entity State</strong> header controls, validated <strong>Inherits</strong> and <strong>Class name</strong> combos, and the <strong>Declaration | Properties | Description</strong> subtabs.</figcaption>
+</figure>
+
+- **Header buttons:** **Apply asset...** opens an independent **Apply asset** modal pre-filtered to compatible assets (**Matches selection** turned on) so you can swap materials, models, sounds, or entity defs without leaving **Entities**. Beside it sit **Fly to**, **Revert**, and **Save** (<kbd>Ctrl</kbd>+<kbd>S</kbd>).
+- **Top identity fields:** Read-only **ID** with a Copy button, validated **Inherits** and scoped **Class name** combo dropdowns, and **Display name** (which bypasses DOOM's character limit and renames filters or logic nodes the stock UI locks).
+- **Three subtabs:**
+  1. **Declaration:** The full underlying entity text with syntax coloring, <kbd>Ctrl</kbd>+<kbd>Space</kbd> schema and asset-path autocomplete, persistent `//` and `/* */` comments stored per entity, natural numeric `item[0..N]` ordering, and a clickable problems bar (<kbd>F8</kbd> and <kbd>Shift</kbd>+<kbd>F8</kbd> step between warnings). Click the **Expand** icon beside the problem count to open a full-window declaration editor (<kbd>Esc</kbd> closes it).
+  2. **Properties:** Clean typed controls for custom logic nodes, **Player Skin**, **Give Weapon**, weapon pickups, and scripted mod properties.
+  3. **Description:** Built-in reference cards explaining custom logic pins, the active **Inherits** definition, and the **Class name**.
+
+<figure class="guide-shot">
+  <img src="/images/assets-modal-dark.png" alt="The Apply asset modal opened over the Entities tab, pre-filtered to assets matching the selected entity" loading="lazy">
+  <figcaption>Clicking <strong>Apply asset...</strong> opens the Asset Workbench in a modal scoped straight to your selected entity.</figcaption>
+</figure>
+
+<figure class="guide-shot">
+  <img src="/images/focus-mode-dark.png" alt="Expanded full-window Declaration editor with syntax highlighting and schema autocomplete" loading="lazy">
+  <figcaption>Expanded <strong>Declaration</strong> view with syntax coloring, autocomplete, and live problem navigation.</figcaption>
+</figure>
+
+<div class="guide-callout is-tip">
+  <p><strong>Immediate live 3D refresh:</strong> Clicking <strong>Save</strong> (<kbd>Ctrl</kbd>+<kbd>S</kbd>) updates models, <code>customMaterial</code> and Virtual Mapping (on any renderable entity, not just Blocking Volumes), scale, lights, FX, and selection boxes <strong>live in DOOM's 3D viewport</strong> as one <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo step. You still need to save the map itself from DOOM's Start menu before leaving the editor.</p>
+</div>
+
+#### Declaration Syntax Essentials
+
+When editing raw text on the **Declaration** subtab, keep three engine rules in mind:
+
+1. **Semicolons & quotes:** Every field ends with `;`, and text paths or IDs sit inside quotes (`model = "models/snapmaps/props/hell/monster_skull_01.lwo";`).
+2. **Balanced braces inside `edit`:** Nested groups use `{ ... }` inside the outer `edit { ... }` block (`scale = { x = 2; y = 2; z = 2; }`). Unbalanced braces prevent the map from loading, and duplicate keys keep only the last copy.
+3. **Accurate `num` counts on lists:** Array blocks list `num` alongside `item[0]` through `item[num - 1]`. Always update `num` when adding or removing items so extra entries aren't dropped and missing entries don't crash Play:
+
+```text
 renderModelInfo = {
     model = "models/snapmaps/props/hell/monster_skull_01.lwo";
     customMaterial = "textures/snapmaps/hotspots/ind_panels_steel";
+    scale = {
+        x = 1.5;
+        y = 1.5;
+        z = 1.5;
+    }
 }
 ```
 
-There are many more properties beyond these — most Snapmap+ users end up picking them up from community
-references and experimentation, since there isn't a single authoritative list.
+### Reclassing, Targets & `sh_target_any`
 
----
+Changing an entity's **Inherits** and **Class name** together transforms one object type into another (such as turning a prop or `*Custom > Unknown` into an `idMover`, `idParticleEmitter`, or `idTarget_Damage`):
 
-## The Assets Tab
+1. Select a prop or a **`*Custom` > `Unknown`** placeholder (props carry no restrictive placement rules or leftover logic properties).
+2. Pick your target **Inherits** definition (or `snapmaps/unknown` for engine classes without a dedicated SnapMap def), then pick a valid **Class name** from the scoped dropdown.
+3. Click **Save** once **both** fields are set. Studio automatically clears stale defaults from the previous inherit while keeping properties you customized, and refuses mismatched pairs before they can fault the engine.
 
-The Assets tab is a searchable browser over **everything DOOM's own shipped files contain** — every
-material, model, sound, light, particle and more — with a live preview and one click to put what you
-found onto your map. Nothing here is a bundled list Snapmap+ ships: the catalog is built by reading your
-own installed game files the first time you open each category, so it's always exactly what your copy of
-DOOM has.
+To fire engine entities that don't expose SnapMap logic pins (lights, FX, `idTarget_*` helpers, or Timelines), you can either list their IDs inside another entity's `targets` block (`targets = { num = 1; item[0] = "..."; }`) or use **`sh_target_any`**:
 
-![Assets tab: type rail on the left, catalog in the middle, preview and apply panel on the right](/images/assets-browser-overview-dark.png)
+1. Press <kbd>~</kbd> to open the DOOM console and run `sh_target_any`.
+2. While active, `sh_target_any` both reveals hidden and campaign placeable tiles in DOOM's Toybox palette and lets DOOM's native wire tool drag green logic lines straight from outputs like **On Map Started** or **On Entered** onto Timelines and bare engine entities.
+3. Run `sh_target_any` again when finished to return wiring and the Toybox palette to normal.
 
-The tab is three columns:
-
-![Asset Type rail: Pinned, then Placeable and Reference categories with counts](/images/asset-browser-types-dark.png)
-
-**Asset Type** (left) — pick a category. **Placeable** categories are things you can actually put on the
-map:
-
-| Category | What it holds |
-|---|---|
-| **Pinned** | Your own shortlist — star any asset from its row to add it here, regardless of type. Handy for the handful of things you're using right now. |
-| Materials | Surfaces/textures. A **Cross Platform Textures Only** filter narrows this down to the ones confirmed to look the same on PC, Xbox, and PlayStation. |
-| Models | Props. |
-| Modules | Whole pre-built SnapMap rooms — placing one drops a single entity that's both visible and solid. |
-| Brush models | The individual wall/floor/detail pieces those rooms are built from. |
-| Clip models | Collision shapes, placeable on their own. |
-| Sounds | Filed by soundbank rather than by name — most raw sound names are near-identical, so the bank is the only grouping that actually helps. |
-| Lights | The light material — the pattern a light shines through. Point vs. spot is chosen separately, from **Create as** (see below). |
-| FX, Particles | The remaining placeable effect types. |
-
-**Reference** categories (Editor defs, Entity defs, Images, Decal atlases, Perks, SWF/Flash) are look-up
-only — useful for finding a name to type in by hand, but nothing to click-apply, since there's no single
-right way to wire something like a Perk or a `.swf` screen into an entity.
-
-![Catalog pane: a folder tree of everything under a category, with per-folder counts](/images/assets-browser-catalog-dark.png)
-
-**Catalog** (middle) — browse a category's folder tree, or type into **Filter every folder...** to search
-across all of it at once. Folders show how many assets are inside; click through, or search, until you
-land on the thing you want.
-
-![Asset panel: preview image, name, path, and Apply to selection controls](/images/asset-properties-preview-dark.png)
-
-**Asset** (right) — once you pick something, its actual preview shows here: materials and images render
-as real pixels (decoded straight from the game's own texture data, not a stand-in icon), and sounds get a
-play/stop button so you can listen before committing. Below the preview:
-
-- **Copy** — copies the asset's path, for pasting into a decl by hand.
-- **Apply to selection** — writes the asset onto whichever entity you currently have selected, immediately.
-  What it writes (and which entities will accept it) depends on the asset type: a material sets
-  `customMaterial`, a model sets `renderModelInfo.model`, a sound sets `sound` on a speaker, and so on. If
-  the selected entity's class can't use that kind of asset, Snapmap+ tells you why instead of quietly
-  doing nothing.
-- **New entity** — instead of applying to a selection, stages a fresh one-entity prefab holding the asset,
-  picked up and ready to place exactly like Ctrl+V.
-- A material specifically offers **Custom Material** (applies it by name) or **Virtual Mapping** (applies
-  it as a rectangle of the shared megatexture instead of by name — the way to reach materials that have no
-  name of their own) — plus a **Tile every** size and a **Bloom mask** strength.
-
-**Nothing to download.** Campaign and SnapMap assets you place from the Assets tab are built-in DOOM
-assets: they play for all Snapmap+ players with zero mod downloads, and a map that uses only them lists
-no mods.
-
-**Reaching it from an entity you already have selected:** click **Browse assets...** on the [Entities
-tab](#the-entities-tab) to open the same browser shown above as a modal, scoped to that entity — apply an
-asset straight to it without leaving the Entity State panel.
-
-![The Browse assets modal opened from the Entities tab, scoped to the selected entity](/images/assets-modal-dark.png)
-
----
-
-## Reclassing an Entity
-
-Every entity has an **inherit** and a **classname**. Changing either — or both — turns one type of
-entity into another.
-
-**classname** determines the entity's actual type in the engine, and what properties are meaningful for
-it. **inherit** determines what default values it starts from, and how the entity behaves while you're
-still in the editor. The two have to agree with each other — a classname/inherit mismatch is a reliable
-way to crash the map.
-
-**Props are the safest thing to reclass.** They have no placement or rotation restrictions, and they
-don't carry hidden properties left over from a different entity type that could conflict with the type
-you're converting to.
-
-```
-Inherit:   snapmaps/volume/blocking
-Classname: idVolume_Blocking
-```
-
-A worked example — turning a prop into a Mover (a scriptable-movement entity):
-
-1. Change **Classname** to `idMover`
-2. Change **Inherit** to `snapmaps/func/snap_lift`
-3. Save to Decl
-4. Save the map and exit the editor
-5. Re-open the map
-
-Change both fields, then save — changing one and saving before the other is exactly the mismatch that
-crashes the map.
-
----
-
-## The Custom Palette Tab
-
-Some entities exist in the DOOM engine but have no resource file made for SnapMap, so there's nothing to
-put in **inherit** for them. Snapmap+ handles this with a generic `snapmaps/unknown` inherit that's
-compatible with any classname — no mismatch risk, regardless of what type you're setting up.
-
-Rather than making you build one of these by hand every time, Snapmap+ seeds ready-to-place starting
-points — **Unknown**, **Timeline**, and **Lift** — directly into DOOM's own Create menu, under a
-**"*Custom"** tab. They are built into Snapmap+ and served from memory; nothing is written to your data
-folder.
-
-![DOOM's Create menu with the *Custom tab open, placing a Timeline entity](/images/custom-palette-tab.jpg)
-
-Drop either one in like any other object, then reclass it from there (see
-[Reclassing an Entity](#reclassing-an-entity)) if you want a specific engine type rather than a bare
-Unknown. If no model is set, an Unknown entity shows as a wireframe box in the editor — that box never
-appears in the actual game, it's an editor-only placeholder.
-
-Steps to reclass one manually, if you're not starting from the *Custom tab:
-
-1. Change **Classname** to the type you want.
-2. Change **Inherit** to `snapmaps/unknown`.
-3. Save to Decl — only after **both** fields are changed, not one at a time, or the map will likely
-   crash from the momentary mismatch.
-4. Save the map, exit, and re-open it (or copy-paste the entity and delete the original).
-
----
-
-## Targets and Logic Signaling
-
-Every entity in the engine can have a `targets` list — this is a lower-level version of the signal
-system SnapMap's own logic nodes are built on top of. Adding an entity to another's `targets` list has
-the same effect as drawing a SnapMap logic line between them:
-
-```
-targets = {
-    item[0] = "1_ind_totally_blank_room_4x/snapmaps/unknown_3923";
-    num = 1;
-}
-```
-
-What happens when the signal arrives depends on what's receiving it. Signaling an FX or a light directly
-toggles it on/off. Entities with a classname starting `idTarget_` do something more specific when
-signaled — `idTarget_Damage` deals custom damage to everything in its own `targets` list,
-`idTarget_DummyFire` fires a projectile at them, and so on; think of these as the engine-level version of
-SnapMap logic Inputs like "Spawn Object" or "Start Timer".
-
-Because `targets` and SnapMap's own logic system both drive the same underlying signal, you can mix
-them: add a `targets` list to a SnapMap logic **output** (On Spawned, On Entered, On Used...) or a
-**filter** (Player Filter, Boolean Filter...), and firing that output/filter also signals whatever's in
-the list — letting your normal SnapMap logic reach entities that aren't SnapMap logic nodes at all.
-
-**`sh_target_any`** (a DOOM console command — press **~** to open the console) is a second way to wire
-this up, without touching decl text at all.
-While it's toggled on, entities that would normally need a `targets` list become valid endpoints for the
-native wire tool — so you can drag a wire from a logic node straight to one, the same way you'd wire two
-ordinary SnapMap logic nodes together, instead of typing an ID into a `targets` list by hand. Run
-`sh_target_any` again to turn it back off and return to normal SnapMap logic wiring.
-
-![sh_target_any active: the wire from 'On Map Started' to the Timeline entity turns green while revealed](/images/sh-target-any.jpg)
-
----
-
-A lot more becomes possible once you're editing raw decls directly -- turning entities into Movers
-(scripted movement/rotation), universal entity spawners, Particle Emitters, custom-animated models, and
-binding entities together so they move as one. That's engine-level territory rather than a Snapmap+ UI
-feature as such, so it's covered separately rather than here.
+<figure class="guide-shot">
+  <img src="/images/sh-target-any.jpg" alt="Direct green logic wire drawn from On Map Started to a Timeline entity in DOOM using sh_target_any" loading="lazy">
+  <figcaption>With <code>sh_target_any</code> toggled on, DOOM's wire tool connects standard logic outputs directly to a <strong>Timeline</strong>.</figcaption>
+</figure>
 
 ---
 
 ## The Timelines Tab
 
-A **Timeline** is a single entity that can run multiple scripted actions, on multiple other entities, at
-the same or staggered times. Timelines are painful to set up by hand in the raw decl text, so Snapmap+
-gives them a dedicated editor.
+<div class="guide-compat-row">
+  <span class="guide-compat is-vanilla">Plays in vanilla &amp; console SnapMap</span>
+</div>
 
-![Timelines tab: list on the left, an open Timeline with eventcalls on the right](/images/timelines-tab-dark.png)
+A **Timeline** (`idTarget_Timeline`) orchestrates timed engine event calls across any number of entities from a single node, saving as 100% vanilla `componentTimeLine` data.
 
-**Getting a Timeline into your map:** press **+** (Create New Timeline) at the top of the list while
-you are in Object mode. Snapmap+ stages a fresh Timeline for the editor's paste: click in the 3D view to
-drop it where you like, and it appears in the list, already selected and open. You can still place one
-from the **\*Custom** palette tab (see [The Custom Palette Tab](#the-custom-palette-tab)) if you prefer.
-It's worth giving each Timeline a unique **Displayname** so you can tell them apart in the list.
+Click **`+`** (**Create New Timeline**) at the top of the **Timelines** list while in Object Mode to drop a fresh Timeline on your 3D cursor and open it immediately (or place **`*Custom` > `Timeline`** in DOOM). Giving a timeline a `Folder/Name` display name (such as `Arena/Wave 1`) groups it into collapsible folders that travel inside the map itself. Right-click blank list space for **New folder**, drag rows or right-click for **Move to folder...**, and **Rename** folders in place.
 
-**Folders:** the list groups Timelines by the part of their name before the first slash, so a Timeline
-called `Arena/Wave 1` sits in an **Arena** folder (and shows that way in the in-game logic view too). Press
-**New Folder** to start one, then drag Timelines into it; drag them back onto the blank space below the
-list to take them out, or right-click a Timeline for **Move to** choices. Shift-click and Ctrl-click
-select several at once. Renaming a folder renames the Timelines inside it; deleting one moves them back
-out. Folders start closed and remember which ones you leave open. Because a folder is just a naming
-convention, it travels with the map and with anyone you share it with.
+<div class="guide-callout is-warn">
+  <p><strong>Deleting a Timeline folder deletes its timelines:</strong> Right-clicking a folder in the <strong>Timelines</strong> tab and choosing <strong>Delete</strong> removes every timeline entity inside that folder from your map (after confirmation). To ungroup timelines without deleting them, drag them onto the root list or choose <strong>Move to folder... &gt; Root list</strong>.</p>
+</div>
 
-Once a Timeline is placed, it shows up here automatically — click it in the list to open it in the
-editor on the right.
+<figure class="guide-shot">
+  <img src="/images/timelines-tab-dark.png" alt="Snapmap+ Studio Timelines tab showing the visual node graph canvas and the contextual Inspector drawer" loading="lazy">
+  <figcaption>The <strong>Timelines</strong> visual node graph: <strong>Timeline Root</strong> on the left, target entities in the middle, timed event calls on the right, and the <strong>Inspector</strong> drawer alongside.</figcaption>
+</figure>
 
-A Timeline is organized into **entity events** and **eventcalls**. For every entity you want to script,
-you add one entity-event tab; under that tab, you add one eventcall per script you want to run on that
-entity.
+### Visual Node Graph & Inspector
 
-- The **+** tab adds a new entity-event tab, labeled **Item N** (matching the underlying decl's own
-  `item[N]` numbering).
-- **Runs on** picks which entity that tab's eventcalls apply to — type an ID, pick from the dropdown, or
-  select the entity in the SnapMap editor and click **Use current selection** (exactly one entity must be
-  selected for that to work).
-- **Add Eventcall** appends a new, blank script call under the current tab.
-- Each eventcall has a **Time** (milliseconds of delay between the Timeline firing and this eventcall
-  running — can be left blank) and an event/script name — type to search, or pick from the dropdown. Once
-  a script is picked, its specific parameters appear below it as proper typed fields (a checkbox for a
-  boolean, a coordinate row for a vector, a constrained dropdown for a decl/enum reference) — unlike Time,
-  every one of these needs a value, or you'll hit errors.
-- **What does this event do?** (collapsible, under a configured eventcall) gives a short explanation of
-  the selected script, when one's on file.
-- **Save Timeline** commits your edits to the Timeline entity. As with any other entity, **you still need
-  to save the map itself** from SnapMap's own menu afterward. **Revert** discards local edits and re-reads
-  the Timeline as it currently exists on the map.
+Opening a timeline displays it on an interactive 20 px snap-grid canvas (**Timeline Root -> Target Entities -> Event Calls**) paired with the **Inspector** drawer:
 
-A Timeline isn't a native SnapMap logic node, so signaling it only works through
-[Targets](#targets-and-logic-signaling) — either by adding its ID to another entity's `targets` list
-directly, or by turning on `sh_target_any` and wiring it up with the native wire tool.
+- **Graph navigation & wiring:** Drag the background to pan, scroll the wheel to zoom, <kbd>Shift</kbd>+drag to marquee-select nodes, and use **Undo** (<kbd>Ctrl</kbd>+<kbd>Z</kbd>), **Redo** (<kbd>Ctrl</kbd>+<kbd>Y</kbd>), **Snap to Grid**, **Auto-Layout**, and **Fit View** on the toolbar. Drag from an entity's output port onto empty canvas to create a wired event call, drag ports to rewire or park **Unconnected** scratch nodes (Studio warns before saving if unconnected nodes would be left out), or right-click nodes to **Duplicate**. Click any `Immediate` / `<N> ms` badge on a card to edit its delay inline, and check the `#1`, `#2`... pills to read global firing order across the whole timeline.
+- **Target Entity (`Runs on`):** Select a target entity card to pick its **Runs on** entity from the searchable dropdown, or select one object in DOOM's 3D view and click **Use current selection**. Avoid putting `player1` through `player8` in **Runs on**: timelines resolve targets once when the map loads, before players spawn. Pass player names inside an event call's entity parameters instead, which resolve when the event fires.
+- **Event Calls & batch timing:** Select an event call card to set **Time (ms)**, search all 1,611 engine events, fill typed parameters (booleans, vectors, colors, and validated entity, declaration, enum, or animation dropdowns), and expand **What does this event do?** for built-in documentation. Select multiple event calls at once to **Set** an exact timestamp or **Shift** all selected calls forward or backward (`+ms` / `-ms`) together.
+
+While a timeline has unsaved changes, its clock icon turns amber in the list. Click **Save** to commit your graph to the map (remembering to save the map in DOOM afterward), and trigger the timeline in-game via `targets` or `sh_target_any`.
 
 ---
 
 ## The Prefabs Tab
 
-![Prefabs tab: folder tree on the left, a selected prefab's interactive 3D preview and details on the right](/images/prefabs-tab-dark.png)
+The **Prefabs** tab saves reusable assemblies of objects or multi-room layouts as JSON files under `%LOCALAPPDATA%\snapmap-plus\prefabs\`. Studio watches that folder live, so prefabs dropped into Explorer appear right away without restarting DOOM.
 
-The Prefabs tab saves a group of entities so you can reuse it later, or share it with someone else
-running Snapmap+.
+<div class="guide-cards">
+  <div class="guide-card">
+    <h4>Object Prefabs (Object Mode)</h4>
+    <p>Select your entities in Object Mode, <strong>hover your 3D cursor over one of the selected objects</strong> (that hovered object becomes your placement anchor), and click <strong>+</strong> (<strong>Create from Selection</strong>).</p>
+  </div>
+  <div class="guide-card">
+    <h4>Module Prefabs (Blueprint Mode)</h4>
+    <p>Select one or more room modules in Blueprint Mode and click <strong>+</strong>. Studio saves the rooms together with every object inside them, door and cap slots, internal wires, and used map variables, badged <strong>Module</strong> in the list.</p>
+  </div>
+</div>
 
-**Creating one:** select the entities in the SnapMap editor, then click **Create from selection**. Give
-it a name, and it's added to the list. **Your cursor must be hovering one of the selected objects when
-you do this** — whichever object that is becomes the one centered on your cursor when you later paste
-the prefab back in. SnapMap anchors the prefab on the line through the **centre of your view**, not on
-the cursor. If that line misses the hovered object, Snapmap+ anchors the prefab on the hovered object
-itself instead and says **grab point corrected** when it saves. Without this the saved positions could
-come out scrambled. When you paste, the prefab appears in front of the camera, turned by however much
-your heading has changed since you created it.
+Filter your library with **Filter by name or tag...**, right-click blank list space to create a **New folder**, <kbd>Shift</kbd>+Click or <kbd>Ctrl</kbd>+Click rows to drag sets into folders, and press <kbd>Delete</kbd> to move selected prefabs safely to the Windows Recycle Bin.
 
-**Using one:** select a prefab in the list to see its details on the right — its name, description, and
-tags, plus an **interactive 3D preview** of what you're about to place: drag to orbit, scroll to zoom,
-double-click to frame it. The preview colors entities by what they do — solid, blocking, AI Navigation,
-interactable, logic/I/O, triggers — so you can tell what a prefab actually contains before you drop it in.
-It shows the prefab level and upright, the way it pastes, even when it was created while hovering a tilted
-ramp. Blocking Boxes ticked for **AI Navigation** are tinted green, and their number appears beside the
-entity count. Click **Load / Place** to stage the prefab for placement with SnapMap's built-in paste
-function, then switch to the editor and press **Ctrl+V** to actually drop it into the map. When the
-placed prefab brings in AI Navigation boxes, Snapmap+ updates the navmesh by itself once you drop
-it, just as **View > Update Navmesh** would.
+<figure class="guide-shot">
+  <img src="/images/prefabs-tab-dark.png" alt="Snapmap+ Studio Prefabs tab showing the folder tree, interactive 3D preview, and live 5-meter Limits forecast" loading="lazy">
+  <figcaption>Inspecting a prefab's interactive 3D preview, role color legend, and live 5-meter <strong>Limits</strong> budget forecast before placing it.</figcaption>
+</figure>
 
-**Blueprint prefabs:** a prefab can also be whole rooms. In Blueprint mode, select one or more modules
-and click **Create from selection**: the modules are saved together with every object inside them, their
-door and cap slots, the wires and references that stay inside the set, and the map variables those
-objects use (a wire that leaves the set is dropped and counted in the details). These prefabs carry a
-**Blueprint** badge in the list, and the details pane shows a top-down footprint of the modules with the
-first module marked as the anchor, plus the module, object and door counts. **Place in Blueprint** is
-only enabled in Blueprint mode: the rooms appear under your cursor already grabbed, like SnapMap's own
-Duplicate, so move them, rotate with **Q** and **E**, press **Space** to drop them (one undo step) or
-**Esc** to discard them. A placement that would push the map over the editor's limits is refused and
-taken back.
+### 3D Preview, Limits Forecast & Sharing
 
-**Organizing:** **New Folder** creates a folder you can drag prefabs into; **Filter prefabs...** narrows
-the list by name or tag. Folders start closed, and the ones you open stay open when you switch tabs or
-restart the game; a filter shows every folder that has a match. **Shift-click** selects a run of rows and
-**Ctrl-click** adds or removes one (folders too). With more than one prefab selected the details pane
-steps aside: drag the set onto a folder, or onto the blank space below the list to move it back to the
-root, and it moves in one go. Dragging a folder onto another folder moves its prefabs across. Selecting a
-prefab and clicking **Delete** moves its file to the Windows Recycle Bin; with several selected, the **Delete** key or the
-right-click menu removes them all after one confirmation.
+Selecting any Object or Module prefab opens its **Prefab Details** card on the right:
 
-Each prefab is one file under `%LOCALAPPDATA%\snapmap-plus\prefabs\`; its description, tags and the mods
-it uses are kept inside that file, so there is nothing else to keep track of. You can drop a file into that
-folder from Windows while Snapmap+ is already running — no restart needed, it picks the new prefab up
-right away.
+- **Interactive 3D preview:** Drag to orbit, scroll to zoom, or double-click to frame. Click the key icon in the bottom-left corner to open the role color legend (**Modules**, **Solid**, **Blocking**, **AI Navigation**, **Interactable**, **Demons**, **Player**, **Logic / I/O**, **Triggers**). Module prefabs draw room shells see-through by default so interior objects and doorways read clearly; click the layers icon beside the key to toggle **Solid module walls**.
+- **Live 5-meter `Limits` forecast:** Directly below the preview, Studio calculates exactly how much the prefab adds (**This prefab**) and where your open map's meters will land (**Map after**) across **NETWORK**, **OBJECTS**, **MEMORY**, **DEMONS**, and **DECALS** (blue below 75%, amber from 75%, red at 100% or higher), plus a collapsible 12-counter **Details** breakdown.
+- **Placing (`Load / Place`):** In Object Mode, clicking **Load / Place** puts an Object prefab directly in your hand on the 3D cursor (<kbd>Space</kbd> places, <kbd>Esc</kbd> cancels; if you're already holding something or hovering an entity, Studio stages it for <kbd>Ctrl</kbd>+<kbd>V</kbd> and tells you why). Any **AI Navigation** boxes inside the prefab automatically trigger a navmesh update once dropped. In Blueprint Mode, **Load / Place** grabs Module prefabs under your cursor just like native Duplicate (<kbd>Q</kbd> / <kbd>E</kbd> rotate, <kbd>Space</kbd> drop as one undo step, <kbd>Esc</kbd> cancel).
+- **Sharing (`Export` & `Import`):** Click **Export** to write a single `<name>.zip` containing the prefab and the exact mod unit slices it needs. Click **Import** (the download icon at the top of the Prefabs list) to add a `.zip` or `.json` prefab; any bundled mod slices go straight into `cache\content\` without cluttering your `mods\` folder.
 
-**Sharing a prefab:** select it and click **Export** in the details pane. A Save As dialog opens, proposes
-`<name>.zip`, and writes the prefab with every mod it uses into that one `.zip` wherever you choose. Send
-that file. Click **Import** and choose the ZIP or its extracted JSON file to add the prefab to your
-list. Importing the same export twice changes nothing. A different prefab with the same name
-appears as `<name> (2)`. The console commands are `sh_prefab export "<name>" "<path.zip>"`
-and `sh_prefab import "<path.zip or path.json>"`.
+---
 
-**Load / Place** uses your installed mods for both object and module prefabs, including imported
-prefabs. If a mod is missing, a shared ZIP supplies the files the prefab needs. When placement
-upgrades a mod, look for a notice at the top right of the editor.
-[See what happens to removed objects](#when-a-mod-changes).
+## Building & Sharing Maps with Mods
+
+<div class="guide-compat-row">
+  <span class="guide-compat is-plus">Requires Snapmap+ on PC whenever a map uses a mod</span>
+</div>
+
+Mods expand SnapMap's Toybox and runtime with ported campaign and cross-game demons, custom weapons, new props, custom player skins, Wwise audio banks, Lua gameplay scripts, and full arena modules.
+
+<figure class="guide-shot">
+  <img src="/images/mods-toybox-demons.jpg" alt="DOOM's SnapMap Toybox displaying modded campaign boss tiles with a 3D placement preview" loading="lazy">
+  <figcaption>Modded demon encounters appear directly inside DOOM's native Toybox with icons, descriptions, and 3D placement previews.</figcaption>
+</figure>
+
+### The Mods Tab (`YOUR MODS` & `WORKSHOP MODS`)
+
+The **Mods** tab manages both folders you added locally and packs you subscribed to on the Workshop.
+
+<figure class="guide-shot">
+  <img src="/images/mods-tab-dark.png" alt="Snapmap+ Studio Mods tab showing YOUR MODS and WORKSHOP MODS lists on the left and Mod Details Overview and Toybox items on the right" loading="lazy">
+  <figcaption>The <strong>Mods</strong> tab: <strong>YOUR MODS</strong> and <strong>WORKSHOP MODS</strong> on the left, with <strong>In this map</strong> and the visual <strong>Toybox items</strong> grid under <strong>Mod Details</strong>.</figcaption>
+</figure>
+
+- **Left list & header actions:** The header carries the yellow **Needs attention** filter (shown whenever any mod has a warning or build error), **Workshop** (with its blue update dot), **Refresh** (rebuilds changed local folders and hot-reloads updates into the running editor), and **Install mods** (select one or multiple `.zip` archives or a mod folder's `mod.json` to copy and build into `mods\`). Below **Filter by name or folder...**, collapsible **YOUR MODS** groups sit above **WORKSHOP MODS**, and clicking the folder path at the bottom opens `mods\` in Explorer.
+- **Status glyphs:** A green check means ready, a map icon means active in the open map, a yellow warning triangle with dimmed italic text means the mod needs attention (hover for the plain-English reason), and a red icon marks a script that stopped during the last Play run.
+- **Right `Mod Details` pane:** Local mods offer **Open folder** and **Uninstall** (or **Remove folder**), while Workshop subscriptions offer **Open folder** and **Unsubscribe**, across three subtabs:
+  1. **Overview:** Shows the live **In this map** card, a visual **Toybox items** thumbnail grid (select any tile for **Copy entity ID** or **View declaration**), and **Capabilities & technical details**.
+  2. **Files:** Mirrors the mod folder with syntax-highlighted text previews, interactive Asset Workbench previews for models, textures, and sound banks, and an **Open in editor** button.
+  3. **Console:** Appears on scripted mods, showing live script run status and the latest 1,000 log lines from Play.
+
+To create your own mod folders, write Lua scripts, or publish a mod to the Workshop, follow the [Modding Guide](/guides/modding).
+
+### Using Mods in a Map & `Map > Installed Mods`
+
+<div class="guide-cards">
+  <div class="guide-card">
+    <h4>Placeable Toybox Mods</h4>
+    <p>Drop any demon, weapon, prop, skin, or module from the mod's Toybox rows into your map. Saving records that mod automatically; deleting the last placed item removes the mod from the map.</p>
+  </div>
+  <div class="guide-card">
+    <h4>Whole-Map Mods (<code>Use in this map</code>)</h4>
+    <p>Mods that change gameplay rules, HUD behavior, or Lua scripts without adding placeable tiles show a <strong>Use in this map</strong> button on their <strong>Overview</strong> tab (click <strong>Remove from map</strong> to take them back out).</p>
+  </div>
+  <div class="guide-card">
+    <h4>Strict Isolation &amp; Editor Tweaks</h4>
+    <p>Installed mods you don't use in the open map stay completely off during Play and never tag your map. Local <strong>editor-only</strong> tweak mods affect only your editor menus and never mark maps as modded.</p>
+  </div>
+</div>
+
+Open **Map > Installed Mods (N)** from the top menu bar anytime to review everything the open map carries:
+
+<figure class="guide-shot">
+  <img src="/images/mods-map-modal-dark.png" alt="Map > Installed Mods modal showing Map details, Choices between mods, Who can play it, and Mods in this map" loading="lazy">
+  <figcaption>The <strong>Map &gt; Installed Mods</strong> window summarizes download weight, resolves inter-mod conflicts, and previews player compatibility.</figcaption>
+</figure>
+
+- **Map details & Who can play it:** Shows publication state, total player download size, whether the map **Plays in SnapMap** or **Needs Snapmap+**, and the exact `Needs Snapmap+: snapmapplus.com` notice and remaining description byte budget.
+- **Choices between mods:** If two active mods in the same map set the same declaration **Field**, replace the same **File**, request different values for a **Console setting**, or bind the same exclusive **Script** hook, a dropdown lets you choose which mod wins for this map.
+- **Mods in this map & `Remove from map`:** Lists every active mod, its placed objects, and any wires or Timelines pointing at them. Clicking **Remove from map** previews everything that will be removed and deletes the objects in a single <kbd>Ctrl</kbd>+<kbd>Z</kbd>-undoable editor step (dropping the `mods` tag too if it was the last mod).
+
+### When a mod changes
+
+Snapmap+ separates your editable local maps from published community maps so updates never break live levels behind your back:
+
+- **Your local maps follow your installed mods:** Opening or playing a map from **My Maps** (or loading a rawmap or prefab) uses the version currently installed on your PC. Items the mod author renamed follow their new name automatically, and retired items become selectable **Unknown** placeholders at their original coordinates so you can replace or delete them before saving.
+- **Published maps pin an immutable snapshot:** Publishing snapshots the exact mod units your map uses. Later Workshop updates never alter your published map until you open it and publish an update yourself.
+- **Missing or broken mods fail safely:** If you open a local map whose mod isn't on this PC, missing placements stay intact as labeled bounding-box stand-ins without damaging your save, and both **Mods** and **Map > Installed Mods** offer a one-click **Get `<Mod>` from the Workshop** button when the pack is available online. If a local mod fails to build while being edited, it serves nothing until fixed and never disrupts other mods.
+- **Unsubscribing vs. Uninstalling:** **Unsubscribe** removes a `WORKSHOP MODS` download, while **Uninstall** moves a `YOUR MODS` folder to the Windows Recycle Bin. Before changing anything, both show a full impact preview naming affected **My Maps** saves, rawmaps, and prefabs (and note if the open map's undo history must clear).
+
+### Publishing & Sharing Modded Maps
+
+Publish your map from DOOM's editor menu just like any ordinary SnapMap. Before completing publication, Snapmap+ slices out only the placed units your map actually uses (never uploading stock DOOM files or unused mods), prompts once if new megabytes need to upload to the mod store, adds the `mods` tag, and writes `Needs Snapmap+: snapmapplus.com` at the top of the description. Maps exceeding Bethesda.net's 10 MB map-file cap are caught before anything uploads.
+
+<div class="guide-callout is-warn">
+  <p><strong>Back up your publishing key:</strong> Your first publish generates a cryptographic key in <code>%LOCALAPPDATA%\snapmap-plus\publishing\</code> proving you own your published maps and mods. Open <strong>Settings &gt; Workshop &amp; Publishing &gt; Save backup...</strong> to save a passphrase-sealed <code>.snapmap-plus-key</code> file somewhere safe; without it, a new PC or Windows reinstall can't update or unpublish your earlier uploads.</p>
+</div>
 
 ---
 
 ## Rawmaps
 
-A **rawmap** is a human-readable JSON copy of a map. Use one to share a map
-without publishing it, keep backups, or edit its contents in a text editor.
-The default file is `%LOCALAPPDATA%\snapmap-plus\rawmap.json`.
+A **rawmap** is a readable JSON export of a SnapMap level used for local backups, external text editing, or sharing unpublished maps directly as files. By default, rawmaps save to `%LOCALAPPDATA%\snapmap-plus\rawmaps\rawmap.json` (with a companion `rawmap.zip` written automatically beside it whenever the map uses mods; migrated pre-1.0 native saves live in `rawmaps\Updated saves\`).
 
-All rawmap actions are in the **File** menu:
+All three rawmap actions sit in Studio's **File** menu:
 
-| Menu option | What it does |
+| Menu Action | What it does |
 |---|---|
-| **Load Rawmap...** | Pick a rawmap file. Snapmap+ asks if you want to open it now. **OK** opens it as a new map and discards unsaved edits in the editor. **Cancel** keeps the file waiting, so you can save your work first. |
-| **Save Rawmap** | Write the map you are editing to the **Save Path**, including unsaved edits. |
-| **Save Rawmap As...** | Pick a file and write the map you are editing to it. Later **Save Rawmap** clicks go to the same file. |
-| **Open *file* as New Map** | Open the rawmap that is waiting. It shows the file name, and it is grey when no file is waiting. Use it after you cancel **Load Rawmap...**, or to open a rawmap again after you change it in a text editor. |
-| **Keep This Save Path** | Ticked after **Save Rawmap As...**. Untick it to send saves back to the default file. Opening another map also sends saves back to the default file. |
-| **Use Rawmaps for Every Save/Load** | Off by default. On, every map you open is replaced by the **Load Path** file, and every DOOM Save also writes the **Save Path** file. The console commands `sh_rawmaps on` and `sh_rawmaps off` do the same. |
+| **File > Load Rawmap...** | Pick a `.json` or `.zip` rawmap while any map is open in the editor (you need at least one local map saved in DOOM). Confirming `Open "<file>" now?` discards unsaved editor changes and opens the rawmap immediately as a **new branch map**, so DOOM's native Save asks for a new name instead of overwriting the map you had open. |
+| **File > Save Rawmap** | Exports the map currently open in the editor (including unsaved edits) to your active rawmap save path. |
+| **File > Save Rawmap As...** | Picks a custom destination file (proposing `.zip` first when the map uses mods) and keeps saving there for the current map until you open another map or click **Reset to Default** in **Settings > Rawmaps**. |
 
-Under these options, **Load Path** and **Save Path** show the files Snapmap+
-uses. Hover over one to see the full path.
-
-A rawmap you open is a new map. DOOM's own Save asks for a new name, so it
-does not replace the saved map it opened over. If Snapmap+ cannot give that
-protection, it refuses to load rawmaps. Opening a rawmap in place needs at least
-one local map saved through DOOM. You can also open a map from DOOM's list while
-a rawmap is waiting.
-
-A save is refused when no map is open in the editor. A save is cancelled if you
-leave the map before it runs.
-
-A map that uses mods also gets a `.zip` beside its `.json` on every save, and
-**Load Rawmap...** opens either. Share the `.zip`; see
-[Sharing a map that uses mods](#sharing-a-map-that-uses-mods).
-
-Rawmaps are saved as compact JSON on one line. To save them with line breaks and
-indents, type `sh_pretty_on 1` in the console before you save. Type
-`sh_pretty_on 0` to go back to compact JSON.
-
-Run `sh_rawmaps help` for the console commands. `sh_rawmaps list [folder]`
-lists rawmap files, `sh_rawmaps load <path>` stages a file, `sh_rawmaps load`
-opens it, and `sh_rawmaps save [path]` exports the live map. Console loads
-discard unsaved edits without a confirmation prompt. The advanced command
-`sh_rawmaps overwrite on` allows DOOM's Save to replace the borrowed saved map;
-that choice lasts only until DOOM closes. Keep it off to preserve that map.
+- **Sharing a map file with friends:** When your map uses mods, always send the single **`.zip`** file (`rawmap.zip` or your custom `.zip`), never the bare `.json` alone. Your friend opens the `.zip` with **File > Load Rawmap...**, and its pinned mod units go straight into `cache\content\` without installing anything into their `mods\` folder. For vanilla maps, the `.json` file alone is complete.
+- **Readable multi-line formatting:** Rawmaps save as compact single-line JSON by default. If you plan to diff or edit a rawmap in a text editor, press <kbd>~</kbd> and run `sh_pretty_on 1` before saving (`sh_pretty_on 0` returns to compact output).
 
 ---
 
-## Mods
+## Bulk Editing (SnapStack) & Mapper Console Commands
 
-A **mod** adds content SnapMap does not offer: campaign demons such as the Cyberdemon, Hell Guards
-and the Spider Mastermind, props, doors, sounds, and whole arenas as modules. A mod is a folder in
-`%LOCALAPPDATA%\snapmap-plus\mods\` holding a `mod.json` file and folders for each kind of content.
-Its new objects appear in the Toybox with a name and a description, and they play like any other.
+### SnapStack (`sh`)
 
-![DOOM's Toybox showing the Hell Guard, Cyberdemon and Spider Mastermind tiles added by mods](/images/mods-toybox-demons.jpg)
+Press <kbd>~</kbd> to open DOOM's console and run **`sh`** subcommands to edit, reclass, or wire dozens of entities in one shot.
 
-A map that uses a mod needs Snapmap+ on every PC that plays it. Console players and players without
-Snapmap+ cannot play it. Published maps that use mods carry the search tag **mods**, so players can
-tell before they open one.
+SnapStack works with two kinds of entity lists (both clear automatically when you open a different map):
 
-### The Mods tab
+- **Numbered stacks (`0`, `1`, `2`...):** One-shot scratch lists (`0` is the default). Running a bulk-edit command against a numbered stack drains it when finished. You can also populate or empty stack `0` by right-clicking rows in Studio's **Entities** tab (**Add to SnapStack (stack 0)** and **Clear SnapStack (stack 0)**).
+- **Named groups (`lights`, `doors`, `binds`...):** Persistent lists created with `sh pop2g` that keep their entities across as many bulk edits as you want.
 
-The **Mods** tab shows installed mods. Filter the list by name or folder. A map icon means
-the open map uses the mod. Hover over a yellow triangle to see what needs attention.
-
-Choose **Map > Installed Mods** to [review the open map](#the-map-window).
-
-You can group mods in subfolders under `mods\`. A folder without a `mod.json` is a group.
-Click its row to expand or collapse it.
-
-### Using the Workshop
-
-Open **Mods > Workshop > Browse**, pick a mod and choose **Subscribe**. To bring subscriptions
-from the [website](/workshop) to another computer, open **This PC > Link this PC** and confirm
-the code in your browser.
-
-- Snapmap+ downloads missing subscriptions automatically. Each has one folder under
-  `%LOCALAPPDATA%\snapmap-plus\workshop\`.
-- For a mod you already have, Snapmap+ checks for updates in the background. Choose **Update**
-  under **Subscribed** to download changed files. You can keep editing with your installed files
-  until you choose to update. If you're playing or in a lobby, the replacement waits until you
-  return to the editor or menus.
-- **Your copy in mods is used** means your own folder takes priority. Snapmap+ keeps the
-  subscription without a second copy. Move your copy out of `mods\` and press **Refresh** to
-  use the Workshop download.
-
-To share your own mod, link this PC, select the mod and choose **Publish to the Workshop**.
-**Publish update** replaces the download on that same page. Only the current upload counts
-toward your Workshop storage. [Maps you've published](#publishing-a-map-that-uses-mods)
-keep their own files until you publish those maps again.
-
-### Installing a mod
-
-Choose **Install mods** and select a mod ZIP or a folder's `mod.json`. Snapmap+ copies the mod
-into `mods\` and builds it. You can also organize folders under `mods\` yourself. Press **Refresh**
-after adding, moving or changing files there.
-
-### The details pane
-
-Select a mod to read about it. The line under its name says how it is doing, for example
-"Installed and serving 24 files, 476 more read from your install".
-
-- **About**: its id, version, author and description, and its folder (click it to open it in
-  Explorer). One line says where it came from: added by hand, imported from an export, or
-  downloaded for a map you played.
-- **What it adds**: the Toybox rows it adds, by name, and any sounds, movies or modules it brings.
-- **What it is made of**: what its files do to the game, such as which game files it edits.
-- **Files**: how many files it carries and their size, and how many more it reads from your own
-  game. Files identical to the game's own are never stored or uploaded.
-- **Requirements**: the console settings and commands the mod needs while a map uses it.
-- **Build**: when it was last built, and a **Bundle** number to quote when you ask for help.
-- **Sharing**: how many of your published maps use it.
-
-Colour marks what a thing is, in the Decl Text editor's own colours: the mod's own files, the game
-files it edits, and console settings each have theirs. Hover any coloured part to see what it means.
-The warning colour is kept for problems.
-
-The buttons above the details, left to right, are **Files**, **Use in this map** (only while a map
-is open in the editor), **Verify** (check every file against its recorded hash), **Rebuild** (build
-the mod again from its folder) and **Uninstall**.
-
-### Browsing a mod's files
-
-**Files** opens the mod's folder in a window. On the left is the folder as a tree, with a filter.
-On the right is the selected file: its path, what it is to the game (for example "New file" or
-"Your edit of a game file"), and its text in the Decl Text editor's colours.
-
-The window is read-only. You can select and copy text; to change a mod, edit its files in its folder.
-A file with a problem carries a yellow triangle in the tree, and the problem is shown under its
-text. The game's own files, unchanged, are greyed out with a gamepad icon. The window opens on the
-file with a problem when there is one, else on `mod.json`.
-
-### Making your own mod
-
-Click **New mod**, give it a name and click **Create**. Snapmap+ makes a folder for it in `mods\`
-with an example crate you can place right away, and the Files window opens on the crate's Toybox
-row.
-
-Place **Example crate** from the Toybox in your map, change the mod's files in its folder, and save.
-Press **Refresh** to build the changed mod and update the Toybox. Some changes, such as a
-new sound bank, need a restart. Snapmap+ tells you when that's the case.
-
-Your own maps follow your own mod. When you change it, a map that uses it picks up the change the
-next time you open, play or save it.
-
-### What goes in a mod folder
-
-In format 2, each folder sits beside `mod.json`. Create only the folders you need.
-For example, a mod with a new Toybox entry might look like this.
-
-```
-blue-imp/
-  mod.json
-  entities/imp_blue.decl
-  editor/toybox.json
-  editor/strings/en.json
-  materials/blue_hide.decl
-  images/blue_hide.bimage
-  scripts/imp_blue.lua
-```
-
-**Do not wrap these folders in a top-level `assets/` directory.** Snapmap+ reports each
-file under `assets/` as misplaced when it builds the mod.
-
-- **New files** use their path in your mod. For example, refer to `materials/blue_hide.decl`
-  as `materials/blue_hide`. Snapmap+ keeps your names separate from those of other mods.
-- **Models** go in `meshes/`, textures in `images/`, sounds in `sounds/` and Flash movies
-  in `movies/`. Other declarations go under `decls/` by type, such as `decls/damage/`.
-  Use DOOM's file formats. Doomforge can convert content from other games.
-- **Toybox labels** go in `editor/strings/en.json`. For example, `{"imp_blue_name": "Blue Imp"}`
-  gives `#str_imp_blue_name` its English text. Add a file for each translation.
-- **To change a game file**, put your edited copy under `native/` at its game path.
-  Two mods that add to the same list can both apply. Give a replacement model or image
-  its own name in `meshes/` or `images/` and point your files at it.
-- **Unchanged copies of game files** cost nothing: they are read from each player's own game, never
-  stored or uploaded. `sh_mods copystock "<engine path>" "<file>"` writes a game file out so you
-  can start from it.
-- **Campaign content comes complete.** When a file of yours names something the game ships only
-  in the campaign (a model, its skeleton and clips, an effect's particles, a screen), Snapmap+
-  brings it along the same way, so the object loads whole in SnapMap. The details pane counts
-  them as game files borrowed for completeness. A name no archive holds is a build warning.
-- **Shaders are built in.** Snapmap+ serves all DOOM campaign and SnapMap shaders automatically and
-  ignores leftover shader/renderprog files in mod folders, so a material only has to name the shader.
-
-`mod.json` is the part you write:
-
-```json
-{
-  "name": "Blue Imp",
-  "version": "1.0.0",
-  "author": "alex",
-  "description": "A recoloured Imp with its own Toybox entry.",
-  "requirements": {
-    "cvars": { "g_useResourceBlackList": "0", "g_useImageBlackList": "0" }
-  }
-}
-```
-
-| Field | What it does |
-|---|---|
-| `name`, `version`, `author`, `homepage`, `description` | What players see in the Mods tab. `name` is required. |
-| `requirements` | Console settings the game needs while a map uses the mod. `cvars` maps each setting to its value. `commands` can run a list of console lines when the mod activates or deactivates. When a build detects campaign resources that SnapMap normally blocks, it fills in the two settings shown above. Published maps carry them to other players. |
-| `companions` | Helper objects that spawn with every placed copy of one of your tiles and move with it, such as the screens of a control panel. |
-| `scenes` | Where one of your scene nodes plays its scene, and which demons appear at the node when it starts. |
-| `hud` | How the ammo panel shows a weapon your mod adds, for example the campaign pistol's infinity symbol. |
-
-Snapmap+ adds its identity under `"snapmap-plus"` when it builds the folder. Leave that member
-alone. The Mods tab shows the console settings in `requirements.cvars`. When you remove the
-last campaign resource and rebuild, Snapmap+ removes the settings it added and restores any
-values you had there before. Older builds kept no record of which zeros they added, so those
-zeros stay in your file.
-
-See [Making a mod](https://github.com/doom-snapmap/snapmap-plus/blob/main/docs/authoring.md#the-folder)
-for the full folder list and a working example.
-
-### Editor tweaks
-
-Some files change only the editor itself, such as wider property lists or extra choices for stock
-objects. These **editor tweaks** always apply in this computer's editor, whatever map is open. They
-are never saved with a map and never used in Play, so a map made with them needs nothing. A folder
-that holds only editor tweaks has no **Use in this map** button, and its Requirements section reads
-"Changes only this computer's editor; maps made with it need nothing."
-
-### Using a mod in a map
-
-Place one of the mod's objects from the Toybox. When you save, the map records the mod. In the
-editor every installed mod offers its Toybox rows. In Play, a map gets exactly the mods it records,
-and a mod it does not record changes nothing in it.
-
-A mod that changes game files or sets console settings without adding objects can be used by the
-whole map: select it and click **Use in this map**. The map lists it when you save. Once the open
-map uses the selected mod, the same button reads **Remove from map**.
-
-### When a mod changes
-
-Snapmap+ uses your installed version when you open or play a map from **My Maps**, load a
-rawmap or place a prefab, even if a ZIP includes an older version. Look for an update notice
-at the top right of the editor. Review the changes before you save.
-
-- Objects the author renamed follow the new name when the mod provides a replacement.
-- Removed objects become **Unknown** at their original positions. You can select, replace or
-  delete them. Saving makes that conversion permanent.
-- A Blocking Volume whose material disappeared returns to its default look. Removed map rules
-  drop out.
-- A missing room module stops the map or prefab from loading. Restore a copy of the mod that
-  includes the named room and try again.
-
-If a whole mod is missing, local objects can appear as temporary **Unknown** placeholders.
-Their original names stay in the save. Restore the mod and reopen the map to get them back.
-A rawmap or prefab ZIP can supply the missing mod's files.
-
-### The map window
-
-**Map > Installed Mods** opens a window with details about the map you're editing, including its name,
-saved-map id, whether it is published and its mods uploaded, whether it carries the **mods** search
-tag, how many mods it uses and how much a player would download, and when it was last saved.
-
-**Mods in this map** lists each mod with how many placed objects use it, or "Used by the whole map",
-and the wires and timelines that reference them. When two of the map's mods edit the same setting
-of a game file differently, **Choices between mods** lets you pick whose edit this map uses.
-
-**Remove from map** first shows what will go: the objects by name, the wires and timeline
-references to them, and the **mods** tag if this is the last mod. The mod stays installed. The
-buttons are **Cancel** and **Delete from map**. Ctrl+Z in the editor brings the objects back, also
-after a Play round. A published copy of the map changes only when you publish again. When the last
-mod is gone, the window says the map is now vanilla: it plays without Snapmap+.
-
-### Publishing a map that uses mods
-
-Publish from DOOM's editor as usual. Before the map goes up, Snapmap+ uploads the mods it uses to
-the mod store, so other players can download them. Files identical to the game's own are never
-uploaded. The first time, the game asks once whether you agree to upload; **No** leaves the map
-unpublished. A map over SnapMap's 10 MB limit is refused before anything is sent.
-
-Plain saves never upload anything. Publishing the map again sends your mod as it is now.
-Unpublishing a map releases its mods on the mod store. Deleting a map from My Maps does not, while
-its published copy stays available.
-
-### Playing a map that uses mods
-
-Community maps and co-op lobbies use the exact files the author published, even if you have
-a newer version installed. Snapmap+ reuses matching files and asks before downloading missing
-content. Playing a map leaves your subscriptions alone.
-
-If the store is offline, try again later. If a moderator has removed required content, the
-author will need to publish a map that no longer requires it.
-
-### Sharing a map that uses mods
-
-If your map uses mods, share the `.zip`, not the `.json`. Every time you save a rawmap, Snapmap+
-also saves a `.zip` next to it (for example `rawmap.zip` beside `rawmap.json`); **File > Save Rawmap
-As...** offers `.zip` first. The `.zip` holds the map and every mod it uses, so send that one file.
-Your friend opens it with **File > Load Rawmap...**. Installed mods take priority, and the ZIP
-fills in any missing ones. You can load a JSON file directly if you already have the mods.
-[See what happens when a mod changes](#when-a-mod-changes).
-
-A prefab that uses mods travels the same way: its **Export** writes one `.zip` with its mods (see
-[The Prefabs Tab](#the-prefabs-tab)). To share a mod on its own, send its folder; the other player
-selects its `mod.json` with **Install mods**.
-
-### Uninstalling a mod
-
-**Uninstall** removes a mod from this computer. Before anything happens you see what it will do:
-if the open map uses the mod, the map is cleaned of it first, with the same list as Remove from map;
-the mod's Toybox rows leave the editor; and its folder moves to the Windows Recycle Bin. When the
-editor's undo history has to be cleared, the confirmation says so. It also says how many of your
-saved maps use the mod. Restore the folder from the Recycle Bin or subscribe to the mod to
-see its objects again in those maps.
-
-### When something goes wrong
-
-A mod with a problem gets a yellow triangle, and the details pane starts with "Needs attention:" and
-the cause. A problem in one mod never affects the others. If a change you made breaks your own mod,
-the cause reads "its latest build failed: ...; the last working version keeps serving until it
-builds", so your maps keep working while you fix it. When several mods need attention, the yellow
-triangle at the top of the list shows only those.
-
-### Mod console commands
-
-Everything the Mods tab does is also a console command. `sh_mods help` prints the full list.
+#### Collecting, Filtering & Inspecting Stacks
 
 | Command | What it does |
 |---|---|
-| `sh_mods` or `sh_mods status` | Show what the installed mods serve. |
-| `sh_mods list` | List the mod folders. |
-| `sh_mods rescan` (or `refresh`) | Read `mods\` again, build changed folders and bring the changes into the running game. |
-| `sh_mods new "<name>"` | Make a new mod folder. |
-| `sh_mods build "<folder>"` | Check one folder and build it. |
-| `sh_mods rebuild "<folder>"` | Build one folder again, then rescan. |
-| `sh_mods install "<folder>"` | Copy a mod folder into `mods\` and make it available; a folder without `mod.json` installs every mod below it. |
-| `sh_mods verify "<mod>"` | Check one mod's files against their recorded hashes. |
-| `sh_mods doctor [verify]` | Explain every mod's state and any conflicts; `verify` also checks every file. |
-| `sh_mods map` | Show the open map's details and the mods it uses. |
-| `sh_mods map add "<id>"` | Use a mod in the whole open map without placing anything. |
-| `sh_mods map remove "<id>" [--yes]` | Show what removing the mod from the open map deletes; `--yes` does it. |
-| `sh_mods uninstall "<id>" [--yes]` | Show what uninstalling the mod does; `--yes` does it. |
-| `sh_mods choose "<game file>/<path>" "<key>"` | Pick whose edit the open map uses where two of its mods disagree. |
-| `sh_mods palette rebuild` | Rebuild the editor's Toybox rows (a rescan does this for you). |
-| `sh_mods palette check` | Diagnostic: report the editor's Toybox rows. |
-| `sh_mods held [filter]` | Print what the game was given under each file name this session. |
-| `sh_mods copystock "<engine path>" "<file>"` | Write a game file's bytes to a file. |
-| `sh_mods export "<path.zip>"` | Write the open map and its mods to one ZIP. |
-| `sh_mods import "<path.zip>"` | Install a ZIP's mods and stage its map. |
-| `sh_mods push "<mod>" "<ref>"` | Upload a mod to the mod store by hand. |
-| `sh_mods pull "<bundle hash>"` | Download and install a mod from the mod store by hand. |
-| `sh_mods release "<ref>"` | Release an upload on the mod store. |
-| `sh_mods retry` | Retry uploads that failed and wait in the queue. |
-| `sh_mods cancel` | Stop the running mod store job. |
-| `sh_mods removed` | Say where uninstalled mods go: the Windows Recycle Bin. |
-| `sh_mods migrate [--again]` | Move the mods of an `overrides` folder into `mods\`. |
+| `sh psel [stack]` | Pushes your current 3D editor selection onto `stack` (default `0`), preserving selection order, then deselects in-game. |
+| `sh phov [stack]` | Pushes whichever entity your 3D cursor is hovering onto `stack` without duplicates. |
+| `sh pr <stack> <lo> <hi>` | Pushes every valid entity ID in the inclusive range `lo..hi` onto `stack`. |
+| `sh pg <group>` or `sh pg <stack> <group>` | Copies a named group's IDs onto stack `0` (or onto `<stack>` when given first). |
+| `sh pop2g [stack] <group>` | Moves `stack` (default `0`) into persistent named `<group>`, replacing any earlier contents. |
+| `sh popsel <stack\|group>` | Selects every entity stored in `<stack>` or `<group>` inside DOOM's 3D editor. |
+| `sh cstk [stack]` | Empties `stack` (default `0`). |
+| `sh filtinh <stack> <inherit>` | Keeps only entities on `<stack>` whose **Inherits** path matches `<inherit>`. |
+| `sh filtcls <stack> <classname>` | Keeps only entities on `<stack>` whose **Class name** matches `<classname>`. |
+| `sh chkstk [stack]` | Prints IDs and names in `<stack>` (omit `<stack>` to summarize all non-empty stacks). |
+| `sh chkgrp [group]` | Prints IDs in `<group>` (omit `<group>` to list every named group and its count). |
+| `sh clrgrp <group\|*>` | Deletes named `<group>` (`*` deletes all named groups). |
 
----
+#### Bulk Property & Wiring Commands
 
-## Inside DOOM's Editor
+Use dot paths for nested fields (for example `renderModelInfo.customMaterial` or `clipModelInfo.size.x`). Notice that `bse`, `accl`, and `acctargets` pop the **last** entity selected before `sh psel` as the target/receiver, so they run on numbered stacks only:
 
-Some of Snapmap+'s features live inside DOOM's own editor rather than in the
-Snapmap+ window: the **Module Properties** panel, the **SNAPMAP+ MOD SETTINGS**
-tab under **Settings > Properties**, and the Start menu. They change the shape
-of a map itself, from the size of a room to the distance the game draws, and
-each one says whether a map that uses it still plays for people without
-Snapmap+.
-
-### Resizing Grid Rooms
-
-Highlight a **classic or modern Grid Room** in DOOM's editor and press **X** to
-open **Module Properties**. Change **Grid Room Size** X, Y and Z. This works in
-Blueprint mode and keeps the Blueprint camera. Left Ctrl opens the action menu;
-the size controls are in DOOM itself.
-
-Each room keeps its own dimensions. Doors and frames stay their original size,
-and all of the room's built-in lights follow the resized room: they spread with
-the walls, the ceiling light stays just under the roof, and the room looks the
-same after you save and reload it. Brightness and color do not change. Objects
-you placed keep their module-local positions and sizes, so inspect objects near
-the walls after shrinking. Connected branches move to retain their doorways;
-conflicting connection loops and new overlaps can prevent an edit.
-
-| Grid Room | Original X / Y / Z | Minimum X / Y / Z |
-|---|---|---|
-| Classic | 2560 / 2560 / 2048 | 416 / 416 / 304 |
-| Modern | 5120 / 5120 / 3392 | 864 / 272 / 432 |
-
-Out-of-range values clamp and the panel shows the applied dimensions. Only the
-value you changed is adjusted. If a room cannot grow further on that axis, the
-panel keeps the size that fits; the Snapmap+ log (`sh_backend.log`) says which
-room or connected module reached which limit. A room that already extends past
-the limit can always be made smaller. The maximum
-follows the current `snapEdit_environmentModuleBounds` cvar, the room's world
-position and its connected neighbors. Raising that cvar allows larger rooms
-without restarting, up to native collision and navigation coordinate limits.
-Snapmap+ does not change the cvar for you. The current process retains up to
-64 distinct size/type combinations; restart DOOM if that cache fills.
-Keep the world cvar large enough when reopening or playing a map authored with
-a raised limit; the room dimensions are saved, but this cvar is not stored in
-the map. For example, `snapEdit_environmentModuleBounds 30000` permits a larger
-world box, while each room still has to fit at its actual position.
-
-Save and load normally. Collision, navigation and marked blocking-volume
-navigation use the resized room. **Players need Snapmap+ to load these maps.**
-The resizing feature is included in the existing backend DLL; it needs no
-separate file beside the map.
-
-To return a map to vanilla compatibility, restore every Grid Room to its
-original dimensions, turn **Unlock View Distance** off, and remove any
-other mod-only content. Save again.
-
-The faint green surface grid appears when placing or moving objects that use
-the game's navigation placement display, such as demons. Its brightness pulses,
-so it can become very faint while still enabled. It follows the room's native
-display surfaces, rather than covering every wall or appearing for every prop
-or logic object. **Snap to Grid** moves the held object to the editing grid;
-it does not toggle this display. The custom blocking-volume navigation preview
-is a separate overlay.
-
-### Placing objects anywhere
-
-With Snapmap+ installed you can place or move any object anywhere in Object Mode, including in
-open air. Demons, the player start, encounter spawners, AI path and combat points, item hints and
-pickups normally turn red and refuse to be put down unless they touch a floor; with Snapmap+ they
-stay green and are placed exactly where you hold them. A floor or wall under the object still
-works as before, and **Z (Drop to Floor)** still drops it straight down. An object that overlaps
-another one, or that is outside every module, is still refused.
-
-The map stores only each object's position, so it opens normally without Snapmap+. There, a
-floating object stays where you put it, but if someone picks it up it turns red and can only be
-put down again on a floor.
-
-In Play, a player start in the air starts the player on the floor below it, and demons placed in
-the air are on the floor once they become active.
-
-## Map bounds and Blueprint zoom
-
-Snapmap+ adds a third tab to DOOM's **Settings > Properties** panel. Switch
-tabs with the bumpers (or Q / E) or click the third diamond at the top of the
-panel; the tab is titled **SNAPMAP+ MOD SETTINGS**. Every setting on it is a
-Snapmap+ mod. Stepping a number past either end of its range stops at that end.
-If the tab cannot be installed on your game build, the same controls appear at
-the end of the first tab.
-
-| Setting | Default value | Values |
-|---|---|---|
-| Unlock Map Bounds | Off (16000, native) | Off or On (32671 game units) |
-
-**Unlock Map Bounds** is an on/off setting. SnapMap normally marks any module
-that reaches beyond 16000 units from the map center in X, Y or Z as an invalid
-placement. Turning it on widens that box to the largest size the game can
-handle, 32671 units, for this map; the editor camera, the Blueprint floor grid
-and the Blueprint floor range follow. Choose **Apply**, then save the map; the
-setting is stored inside the map and is used whenever the map is edited, played
-or loaded directly. A map saved by an earlier Snapmap+ version with a number
-between the two keeps that number and shows the setting as On until you change
-it.
-
-The highest value is 32671. Collision and AI navigation store world positions
-as 16-bit numbers that end at 32767, and navigation reaches up to 96 units
-beyond a module, so modules cannot go farther even with Snapmap+.
-
-Only Snapmap+ can open the extra space. Each PC checks module positions with
-its own limit when it loads a map, so players without Snapmap+ see the modules
-past 16000 as invalid and the game can crash loading the map. Keep the default
-for maps you want everyone to play. Turning the setting off removes the
-requirement, as long as no module still sits outside the native box.
-
-Snapmap+ also lets the Blueprint camera zoom out until the whole map fits on
-screen, on any map: up to 44000 units above the floor instead of DOOM's 16000,
-or about 90000 when the map uses **Unlock Map Bounds**. While you are zoomed
-out in Blueprint the game draws far enough to keep the floor in view, and the
-editor's fog-free space is enlarged so the camera never ends up looking through
-a thick blue fog. This is an editor convenience on your PC only and changes
-nothing in your maps.
-
-Because the zoom-out limit grows with the map bounds, a fully zoomed-out map
-with **Unlock Map Bounds** fills the screen just as a native map does: the
-floor grid and the space for modules are about twice as wide in game units,
-but they look the same size on screen. Compare the two at the same camera
-height to see the difference. Modules can be hovered, grabbed and placed from
-any zoom level.
-
-### Unlock view distance
-
-Open **Settings > Properties** in DOOM's SnapMap editor and switch to the
-**SNAPMAP+ MOD SETTINGS** tab; the setting is **Unlock View Distance**. Choose
-**Apply**, then save your map normally. Cancel discards unapplied changes. The
-setting is saved into this map and works with both OpenGL and Vulkan. Loading
-another map uses that map's own setting.
-
-| Setting | Default | Values |
-|---|---|---|
-| Unlock View Distance | Off | Off or On |
-
-- **Off (default):** the map is drawn exactly as the unmodified game draws it.
-  Each environment keeps its own far-clip distance and its own fog, and
-  modules, **Set Environment** and **Player Set Environment** logic nodes and
-  campaign environments such as the Lazarus archive (15000) all keep control.
-  A room on the **Default** Environment FX draws to 60000 units in the editor,
-  darkening into fog after about 32000, but only 8192 units in Play. Many other
-  Environment FX stop at 8000, 8192, 10000 or 32768.
-- **On:** the map draws to 200000 units, the farthest the game allows, in the
-  editor (every camera, Blueprint included) and in Play. That removes the
-  black wall where the game used to stop drawing, and it is the only thing the
-  setting changes: each Environment FX keeps its fog, color, grading and
-  lighting exactly as DOOM draws them. Set Environment and Player Set
-  Environment nodes still change the environment; only the distance is
-  replaced. It is not infinite.
-
-Turning the setting on modifies the map: it is stored in the map as a string
-variable named `smp.render.v1`. Turning it off and applying removes that
-variable again, so the next save writes the map exactly as the unmodified game
-would. Players without Snapmap+ can load a map saved with it on; they see the
-map with its original environments.
-
-On a four-room test map, frame times were the same with the setting on and off
-(the game stayed at its 60 frames per second limit in the editor and 200 in
-Play either way), but a large open room with many objects in view can still
-cost more, because nothing past the old distance is cut away any more.
-
-Fog is not a map setting. Use environments and Set Environment nodes for fog;
-this setting never changes it, so a foggy environment stays as foggy with the
-setting on as with it off.
-
-Maps saved with earlier Snapmap+ versions, which stored a View Distance number,
-read as follows: a distance of 8192 (the old default) reads as **Off**, and its
-variable is removed the next time the map is saved; any other distance,
-including 0, reads as **On**. Their old map fog values are ignored. Maps saved
-with the former enable switch off read as **Off**.
-
-### AI navigation on Blocking Boxes
-
-Enable **AI Navigation** and **Block Demons** on a Blocking Box to use its exposed,
-walkable surfaces for demon navigation. Rotating a box can make one of its sides
-the new walking surface. Slopes retain their actual angle, and overlapping boxes
-contribute their exposed surfaces.
-
-Default-sized boxes work too, including in maps created before Snapmap+ was
-installed, and they keep their navigation preview after you save. You do not need
-to resize a box or recreate the map to enable navigation.
-
-For a wall that demons should go around, leave **AI Navigation** off and keep
-**Block Demons** on. Ordinary Blocking Boxes already participate as obstacles,
-including where they overlap custom navigation. Enable AI Navigation when the
-box should also provide a walkable top or slope. Vertical walls and downward
-faces do not become walking surfaces; climbing uses approach and landing
-connections between valid surfaces.
-
-The green preview shows the smallest demon navigation size. Larger demons need
-more standing room and clearance, so a narrow green surface may still be too small
-for a hell knight. Climbing also requires an available traversal animation and
-clear approach and landing positions; the floor-side positions account for the
-whole rotated box, including an overhanging slope.
-
-Demons climb a marked box from any side whose foot is open floor, not only from
-the side whose floor strip happens to match the box's: a box set across one of a
-room's floor seams gets climbs on all of its free faces. Each long face carries
-several climbing points, roughly every 192 units of edge, so a demon standing
-beside a step uses the nearest one instead of walking to the middle of a far
-face. The room's own floor is cut around every box that stands on it, or that
-hangs over it lower than the demon is tall, the same way a box top is cut around
-a box standing on it: a demon routes around the box to a climbing point rather
-than walking into its side. A box high enough to walk under leaves the floor
-alone. Every climb, drop and leap is also checked along the path the animation
-takes, so a demon never climbs or drops through a box, a floor slab or a
-neighbouring step; where a run-up would start under an overhang it is moved
-into the open, and a climb with no clear path is left out.
-
-When you build a staircase from overlapping, floating boxes, the step above
-shadows the faces of the step below it, so a fanned stair may keep floor climbs
-on only two or three faces of its first step. Run `sh_navmesh` to see, for each
-box and demon size, which faces have a climb and why the others do not
-("blocked" means another box overhangs the run-up, "inside" means the face is
-buried in another box).
-
-Once the navmesh has been built, the faint green placement grid you see while
-holding a demon follows it: the grid stops around every AI Navigation box the
-demon would have to walk around, leaving a margin as wide as that demon's
-clearance, and carries on under a box that is high enough for it to walk
-beneath. Larger demons leave wider gaps, so pick up the demon you intend to
-place to see exactly where it can stand; unticking AI Navigation on every box
-in a room brings back the room's normal grid.
-
-A map can hold up to 65,536 boxes with **AI Navigation** or **Block Demons** and
-8,192 placed modules. Each module copy (a "room" in the messages) bakes up to
-2,048 boxes, and up to 2,048 walkable pieces per demon size. Past any of these the
-extra boxes are left out and named, and the rest of the map keeps its navigation.
-
-When something does not fit, Snapmap+ leaves out the smallest part it can instead
-of refusing the map:
-
-- A box whose size, rotation or room cannot be read, or that two rooms claim, is
-  left out on its own. A box in a room whose position cannot be read is left out
-  with that room's other boxes only.
-- The engine allows at most 256 routes out of one navigation area. When a busy
-  floor would pass that, the boxes adding the most routes there give up just
-  enough of them.
-- The engine loads no navigation tree deeper than 128. The generated part of
-  the tree is rebuilt balanced after every route is placed, so even hundreds of
-  boxes stay well inside that; a room that would still pass it keeps three
-  quarters of its floor boxes at a time until it fits.
-- One room's navigation file is kept within 16 MiB. Very many boxes close
-  together (hundreds within jumping range of each other) can pass that. A leap
-  to a far box top is dropped when a nearer landing already reaches the same
-  box with a shorter leap, so every top stays reachable with far fewer links.
-  The room then keeps the shortest moves out of each box and gives up the
-  longest leaps until it fits; only if that is not enough does it give up floor
-  boxes, three quarters at a time.
-- Each demon size is baked on its own. If the smallest size cannot be built,
-  larger demons still use the boxes, and a size that failed is not baked again
-  at Play unless the map changed.
-- A room that cannot be built at all keeps its normal navmesh; the other rooms
-  are still built.
-
-Boxes that lost routes or were left out this way are drawn amber in the preview.
-The completion toast says **Navmesh Built**, **Navmesh Partly Built** with how
-many rooms were built and the first room that kept or lost something and why, or
-**Navmesh Build Failed** when no room could be built or the map could not be read.
-The View menu shows the same summary. Run `sh_navmesh` in the game console: it
-prints one block per room and demon size with the counts, one reason per line
-and a table of which box faces demons can climb from the floor;
-`sh_backend.log` has the same facts on single lines. The one route refusal left is a module whose own navigation already fills
-an area; the boxes routing into it are marked red. An obstructed or disconnected
-route can also stop a demon without removing the navigation mesh. Leave enough
-room around wall ends for the intended demon size and keep spawn, approach and
-landing points clear.
-
-Build navigation from the editor's Start menu with **Build Navmesh**, below
-**Save As** and above **Play**. The game shows **Building Navmesh** while the worker runs, then a
-native completion toast, just like ordinary Save. This does not save or name
-the map, and it does not require a player start. It also works in Blueprint mode
-and with the green preview turned off.
-
-The same operation is available through **View > Update Navmesh** in Snapmap+.
-The preview is read when the map opens and when you request an update.
-Editing does not read the map. When you add, delete, move or change
-the flags of a box with **AI Navigation** or **Block Demons**, the View menu says
-**Navmesh is out of date**. Other edits do not change it. The preview hides while
-geometry is held. Play always uses the current map: if it changed since the last
-update, Play bakes it again, but only the rooms that changed. Each room's
-navigation for all three demon sizes is kept after it is built, so a room whose
-boxes and position are unchanged is not baked again at the next Play, after
-reloading the map, or when it is launched from outside the editor. Build Navmesh and the preview bake all three demon sizes, so the first Play
-reuses them. If the View menu says **Could not read this map**,
-run `sh_navmesh` for the reason.
-
-Duplicated boxes that share an ID keep their navigation when the map assigns
-that ID to one module. An ID assigned to different modules is ambiguous, so the
-boxes carrying it are left out; the rest of the map keeps its navigation.
-Baking runs in the background, so the previous lines can remain briefly while the new
-result arrives. `sh_perf` reports time spent reading the map and building the
-preview; `sh_perf reset` clears those counters.
-
----
-
-## SnapStack (Bulk Editing)
-
-**SnapStack** lets you edit many entities at once from the **DOOM console** (press **~** to open it),
-instead of one at a time through the Entity State panel. Every command starts with `sh`.
-
-### The stack/group model
-
-Most SnapStack commands work against a **stack** — a scratch list of entities, numbered (stack 0 is the
-default) — or a **group**, a *named* list that (unlike a stack) doesn't get cleared out after you use it.
-Groups are what you want for running several edits against the same set of entities without reselecting
-them each time.
-
-- `sh psel [stack]` — takes your current in-game selection and pushes it onto a stack (default stack 0).
-  De-selects everything in-game once it's stored, and reports how many entities landed in which stack.
-  Right-clicking a row in the Entities tab and choosing **Push to stack 0** does the same thing for that
-  one entity.
-- `sh phov [stack]` — pushes whatever entity you're currently hovering (not necessarily selected) onto a
-  stack. Pushing the same one twice doesn't duplicate it.
-- `sh pr [stack] [lo] [hi]` — pushes every valid id in the inclusive range `lo..hi` onto a stack, without
-  needing to select any of them first.
-- `sh pg [name] [stack]` — pushes a named group's ids onto a stack (`sh pg [name]` alone targets stack 0)
-  — the reverse direction of `pop2g` below.
-- `sh pop2g [stack] [name]` — moves a stack's contents into a named group (replacing that group's
-  previous contents, if any).
-- `sh popsel [stack or group]` — re-selects, in-game, everything stored in a stack or group. Useful both
-  for finding something you can only see in the Entities list, and for pulling a group's contents back
-  into a stack you can run other commands against.
-- `sh cstk [stack]` — empties a stack out. (Right-clicking in the Entities tab and choosing **Clear stack
-  0** does the same thing for stack 0 specifically.)
-
-### Narrowing a stack
-
-Once a stack has entities in it, you can filter it down before running an edit — useful when a selection
-(or a range/group) contains more than what you actually want to change:
-
-- `sh filtinh [stack] [inherit]` — keeps only the stacked entities whose **inherit** matches.
-- `sh filtcls [stack] [classname]` — keeps only the stacked entities whose **classname** matches.
-
-### Bulk-edit commands
-
-All of these take `[stack or group]` first, then more arguments, and (when a stack is used) clear that
-stack once they run:
-
-| Command | What it sets |
+| Command | What it changes |
 |---|---|
-| `sh bsi [stack/group] [property path] [value]` | An integer property |
-| `sh bsf [stack/group] [property path] [value]` | A float/decimal property |
-| `sh bsb [stack/group] [property path] [value]` | A boolean property (`true`/`false`) |
-| `sh bss [stack/group] [property path] "[value]"` | A string property (quote the value) |
-| `sh bsin [stack/group] [inherit path]` | The **inherit** of every entity in the stack/group |
-| `sh bscls [stack/group] [classname]` | The **classname** of every entity in the stack/group |
-| `sh bsincls [stack/group] [inherit] [classname]` | Both inherit and classname together, safely (no momentary mismatch) |
-| `sh bse [stack] [property path]` | Sets a string/reference property on every OTHER entity in the stack to the ID of the LAST entity selected before `sh psel` |
-| `sh accl [stack]` | Pops the LAST entity selected before `sh psel` as a receiver, and reference-assigns every OTHER entity in the stack onto it |
-| `sh acctargets [stack]` | Appends every OTHER entity in the stack to the `targets` list of the LAST entity selected before `sh psel` |
+| `sh bsi <stack\|group> <path> <int>` | Sets an integer property on every entity in the stack or group. |
+| `sh bsf <stack\|group> <path> <float>` | Sets a decimal/float property on every entity in the stack or group. |
+| `sh bsb <stack\|group> <path> <true\|false>` | Sets a boolean property on every entity in the stack or group. |
+| `sh bss <stack\|group> <path> "<string>"` | Sets a quoted string property on every entity in the stack or group. |
+| `sh bsin <stack\|group> <inherit>` | Sets **Inherits** across the set (checked against each entity's class before applying). |
+| `sh bscls <stack\|group> <classname>` | Sets **Class name** across the set (checked against each entity's inherit before applying). |
+| `sh bsincls <stack\|group> <inherit> <classname>` | Reclasses **Inherits** and **Class name** together as one validated pair per entity. |
+| `sh bse <stack> <path>` | Pops the last entity on `<stack>` and writes its ID string into `<path>` on all remaining entities. |
+| `sh accl <stack> <path>` | Pops the last entity on `<stack>` as receiver and appends all remaining entities to its `<path>` reference list. |
+| `sh acctargets <stack>` | Pops the last entity on `<stack>` and appends all remaining entities to its `targets` list. |
+| `sh mkcmd <stack\|group> [template]` | Synthesizes a reusable command-entity macro from the stacked or grouped entities. |
 
-`[property path]` uses dots for nested properties — `clipModelInfo.size.x`, `renderModelInfo.color.r`,
-and so on, the sub-property you want to change written last. Get `inherit`/`classname` wrong together
-(with `bsin`/`bscls` alone rather than `bsincls`) and you risk the same mismatch crash as reclassing a
-single entity by hand — see [Reclassing an Entity](#reclassing-an-entity).
+#### Worked SnapStack Examples
 
-`bse`, `accl`, and `acctargets` all need to know which entity was selected *last* — since groups don't
-track that, those three only work against a stack.
+Retexture a batch of selected props or volumes at once:
 
-One more, a bit different from the rest: **`sh mkcmd [stack]`** synthesizes a reusable command-entity
-macro out of everything currently in a stack, rather than editing a property on each entity directly.
-
-### A few worked examples
-
-**Retexture a group of objects at once:**
-```
-(select the objects to receive the property)
+```text
+// 1. Select the objects in DOOM's 3D editor, then run:
 sh psel
-sh bss 0 renderModelInfo.customMaterial "material/snapmap/dynamic_block_solid"
+sh bss 0 renderModelInfo.customMaterial "textures/snapmaps/hotspots/ind_panels_steel"
 ```
 
-**Bind several objects to a mover, all at once, with rotation:**
-```
-(select the objects to bind, not the mover)
+Bind several detail props to a Mover with rotation locked to the parent:
+
+```text
+// 1. Select the detail props (not the mover) in DOOM:
 sh psel
 sh pop2g 0 binds
 sh bsb binds bindInfo.bindOriented true
 sh popsel binds
-(select the mover)
+// 2. Shift-select the mover LAST so it sits on top of stack 0:
 sh psel
 sh bse 0 bindInfo.bindParent
 ```
 
-**Wire one entity to signal several others via `targets`, quickly:**
-```
-(select the entities that should be signaled)
-(then also select the entity that will do the signaling — last)
+Wire one trigger or logic output to signal several lights or FX via `targets`:
+
+```text
+// 1. Select the lights/FX to be signaled first, then select the signaling node LAST:
 sh psel
-sh acctargets 1
+sh acctargets 0
 ```
 
-### New in Snapmap+
+### Mapper & Playtesting Console Reference
 
-A few extra commands beyond the original SnapStack set, for inspecting stacks/groups directly instead of
-guessing what's in them:
+Snapmap+ unlocks developer console variables and `+<cvar>` launch options automatically. Run **`sh_help`** in the console (<kbd>~</kbd>) anytime to print the active command list. (Commands for compiling external assets, building mod packages, and inspecting C++ engine types are covered in the [Modding Guide](/guides/modding).)
+
+#### Editor, Navigation, Rawmaps & Prefabs
+
+| Command / Cvar | What it does |
+|---|---|
+| `sh_help` | Prints every active Snapmap+ console command and cvar with descriptions. |
+| `sh_target_any` | Toggles direct green-wire targeting onto non-logic entities and reveals hidden/campaign Toybox tiles. |
+| `sh_gridsize [x y z [instance]]` | Prints the selected Grid Room's size, or resizes it with the same clamp checks as **Module Properties**. |
+| `sh_navmesh [reads\|detail]` | Reports baked AI navigation per room and demon size, including per-face climb reasons (`reads` and `detail` show read timings and cache stats). |
+| `sh_rawmaps [status\|list\|load\|save\|savepath\|default\|overwrite]` | Manages rawmaps from the console (`load <path>` opens a `.json` or `.zip` immediately; `save [path]` exports; `overwrite on` lets DOOM's native Save overwrite the borrowed slot for the current session only). |
+| `sh_prefab <mods\|export\|import>` | Checks a prefab's mod readiness (`mods "<name>"`), exports `<name>` to `<path.zip>`, or imports a `.zip`/`.json`. |
+| `sh_pretty_on <0\|1>` | Default `0`. Set `1` to pretty-print saved rawmap JSON with line breaks and indentation. |
+| `sh_disable_devmode` / `sh_reenable_devmode` | Turns DOOM's developer mode off or back on without dropping your Bethesda.net connection. |
+
+#### Managing Mods & Solo Playtesting Cheats
 
 | Command | What it does |
 |---|---|
-| `sh chkstk [N]` | Inspect stack `N` (ids + id-strings); omit `N` to summarize every non-empty stack. |
-| `sh chkgrp [name]` | Inspect a group's ids; omit `name` to list every group and its count. |
-| `sh clrgrp <name>` or `sh clrgrp *` | Delete a named group entirely (`*` deletes all of them). |
-| `sh snapstack_diag` | Diagnostic: reports which SnapStack implementation is currently handling commands. |
+| `sh_mods [status\|list\|rescan]` | Shows served mod state, lists folders in `mods\`, or rescans and hot-reloads changed local mods (`refresh`). |
+| `sh_mods install "<path>"` / `uninstall "<mod>" [--yes]` | Copies and builds a mod folder into `mods\`, or previews/runs Recycle Bin uninstall. |
+| `sh_mods map [add\|remove "<mod>" [--yes]]` | Prints the open map's mod usage, enables a whole-map mod (`add`), or previews/removes a mod (`remove`). |
+| `sh_mods choose "<file>/<path>" "<mod>"` | Picks which mod wins a conflict in the open map (same as **Choices between mods**). |
+| `sh_mods doctor [verify]` | Prints every mod's state, plain-English causes, file overrides, and conflicts (`verify` rechecks file hashes). |
+| `noClip` | Toggles no-collision flight during solo Play. |
+| `infiniteHealth` | Prevents losing health during solo Play. |
+| `noPlayerDeath` / `noPlayerKill` | Prevents dying or instant-kill triggers during solo Play. |
+| `noTarget` | Makes demons ignore you during solo Play. |
+
+<div class="guide-callout is-tip">
+  <p><strong>Respawn-persistent playtest cheats:</strong> Any of the five player cheats you toggle on during a solo Play test stays active across respawns for that run, then resets cleanly to off the next time you enter Play.</p>
+</div>
 
 ---
 
-## Advanced: Every Console Command
+## Reporting Bugs, Feedback & Crash Reports
 
-Everything above covers Snapmap+ through its window. Snapmap+ also adds a set of commands straight to
-DOOM's own console (press **~** to open it) — some are shortcuts for things the window already does,
-others are console-only tools with no window equivalent. Run **`sh_help`** at any time to print the
-full, current list with descriptions directly from the running build; the tables below are the same
-list, organized by what each command is for. (Not repeated here: `sh` and its bulk-edit subcommands,
-`sh_target_any`, and `sh_mods` — those are covered in their own
-sections above.)
+Click the **`?`** button at the far right of Studio's status bar to open **Send feedback** and file an issue straight to the project tracker without leaving DOOM or signing into GitHub.
 
-### Inspecting entities and resources
+<figure class="guide-shot">
+  <img src="/images/feedback-dark.png" alt="The Send feedback dialog in Snapmap+ Studio with Category, Title, Details, and optional Contact fields" loading="lazy">
+  <figcaption>The built-in <strong>Send feedback</strong> dialog opened from the status bar's <strong>?</strong> button.</figcaption>
+</figure>
 
-| Command | What it does |
-|---|---|
-| `sh_spawn <entitydef> <name>` | Spawn an entity definition at your position and teleport to it. |
-| `sh_dumpdef <entity name>` | Print — and copy to your clipboard — an existing entity's resolved entity definition. |
-| `sh_spawninfo` | Generate `spawnOrientation` / `spawnPosition` values from your current position in the map. |
-| `sh_entlist` | List every editor entity type the engine knows about. |
-| `sh_listres <resource class> [filter]` | List every resource of a given class (e.g. `idMaterial`), optionally filtered by name. |
-| `sh_type <type or enum> [-v]` | Print the fields of an idTech class, or the values of an enum. Add `-v` to also see each field's byte offset and size. |
-| `sh_validclasses <inherit>` | List the engine-valid classnames for a given inherit — the same list that fills the Classname dropdown in the [Entity State Panel](#the-entity-state-panel). |
-| `sh_dumpmap <name>` | Dump the currently generated `.map` (including SnapMap's own auto-generated version) to a file, for debugging. Works in the SnapMap menu as well as in the editor. The name is **game-relative**, not a Windows path: a bare name lands in `<game dir>\base\mapdumps\<name>.map`, and the `.map` extension is always forced. Dumping the same name twice never overwrites — repeats become `<name>_2.map`, `<name>_3.map`, and so on. Pass a name containing a `/` (e.g. `arena/pass1`) to choose your own subfolder under `base\`; it is created for you. The command prints the full path it wrote. |
+Pick a **Category** (**Bug report**, **Feature request**, **Incorrect description / info**, or **Other**), add a short **Title** and **Details** (steps to reproduce help most), and leave an optional **Contact** handle only if you want a reply. Each submission includes your Snapmap+ version, active renderer, and DOOM build fingerprint (`DOOM 2016 build 13954591 (..., Vulkan, ...)`), and automatically groups onto an existing tracker issue if someone already reported the same bug.
 
-### Rawmaps
+### Fault Shield, Crash Dialog & Privacy
 
-| Command | What it does |
-|---|---|
-| `sh_rawmaps` or `sh_rawmaps status` | Show the rawmap state, the Load Path and the Save Path, and what the last save wrote. See [Rawmaps](#rawmaps). |
-| `sh_rawmaps help` | List every `sh_rawmaps` verb. |
-| `sh_rawmaps list [folder]` | List rawmap files in the default folder, the Load Path's folder, or a folder you name. |
-| `sh_rawmaps on` / `sh_rawmaps off` | Turn **Use Rawmaps for Every Save/Load** on or off. `sh_rawmaps_on` and `sh_rawmaps_off` do the same. |
-| `sh_rawmaps load <path>` | Point the Load Path at a `.json` or `.zip` and stage it. |
-| `sh_rawmaps load` | Open the Load Path as a new map, or stage it for the next map you open if the editor is not up yet. |
-| `sh_rawmaps save [path]` | Write the open map to the Save Path, or to the path you give, and keep saving there. |
-| `sh_rawmaps savepath [default\|rawmap\|<path>]` | Choose where saves go: the default file, the rawmap you opened, or a file you name. |
-| `sh_rawmaps default` | Put both paths back to the default files. |
-| `sh_rawmaps overwrite [on\|off]` | Off by default. On lets DOOM's Save replace the saved map a rawmap opened over, until you close DOOM. |
-
-### Compiling assets
-
-| Command | What it does |
-|---|---|
-| `sh_genbmodel <input> <output>` | Generate a bmodel from a `.obj`, `.ase`, or `.lwo` file. |
-| `sh_genmd6model <input> <output>` | Compile a `.md6model` into a `bmd6model`. |
-
-### Player cheats
-
-Five toggles for your own player, mainly useful while testing a map solo:
-
-| Command | What it does |
-|---|---|
-| `noClip` | No-collision flight. |
-| `infiniteHealth` | You can't lose health. |
-| `noPlayerDeath` | You can't die. |
-| `noPlayerKill` | You can't be killed outright. |
-| `noTarget` | Enemies ignore you. |
-
-### Cvars
-
-Settings you read or change with `<name>` or `<name> <value>` in the console:
-
-| Cvar | Default | What it does |
-|---|---|---|
-| `sh_pretty_on` | `0` | Type `sh_pretty_on 1` to turn on, `sh_pretty_on 0` to turn off. On, it pretty-prints every rawmap Snapmap+ saves: **Save Rawmap**, **Save Rawmap As...**, `sh_rawmaps save`, and DOOM's own Save while **Use Rawmaps for Every Save/Load** is on. At `0`, rawmaps are compact JSON. |
-| `sh_copy_reslist_to_clipboard` | `0` | Copy `sh_listres` output to the clipboard automatically. |
-
-### Developer and diagnostic tools
-
-The rest exist mainly for Snapmap+'s own developers to debug the engine hooks — you're unlikely to need
-them, but they're listed here for completeness since `sh_help` shows them too:
-
-| Command | What it does |
-|---|---|
-| `sh_navmesh` | Show the baked AI navigation the current map uses: which modules and nav classes, or why a bake was refused. See [AI navigation on Blocking Boxes](#ai-navigation-on-blocking-boxes). |
-| `sh_navmesh marks [count]` | Mark navigation boxes red in the preview, the same way a refused bake marks them. It marks up to `count` boxes in each module (default `4`, maximum `24`). `sh_navmesh marks 0` clears the marks. |
-| `sh_perf` | Show where Snapmap+ spends frame time, such as reading the map and building navigation previews. `sh_perf reset` sets the counters to zero. `sh_perf read` times two ways to read the open map: the whole map at once, and each entity one at a time. It also estimates the cost to read only the navigation boxes. Run it with a map open in the editor. |
-| `sh_alginfo` | Report the status of Snapmap+'s optional math-acceleration layer. |
-| `sh_debugrender` | Renderer debug toggle; `sh_debugrender dumprenderinfo` prints how many rendermodels are active, then names them. |
-| `cs_dontuse` | Toggle higher-precision engine-math overrides — a performance tradeoff, off by default; the name is the warning. |
-| `sh_superscriptop` | Dump SuperScript / eventDef data. |
-| `cs_dumpeventdefs` | Dump every eventDef to a file. |
-| `cs_fieldinfo` | Print field info for a type. |
-| `cs_start_render_logging` | Set up the render-logging hook. |
-| `sh_disable_devmode` / `sh_reenable_devmode` | Turn DOOM's developer features off, or back on, without losing your Bethesda.net connection. |
-| `sh_dialogtest [id] [buttons] [text]` | Raise DOOM's own modal dialog carrying the given text. |
-| `sh_dialogpoll` | Read the answer to the dialog `sh_dialogtest` raised. |
-| `sh_dialogdump` | Print the engine's dialog queue: id, button set, and flag bytes. |
-
----
-
-## Reporting Bugs and Requesting Features
-
-Snapmap+ has a built-in way to send feedback straight to the developers — no GitHub account, no email,
-no leaving the game. Click the small **?** button in the bottom-right corner of the status bar to open
-the **Send feedback** dialog.
-
-![The Send Feedback dialog: category, title, details, and an optional contact field](/images/feedback-dark.png)
-
-Fill in:
-
-- **Category** — Bug report, Feature request, Incorrect description / info (something in this guide or
-  the app's own text is wrong), or Other.
-- **Title** — a one-line summary.
-- **Details** — what happened, what you expected instead, and steps to reproduce if it's a bug. The more
-  specific, the more useful.
-- **Contact** *(optional)* — an email, Discord handle, or GitHub username, only if you want a reply.
-
-Each report also carries the Snapmap+ version, the renderer you are running and your game's identity,
-such as `DOOM 2016 build 13954591 (20240321-104810-ginger-fuchsia, Vulkan, 3d8b4393)`: the DOOM build, the game's own build name, the renderer
-and the start of the executable's fingerprint. That is how the developers tell which DOOM a report came
-from; nothing else about your PC is sent.
-
-Click **Send** and it's filed as a public issue on the project's tracker under the category you picked.
-If someone's already reported the same thing, Snapmap+ recognizes the duplicate and adds your report as
-a note on the existing issue instead of creating a new one.
-
-The same reporting pipeline also backs Snapmap+'s **crash report** dialog: if the game hits a serious
-fault, a crash dialog opens (right away if Snapmap+ recovered in place, or on your next launch otherwise)
-with the error, an optional description of what you were doing, and a checkbox to attach recent log text
-(anonymized — your Windows account and machine name are stripped before anything is sent). Sending it
-files a `crash`-labeled issue the same way, and repeat crashes at the same spot get grouped onto one
-issue rather than filing duplicates.
-
-Nothing is sent unless you click Send — Snapmap+ makes no other network requests on its own.
-
-**Reporting without the app.** If you open an issue on GitHub yourself, say which DOOM build you are
-on: run `snapmap-plus status` in a terminal and paste its `Game:` line (for example
-`DOOM 2016 build 13954591 (20240321-104810-ginger-fuchsia, Vulkan, 3d8b4393)`). If Snapmap+ will not install, paste what the
-installer printed.
+- **Recovered faults vs. terminal crashes:** Snapmap+ runs a resident fault shield inside DOOM. If it catches a recoverable internal fault, it keeps the editor alive and shows an in-session warning toast reminding you to save soon (and if DOOM encounters a damaged local save file, Snapmap+ blocks DOOM's delete prompt so your save file is preserved). If DOOM suffers a terminal crash that closes the process, Studio opens **Snapmap+ crashed last session** the next time you enter the editor, letting you add optional context and check **Attach recent logs** (which strips your Windows account, profile folder, and machine names before sending; clicking **Dismiss** clears the notice and never nags twice).
+- **Network & privacy:** Snapmap+ collects zero telemetry and never sends feedback, logs, or crash dumps unless you click **Send** or **Send report**. Outside explicit reports and map/mod publishing, Snapmap+ connects only to `api.snapmapplus.com` to sync Workshop subscriptions and download missing mod units required by maps you open.
+- **Reporting outside DOOM:** If Snapmap+ won't launch or you prefer opening an issue on GitHub yourself, run `snapmap-plus status` in a terminal and paste its `Game:` line along with any installer output.

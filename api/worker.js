@@ -18,7 +18,11 @@ const STATIC_PAGES = {
   '/changelog': '/changelog.html',
   '/privacy': '/privacy.html',
   '/guides/player': '/guides/player.html',
-  '/guides/modding': '/guides/modding.html'
+  '/guides/modding': '/guides/modding.html',
+  '/guides/modding/weapons-and-skins': '/guides/modding/weapons-and-skins.html',
+  '/guides/modding/demons': '/guides/modding/demons.html',
+  '/guides/modding/converters-and-graphics': '/guides/modding/converters-and-graphics.html',
+  '/guides/modding/api': '/guides/modding/api.html'
 };
 
 const LEGACY_STATIC_REDIRECTS = {
@@ -28,7 +32,11 @@ const LEGACY_STATIC_REDIRECTS = {
   '/snapmap-plus-guide.html': '/guides/player',
   '/snapmap-plus-guide': '/guides/player',
   '/guides/player.html': '/guides/player',
-  '/guides/modding.html': '/guides/modding'
+  '/guides/modding.html': '/guides/modding',
+  '/guides/modding/weapons-and-skins.html': '/guides/modding/weapons-and-skins',
+  '/guides/modding/demons.html': '/guides/modding/demons',
+  '/guides/modding/converters-and-graphics.html': '/guides/modding/converters-and-graphics',
+  '/guides/modding/api.html': '/guides/modding/api'
 };
 
 function corsOrigin(req, env) {

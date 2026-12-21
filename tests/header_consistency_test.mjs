@@ -96,7 +96,19 @@ test('the global header, clean routes, 301 redirects and cached dropdowns work o
     const label = { google: 'Google', steam: 'Steam', discord: 'Discord', github: 'GitHub' };
 
     await t.test('clean extensionless URLs serve 200 and legacy .html or /community URLs 301 redirect', async () => {
-      for (const clean of ['/', '/changelog', '/guides/player', '/guides/modding', '/privacy', '/workshop', '/discussions']) {
+      for (const clean of [
+        '/',
+        '/changelog',
+        '/guides/player',
+        '/guides/modding',
+        '/guides/modding/weapons-and-skins',
+        '/guides/modding/demons',
+        '/guides/modding/converters-and-graphics',
+        '/guides/modding/api',
+        '/privacy',
+        '/workshop',
+        '/discussions'
+      ]) {
         const res = await fetch(url + clean, { redirect: 'manual' });
         assert.equal(res.status, 200, clean + ' returns 200');
       }
@@ -108,6 +120,10 @@ test('the global header, clean routes, 301 redirects and cached dropdowns work o
         ['/snapmap-plus-guide', '/guides/player'],
         ['/guides/player.html', '/guides/player'],
         ['/guides/modding.html', '/guides/modding'],
+        ['/guides/modding/weapons-and-skins.html', '/guides/modding/weapons-and-skins'],
+        ['/guides/modding/demons.html', '/guides/modding/demons'],
+        ['/guides/modding/converters-and-graphics.html', '/guides/modding/converters-and-graphics'],
+        ['/guides/modding/api.html', '/guides/modding/api'],
         ['/community?category=general', '/discussions?category=general'],
         ['/community/new?edit=42', '/discussions/new?edit=42'],
         ['/community/42?comment=c1', '/discussions/42?comment=c1'],
@@ -247,7 +263,8 @@ test('the global header, clean routes, 301 redirects and cached dropdowns work o
         assert.deepEqual(m.texts, ['Home', 'Changelog', 'Modding Guide', 'Discussions']);
         assert.deepEqual(m.current, ['Modding Guide']);
         assert.equal(await page.evaluate(() => localStorage.getItem('sp_nav_guides')), 'modding-guide');
-        assert.equal((await page.locator('main#main').innerHTML()).trim(), '', 'modding guide main body is blank for now');
+        assert.equal(await page.locator('.guide-hub-nav .guide-hub-list a').count(), 5, 'modding guide renders 5-page sidebar switcher');
+        assert.match(await page.locator('.guide-doc h1').textContent(), /Making Mods for Snapmap\+/);
 
         // Navigating to Home and Changelog preserves both cached last-picked labels in the navbar.
         for (const nextRoute of ['/', '/changelog']) {

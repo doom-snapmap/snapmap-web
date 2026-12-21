@@ -118,8 +118,13 @@
     if (!toc || !doc) return;
     var heads = Array.prototype.slice.call(doc.querySelectorAll("h2[id], h3[id]"));
     if (heads.length < 2) {
+      var detailsBox = document.getElementById("guide-toc-details");
       var aside = toc.closest(".guide-toc");
-      if (aside) aside.style.display = "none";
+      if (aside && aside.querySelector(".guide-hub-nav") && detailsBox) {
+        detailsBox.style.display = "none";
+      } else if (aside) {
+        aside.style.display = "none";
+      }
       return;
     }
     /* collapsed by default on small screens (it renders as a block above the doc there) */
