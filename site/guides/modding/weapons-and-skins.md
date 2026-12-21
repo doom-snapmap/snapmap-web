@@ -71,7 +71,7 @@ First-person and third-person player rigs use distinct skeletons in DOOM 2016 so
 - **First-person (`first_person`):** Point this field at an `md6Def` (such as `meshes/skins/doom3_marine/fp_hands.md6.decl`) weighted to DOOM 2016's first-person hands skeleton (`player/fp_hands.md6`). Because the finger, wrist, forearm-roll, and `righthandattach` joints match the stock rig, both stock DOOM 2016 weapon subwebs and modded `hands_subwebs` drive the new hands directly.
 - **Third-person (`third_person`):** Point this field at an `entityDef` inheriting `player_tp_body_mp` (or a compatible `md6Def`) rigged to DOOM's 91-joint multiplayer sync skeleton. Include both the head and torso meshes so third-person cameras, co-op teammates, and Glory Kills render full armor; Snapmap+ adapts the same mesh to the movement skeleton and automatically hides the local player's own head and visor during first-person sync kills so the camera never clips inside the helmet.
 
-```text
+```decl
 // entities/skins/doom3_marine/tp_body.decl
 {
     inherit = "player_tp_body_mp";
@@ -84,17 +84,27 @@ First-person and third-person player rigs use distinct skeletons in DOOM 2016 so
 ```
 
 <figure class="guide-shot">
-  <img src="/images/player-skin-ingame.jpg" alt="Selecting a Player Skin on the *Custom > Player Skin logic node in DOOM" loading="lazy">
-  <figcaption>Selecting a modded outfit on the <strong>*Custom &gt; Player Skin</strong> logic node inside DOOM's SnapMap editor.</figcaption>
+  <img src="/images/modding-weapons-doom3-thirdperson.jpg" alt="Third-person view of the DOOM 3 Marine helmet and back armor facing a DOOM 3 Bruiser and Hell Knight firing across a Grid Room" loading="lazy">
+  <figcaption>The <code>doom3_marine</code> Player Skin pairs tactical first-person hands with a full <code>third_person</code> helmet and armor rig visible to cameras and co-op teammates.</figcaption>
 </figure>
 
 ### Selecting Skins in Maps & Bundling with Weapon Packs
 
 Map authors apply skins without scripts by placing a **Player Skin** node from the **`*Custom`** Toybox tab, picking the skin under **Skin**, and either enabling **Apply On Spawn** or wiring logic into **Apply**, **Apply to All Players**, or **Reset to Default** (see the [Player Guide](/guides/player) for co-op wiring patterns). Choosing `mods/<salt>/player_skins/doom3_marine` on that node automatically slices only that skin's meshes, materials, and textures into the map without turning on **Use in this map**.
 
+<figure class="guide-shot">
+  <img src="/images/player-skin-ingame.jpg" alt="Selecting a Player Skin on the *Custom > Player Skin logic node in DOOM" loading="lazy">
+  <figcaption>Selecting a modded outfit on the <strong>*Custom &gt; Player Skin</strong> logic node inside DOOM's SnapMap editor.</figcaption>
+</figure>
+
 <div class="guide-callout is-tip">
   <p><strong>Bundling outfits inside a weapon pack:</strong> A single <code>mod.json</code> can ship both custom weapons and matching soldier skins, just as Call of Duty: World at War Weapons bundles US Marine, Red Army, and Marine Raider skins alongside 38 firearms. Scope each weapon script with <code>owns("entities/&lt;weapon&gt;")</code> so placing one rifle slices only that rifle, picking one skin on a <strong>Player Skin</strong> node slices only that outfit, and neither pulls unused assets from the rest of the pack into the map.</p>
 </div>
+
+<figure class="guide-shot">
+  <img src="/images/modding-weapons-waw-wonder.jpg" alt="Firing blue lightning arcs from the World at War Wunderwaffe DG-2 into a Cosmic Baron with Marine Raider hands and a custom 1 | 15 ammo card" loading="lazy">
+  <figcaption>A <strong>World at War Marine Raider</strong> Player Skin paired with the <strong>Wunderwaffe DG-2</strong> Wonder Weapon, custom 4-tick reticle, and bottom-right <code>1 | 15</code> ammo card.</figcaption>
+</figure>
 
 ### Inspecting & Switching Skins in Lua
 
@@ -124,7 +134,7 @@ If an unknown key is passed to `ply:set_skin`, the call returns `false` and keep
 
 A single `entities/<name>.decl` file starting with `type weapon` compiles a complete DOOM 2016 weapon family when you press **Refresh** in Studio's **Mods** tab. You write human-readable model, subweb, ammo, timing, and Toybox fields once, add optional `mod <variant_id> { ... }` blocks for weapon-mod variants, and use `edit { ... }` whenever you need direct `idDeclWeapon` overrides.
 
-```text
+```decl
 // entities/heavy_rifle.decl
 {
     type weapon
@@ -188,6 +198,11 @@ From that single file, the `type weapon` compiler emits five linked pieces under
 3. **Static and drop pickup `entityDef`s:** `heavy_rifle_pickup` (inheriting `coop/pickup/default` with `hideOnUse = false`) and `heavy_rifle_drop` (inheriting `coop/pickup/default_drop`) bound to the pickup model and `propItem`.
 4. **Placeable SnapMap spawner `entityDef`:** An `idSnapMapGameEntity_Spawner` at `generated/decls/entitydef/mods/<salt>/heavy_rifle.decl` wiring `spawnerEntityPair` (`entityStatic` and `entityPinata`), `useableComponentDecl`, `renderModelToUse`, `lootData`, and `sh_props`.
 5. **Toybox tile & `#str_` localization tags:** A `snapEditorEntityDef` row inheriting `weapons/weapon_base` with deterministic `#str_sh_wpn_<hex8>_*` display name, description, and category string keys.
+
+<figure class="guide-shot">
+  <img src="/images/modding-weapons-toybox.jpg" alt="DOOM SnapMap Weapons Toybox open with the Wunderwaffe DG-2 tile selected, showing custom weapon icons, description card, and live 3D pickup preview" loading="lazy">
+  <figcaption>Compiled <code>type weapon</code> tiles inside DOOM's <strong>Weapons</strong> Toybox with authored icons, description text, and live 3D placement previews.</figcaption>
+</figure>
 
 ### `type weapon` Field Reference
 
@@ -321,6 +336,11 @@ weapon.register("grenade_rifle", {
 
 `on.weapon_projectile` runs only for projectile declarations belonging to your mod (such as `decls/projectile/bullets/rifle_grenade.decl`, passed as `"bullets/rifle_grenade"`), and scripts can also detonate a live round at any moment with `shot:explode()`. Always guard delayed timer callbacks with `shot:exists()` before steering or detonating a projectile on a later frame.
 
+<figure class="guide-shot">
+  <img src="/images/modding-weapons-mid-reload-hud.jpg" alt="First-person World at War US Marine hands gripping a PPSh-41 drum magazine mid-reload with a 53 | 355 bottom-right HUD counter" loading="lazy">
+  <figcaption>Additive <code>hands_subwebs</code> driving a first-person <strong>PPSh-41</strong> drum reload over a World at War US Marine skin while the bottom-right card tracks <code>53 | 355</code>.</figcaption>
+</figure>
+
 ### Recipe B: Multi-Mod Weapon with Alt-Fire & Submesh Attachments
 
 Passing a `mods = { ... }` table to `weapon.register` turns a `type weapon` family with `mod <variant_id>` blocks into a multi-mode firearm. Pressing the swap button (here <kbd>R</kbd> via `mod_swap_button = "RELOAD"`) switches the active child `weapon` declaration with `ply:swap_weapon_variant`, preserves ammo, plays the `"mod_swap"` first-person hands action, toggles physical scope or missile-rack submeshes on the viewmodel via `ply:weapon_set_submesh`, and swaps the active alt-fire and custom crosshair.
@@ -422,6 +442,11 @@ If your `type weapon` inherits a stock DOOM `base` weapon whose native fire soun
 ## Custom Weapon & Player HUDs (`require("hud")`)
 
 Tying a HUD controller to your weapon with `hud.weapon_hud` is the recommended pattern for every weapon pack. Equipping the firearm activates its magazine counter, reload state, custom weapon icon, and source-game crosshair regardless of which Player Skin the player wears, suppresses DOOM 2016's stock `weaponinfo` and `reticle` widgets while the player is alive and holding that weapon, and restores DOOM's native HUD the instant the player switches back to a stock weapon. For whole-map survival overlays or custom health and armor bars, pair or use `hud.player_hud`.
+
+<figure class="guide-shot">
+  <img src="/images/modding-weapons-doom3-hud.jpg" alt="Firing the DOOM 3 Plasma Gun at DOOM 3 demons in a Grid Room with the weapon's 49 digital screen matching the custom bottom-right 49 | 50 Plasma Gun HUD card" loading="lazy">
+  <figcaption>The <strong>DOOM 3 Plasma Gun</strong> synchronizes its viewmodel counter (<code>49</code>) with a custom <code>hud.weapon_hud</code> card (<code>49 | 50</code>) while hiding DOOM 2016's stock ammo display and reticle.</figcaption>
+</figure>
 
 ```lua
 -- scripts/heavy_rifle_hud.lua

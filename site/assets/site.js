@@ -660,6 +660,31 @@
     });
   }
 
+  /* ---------- 6b. code block copy ---------- */
+
+  function initCodeCopy() {
+    if (!navigator.clipboard || !navigator.clipboard.writeText) return;
+    document.querySelectorAll(".code-block .code-copy").forEach(function (button) {
+      var block = button.closest(".code-block");
+      var codeEl = block && block.querySelector("pre code");
+      if (!codeEl) return;
+      var resetTimer;
+      button.addEventListener("click", function () {
+        clearTimeout(resetTimer);
+        navigator.clipboard.writeText(codeEl.textContent).then(function () {
+          button.classList.add("is-copied");
+          button.setAttribute("aria-label", "Code copied");
+          button.title = "Copied!";
+          resetTimer = setTimeout(function () {
+            button.classList.remove("is-copied");
+            button.setAttribute("aria-label", "Copy code");
+            button.title = "Copy code";
+          }, 2200);
+        }).catch(function () {});
+      });
+    });
+  }
+
   /* ---------- theme (chosen on the account page; theme.js applies it before first paint) ---------- */
 
   /* Another tab that changes the theme updates this one. With no saved choice, CSS follows
@@ -688,6 +713,7 @@
     initLogout();
     hydrateAccount();
     initChangelog();
+    initCodeCopy();
   }
 
   if (document.readyState === "loading") {

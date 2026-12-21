@@ -5,6 +5,7 @@ import { Liquid } from 'liquidjs';
 import MarkdownIt from 'markdown-it';
 import anchor from 'markdown-it-anchor';
 import { parse } from 'yaml';
+import { renderStudioCodeBlock } from '../api/code_highlight.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const source = path.join(root, 'site'),
@@ -17,6 +18,10 @@ const md = new MarkdownIt({ html: true }).use(anchor, {
       .replace(/[^\w -]/g, '')
       .replace(/\s+/g, '-')
 });
+md.renderer.rules.fence = (tokens, idx) => {
+  const token = tokens[idx];
+  return renderStudioCodeBlock(token.content, token.info);
+};
 
 const COPY_ROOTS = new Set(['assets', 'images', 'sitemap.xml']);
 const SKIP_DIRS = new Set(['_includes', '_layouts', 'assets', 'images']);

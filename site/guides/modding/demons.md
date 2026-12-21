@@ -73,7 +73,7 @@ These commands write `meshes/dark_knight.bmd6model`, `meshes/dark_knight.bmd6skl
 
 Save an archetype file in `entities/dark_knight.decl` whose first statement is `type enemy`. At build time, Snapmap+'s C archetype compiler expands these 18 human-readable fields into a complete DOOM 2016 co-op `entityDef` and registers its companion AI behavior, threat table, teleport-in FX, and corpse burn-away declarations automatically:
 
-```text
+```decl
 {
     type            enemy
     name            "Dark Knight"
@@ -120,6 +120,11 @@ Every field after `type enemy` is validated on **Refresh** with single-sentence 
 
 Beyond those 18 fields, `type enemy` injects SnapMap's `horde_enemy_tracking` superscript object and enables `attackPathBlockers = true` on movement so spawned actors register cleanly with arena logic. It also appends SnapMap's 4 co-op BFG tendril stun mappings (`PAIN_STUN_LOOP`) onto your donor's threat table so BFG tendrils stun custom demons while preserving inherited plasma and siphon reactions.
 
+<figure class="guide-shot">
+  <img src="/images/modding-demons-cosmic.jpg" alt="A Cosmic Elemental from DOOM: The Dark Ages hovering in a SnapMap Grid Room with a glowing purple eye, open jaws, and inner mouth-hands lit by crimson fire" loading="lazy">
+  <figcaption>A custom <code>type enemy</code> actor in Play: the <strong>Cosmic Elemental</strong> from <em>DOOM: The Dark Ages</em> running full skeletal animations, glowing materials, and incoming hit lighting.</figcaption>
+</figure>
+
 ### The 12 `standin` Chassis & 4 Chainsaw Tiers
 
 Pick the `standin` whose locomotion mode (ground vs. air), size class, and SnapMap budget role sit closest to your custom demon. Use the matching `SPAWN_AI_TYPE_*` flag when registering the demon in your mod's encounter conductor in the next section:
@@ -160,7 +165,7 @@ To wire `entities/dark_knight.decl` into every SnapMap encounter surface, add th
 
 1. **Single-demon encounter (`decls/snapaiencounter/dark_knight.decl`):** Pick a unique authoring number for each demon in your mod starting at `524288` (`1 << 19`, above DOOM's stock spawn bits), such as `524288`, `1048576`, `2097152`:
 
-   ```text
+   ```decl
    {
        edit = {
            memberList = {
@@ -179,7 +184,7 @@ To wire `entities/dark_knight.decl` into every SnapMap encounter surface, add th
 
 2. **Placeable encounter entity (`entities/placeable_dark_knight.decl`):** Point an `idPlaceableSnapAIEncounter` at that single-demon encounter:
 
-   ```text
+   ```decl
    {
        class = "idPlaceableSnapAIEncounter";
        editorVars {
@@ -193,7 +198,7 @@ To wire `entities/dark_knight.decl` into every SnapMap encounter surface, add th
 
 3. **Encounter conductor row (`native/generated/decls/entitydef/ai/conductor/coop/snapmap_default.decl`):** Copy DOOM's full stock `snapmap_default.decl` from Studio's **Assets** tab into your mod under `native/generated/decls/entitydef/ai/conductor/coop/snapmap_default.decl` and append one `aiTypeList` row pairing your `standin`'s `SPAWN_AI_TYPE_*` flag with your demon's unique number (plus an optional `globalAIMods` row with `aiType = "524288";` so map-wide Health and Damage Modifiers apply):
 
-   ```text
+   ```decl
    item[18] = {
        aiType = "SPAWN_AI_TYPE_HELL_KNIGHT 524288";
        entityDef = "entities/dark_knight";
@@ -208,6 +213,11 @@ With those three files in place, Snapmap+ registers your demon across SnapMap's 
 
 - **Encounter & Boss Pickers:** Your single-demon encounter appears automatically inside **Single Demon Encounter**, **Encounter List**, and **Miniboss Event** dropdowns (enable **Show On HUD** and **Show Health Bar** on a Miniboss Event for an instant boss bar).
 - **AI Filter & Kill Scores:** Kill scores inherit your `standin`'s `snapAIScore` automatically (unless you supply a custom score row for `aiType = "524288"`), and a map's **AI Filter** offers up to 11 distinct custom demon classes alongside stock demons (additional custom demons share a class slot matched by `standin`).
+
+<figure class="guide-shot">
+  <img src="/images/modding-demons-crossgame-battle-2.jpg" alt="A DOOM Eternal Arachnotron and DOOM 3 Cacodemon on Team 1 trading fireballs across a Grid Room against a Dark Ages Cosmic Cacodemon and Cosmic Elemental on Team 2" loading="lazy">
+  <figcaption>Conflict-free conductor allocation in action: a <strong>DOOM Eternal Arachnotron</strong> and <strong>DOOM 3 Cacodemon</strong> on Team 1 trade fireballs with a <strong>Dark Ages Cosmic Cacodemon</strong> and <strong>Cosmic Elemental</strong> in one room.</figcaption>
+</figure>
 
 ### Toybox Tile & Native Object Properties Variant Pickers
 
@@ -291,6 +301,11 @@ Most custom enemies require zero manual state-machine boilerplate. Inheriting on
     <p>Combines ground combat with ordered health thresholds (<code>phases = { { below = 0.5 } }</code>), phase-gated attack rows (<code>phase = 2</code>), <code>on_phase</code> transition hooks, and directional frontal <code>shield</code> mitigation.</p>
   </div>
 </div>
+
+<figure class="guide-shot">
+  <img src="/images/modding-demons-doom3.jpg" alt="A DOOM 3 Resurrection of Evil Bruiser striding forward across a SnapMap Grid Room while firing a fiery blast from its right arm cannon" loading="lazy">
+  <figcaption>A <strong>DOOM 3 Bruiser</strong> driven by <code>enemy.ground_class</code> pursuing on DOOM 2016's AAS navmesh and launching projectiles from its arm-cannon muzzle tag.</figcaption>
+</figure>
 
 ### Complete Combat Parent Script (`scripts/dark_knight.lua`)
 
@@ -387,8 +402,8 @@ Every attack row supports three ways to time its hit or launch. You can also set
 - **Native frame notify (`cue`):** Waits for a named animation notify channel on the clip; if pain, stagger, or target loss interrupts the clip before the notify arrives, the pending strike expires cleanly without dealing phantom damage.
 
 <figure class="guide-shot">
-  <img src="/images/mods-spider-mastermind.jpg" alt="Custom Spider Mastermind boss fighting inside a SnapMap arena" loading="lazy">
-  <figcaption>A custom Spider Mastermind boss arena in SnapMap Play running multi-phase projectile volleys, regional hit groups, and arena logic.</figcaption>
+  <img src="/images/modding-demons-boss-clash.jpg" alt="A DOOM Eternal Tyrant firing twin orange beams from its arm cannon into a DOOM 3 Cyberdemon across a SnapMap Grid Room" loading="lazy">
+  <figcaption>Cross-game heavy duel: a <strong>DOOM Eternal Tyrant</strong> fires twin arm-cannon beams across the arena into a <strong>DOOM 3 Cyberdemon</strong>.</figcaption>
 </figure>
 
 ---
@@ -471,11 +486,16 @@ Every callback on `enemy.class(spec)` is optional, and per-spawn state lives in 
 
 During combat, the target controller holds its current opponent until a sensed hostile of higher hostility priority appears, or an equally hostile opponent closes more than `128` units nearer while confirmed in sight. When `native_search = true` (enabled by default whenever you use `combat_think` without overriding `think`), losing line of sight hands search behavior back to DOOM 2016's native search routines and reclaims script control as soon as a hostile is reacquired.
 
+<figure class="guide-shot">
+  <img src="/images/modding-demons-crossgame-battle-1.jpg" alt="A Dark Ages Cosmic Baron with a white SnapMap ally marker cleaving a green blade arc through a DOOM 3 Mancubus and Bruiser at close range" loading="lazy">
+  <figcaption>Multi-faction team relations: a <strong>Dark Ages Cosmic Baron</strong> assigned to <strong>Team 1</strong> (marked with SnapMap's friendly indicator) cleaves into a <strong>DOOM 3 Mancubus</strong> and <strong>Bruiser</strong> on <strong>Team 2</strong>.</figcaption>
+</figure>
+
 ### Declarative Shootable Gore (`type wound` & `type layered`)
 
 Shootable living wounds, carved hit spheres, exposed ribcage or mech wound kits, DOOM 2016 blood sprays and floor pools, physical flying gibs, and glowing ember wound edges require zero Lua. Define each shootable location in `decls/gorewounds/<name>.decl` with `type wound` and reference those wounds from your demon's `decls/gore/<demon>.decl` gore graph:
 
-```text
+```decl
 {
     type        wound
     kind        big
@@ -494,7 +514,7 @@ Shootable living wounds, carved hit spheres, exposed ribcage or mech wound kits,
 
 Pair your wound meshes with a Graphics SDK `type layered` body material in `materials/dark_knight/body.decl`. Setting `wounds yes` activates DOOM 2016's wound blood-mask look on the surface, while `burn` and `burnheat` char bleeding wound rims with flickering embers:
 
-```text
+```decl
 {
     type            layered
     wounds          yes

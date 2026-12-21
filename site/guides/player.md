@@ -457,7 +457,7 @@ When editing raw text on the **Declaration** subtab, keep three engine rules in 
 2. **Balanced braces inside `edit`:** Nested groups use `{ ... }` inside the outer `edit { ... }` block (`scale = { x = 2; y = 2; z = 2; }`). Unbalanced braces prevent the map from loading, and duplicate keys keep only the last copy.
 3. **Accurate `num` counts on lists:** Array blocks list `num` alongside `item[0]` through `item[num - 1]`. Always update `num` when adding or removing items so extra entries aren't dropped and missing entries don't crash Play:
 
-```text
+```decl
 renderModelInfo = {
     model = "models/snapmaps/props/hell/monster_skull_01.lwo";
     customMaterial = "textures/snapmaps/hotspots/ind_panels_steel";
@@ -699,7 +699,7 @@ Use dot paths for nested fields (for example `renderModelInfo.customMaterial` or
 
 Retexture a batch of selected props or volumes at once:
 
-```text
+```console
 // 1. Select the objects in DOOM's 3D editor, then run:
 sh psel
 sh bss 0 renderModelInfo.customMaterial "textures/snapmaps/hotspots/ind_panels_steel"
@@ -707,7 +707,7 @@ sh bss 0 renderModelInfo.customMaterial "textures/snapmaps/hotspots/ind_panels_s
 
 Bind several detail props to a Mover with rotation locked to the parent:
 
-```text
+```console
 // 1. Select the detail props (not the mover) in DOOM:
 sh psel
 sh pop2g 0 binds
@@ -720,7 +720,7 @@ sh bse 0 bindInfo.bindParent
 
 Wire one trigger or logic output to signal several lights or FX via `targets`:
 
-```text
+```console
 // 1. Select the lights/FX to be signaled first, then select the signaling node LAST:
 sh psel
 sh acctargets 0

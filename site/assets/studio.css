@@ -313,12 +313,12 @@ body.studio::before { display: none; }
 }
 .st-md pre {
   padding: 12px 14px; overflow-x: auto; border-radius: 6px; background: var(--s-field);
-  border: 1px solid var(--s-border); font-size: 13px; line-height: 1.6;
+  border: 1px solid var(--s-border); font-size: 13px; line-height: 1.6; color: var(--s-code);
 }
 .st-md pre code { font-size: inherit; }
 .st-md blockquote {
-  padding: 4px 14px; border-left: 3px solid var(--s-border2); color: var(--s-muted);
-  background: rgba(255, 255, 255, 0.015); border-radius: 0 6px 6px 0;
+  padding: 8px 14px; border: 1px solid var(--s-border); color: var(--s-muted);
+  background: rgba(255, 255, 255, 0.015); border-radius: 6px;
 }
 .st-md hr { height: 1px; margin: 22px 0; border: 0; background: var(--s-border); }
 .st-md img { max-width: 100%; height: auto; border-radius: 6px; border: 1px solid var(--s-border); }

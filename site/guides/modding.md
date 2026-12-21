@@ -95,7 +95,7 @@ Create a dedicated mod folder under `%LOCALAPPDATA%\snapmap-plus\mods\<your-mod>
 
 Every mod starts as a folder inside `%LOCALAPPDATA%\snapmap-plus\mods\` with a UTF-8 `mod.json` file at its root and only the subfolders your mod actually uses. You name files according to the subfolder they sit in, and reference them by those exact relative paths across declarations and scripts.
 
-```text
+```tree
 %LOCALAPPDATA%\snapmap-plus\mods\uac-cargo-props\
   mod.json
   editor\
@@ -204,7 +204,7 @@ Snapmap+'s Level 1 Archetype Compiler lets you write a 7-to-10-line file in `ent
 
 2. Add a reskinned, ember-emitting crate at `entities/glowing_crate.decl`:
 
-```text
+```decl
 {
     type prop
     name "Glowing Crate"
@@ -219,7 +219,7 @@ Snapmap+'s Level 1 Archetype Compiler lets you write a 7-to-10-line file in `ent
 
 3. Add a shadow-casting dynamic point light at `entities/torch_light.decl`:
 
-```text
+```decl
 {
     type light
     name "Torch Light"
@@ -233,7 +233,7 @@ Snapmap+'s Level 1 Archetype Compiler lets you write a 7-to-10-line file in `ent
 
 4. Add a swimmable low-gravity liquid pool at `entities/acid_pool.decl`:
 
-```text
+```decl
 {
     type volume
     name "Acid Pool"
@@ -286,7 +286,7 @@ py icon.py panel_icon.png $mod --name panel
 
 3. Create `entities/panel.decl` pointing to `meshes/panel.bmodel` with automatic collision:
 
-```text
+```decl
 {
     class = "idProp_Coop";
     edit = {

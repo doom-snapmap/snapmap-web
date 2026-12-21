@@ -1,4 +1,6 @@
 // Parse a small Markdown vocabulary. Every text and attribute value is escaped at emission.
+import { highlightCode, normalizeLang } from './code_highlight.js';
+
 const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 export function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, (character) => entities[character]);
@@ -49,9 +51,18 @@ export function renderMarkdown(value) {
     .split('\n');
   const output = [];
   let block = '',
+    fenceLang = '',
     content = [];
   function flush() {
-    if (block === 'pre') output.push('<pre><code>' + escapeHtml(content.join('\n')) + '</code></pre>');
+    if (block === 'pre') {
+      const raw = content.join('\n');
+      const lang = normalizeLang(fenceLang);
+      if (lang && lang !== 'text') {
+        output.push('<pre data-lang="' + escapeHtml(lang) + '"><code class="language-' + escapeHtml(lang) + '">' + highlightCode(raw, lang) + '</code></pre>');
+      } else {
+        output.push('<pre><code>' + escapeHtml(raw) + '</code></pre>');
+      }
+    }
     else if (block)
       output.push(
         '<' +
@@ -63,13 +74,18 @@ export function renderMarkdown(value) {
           '>'
       );
     block = '';
+    fenceLang = '';
     content = [];
   }
   for (const line of lines) {
-    if (/^\s{0,3}```/.test(line)) {
+    const fence = /^\s{0,3}```\s*([A-Za-z0-9_-]*)\s*$/.exec(line);
+    if (fence || (block === 'pre' && /^\s{0,3}```/.test(line))) {
       const closing = block === 'pre';
       flush();
-      if (!closing) block = 'pre';
+      if (!closing) {
+        block = 'pre';
+        fenceLang = fence ? fence[1] : '';
+      }
     } else if (block === 'pre') content.push(line);
     else if (!line.trim()) flush();
     else if (/^#{1,6} /.test(line)) {

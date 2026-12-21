@@ -213,7 +213,7 @@ Vector fields (`scale`, `radius`, `bounds`) accept either a single positive numb
 | | `fx` / `sound` | decl path | none | `fxDecl` and `soundShader`. |
 | **`type entity`** | `model`, `material`, `health`, `fx`, `sound`, `scale` | same as `prop` | `toybox no` | Lightweight non-Toybox scaffold for script-spawned attachments, helpers, and animated sub-parts (`e:mirror_parent_looks(true)`). |
 
-```text
+```decl
 // entities/coolant_tank.decl: Zero-Lua swimmable low-gravity water volume
 {
     type        volume
@@ -228,7 +228,7 @@ Vector fields (`scale`, `radius`, `bounds`) accept either a single positive numb
 }
 ```
 
-```text
+```decl
 // entities/destructible_console.decl: Static prop with an edit { ... } escape hatch
 {
     type        prop
@@ -277,7 +277,7 @@ Inside `properties { <prop_id> { ... } }`, both `[ ... ]` and `{ ... }` are acce
 | `color` (or `colour`) | `default`, `label`, `description` | Three or four numbers in `0..1` (`default [ 1, 0.35, 0.1, 1 ]`; alpha defaults to `1`). |
 | `decl` | `default`, `label`, `description` | Asset or declaration path string (`default "effects/gate_burst"`). Defaults to `""`. |
 
-```text
+```decl
 // entities/arena_gate.decl
 {
     type        logic_node
@@ -339,7 +339,7 @@ Place a `.decl` file starting with `type speech` inside `audio/` or `sounds/` (f
 | `volume` | integer | `100` | Synthesis level from `0` to `100`. |
 | `sample_rate` | integer | `24000` | Output PCM sample rate in Hz (`8000` to `48000`). |
 
-```text
+```decl
 // audio/announcer/gate_open.decl
 {
     type        speech
@@ -415,7 +415,7 @@ Overlays up to four tiled detail layers (`i` = `1..4`, selected by the R, G, B, 
 
 Texture images supplied for `burn`, `burnglow`, `burnblood`, `baseheight`, and per-layer `specular`/`glow` share two auxiliary image slots in that priority order; constants (`{ r, g, b }` or numbers) use zero image slots, and any extra image beyond the two slots falls back cleanly to its default with a note in the build log.
 
-```text
+```decl
 // materials/chitin_armour.decl
 {
     type            layered
@@ -459,7 +459,7 @@ Controls how a particle stage renders its texture (`transmap`), camera/depth fad
 | `coverage` | `{ scale, response }` | none | Independent unlit alpha response (`0` = `sqrt(alpha)`, `1` = linear alpha, multiplied by positive `scale`). |
 | `litscale` | number | `1` | Scales incoming world lighting on `lit` particles. |
 
-```text
+```decl
 // materials/fx/plasma_smoke.decl
 {
     type            particle
@@ -479,7 +479,7 @@ Controls how a particle stage renders its texture (`transmap`), camera/depth fad
 
 Refracts the scene behind a particle stage without crossing foreground silhouettes. Supply a `transmap` where red and green encode X/Y refraction direction (`128` = neutral center), blue controls blur, and alpha controls coverage:
 
-```text
+```decl
 // materials/fx/heat_haze.decl
 {
     type        distortion
@@ -503,7 +503,7 @@ Use `type ribbon` on trail materials (referenced by ribbon declarations or drawn
 | `colourramp` | both | 8x8 RGBA image | Samples an 8x8 sRGB palette using blended red/green channels, with coverage from `green * ramp_alpha`. |
 | `motionmap`, `motionscale` | both | image, `{ x, y }` | Two-channel optical-flow velocity map (`0.5` = zero motion) and whole-sheet UV displacement scale between cells. |
 
-```text
+```decl
 // materials/fx/arc_trail.decl
 {
     type            ribbon
@@ -530,7 +530,7 @@ Adds independent runtime color zones to a skinned virtual-texture model so one m
 | `detail` | normal image | Optional shared tiling detail normal map. |
 | `shine` | `0..1` | Coating smoothness across customized regions. |
 
-```text
+```decl
 // materials/skins/guard_armour.decl
 {
     type            recolourable
@@ -552,7 +552,7 @@ guard:glow(0, 0.65, 1.0, 0.3, 0.25)
 
 Projects an infinitely distant, view-aligned cubemap through any model surface (such as a window frame or dome) or a SnapMap Blocking Volume registered under `blocking_materials` (`category: "skyboxes"`). Opaque walls and props in front of the opening occlude it normally.
 
-```text
+```decl
 // materials/skies/hell_rift.decl
 {
     type    sky
@@ -632,7 +632,7 @@ Inline `particles` blocks compile their own particle declaration and material au
 | `angle`, `faces` | `{ min, max }`, `camera` / `motion` / `ground` / `free` | Initial rotation in degrees and quad alignment (`motion` stretches along velocity). |
 | `burst`, `repeats` | `yes` / `no`, `yes` / `no` | `burst yes` emits all particles simultaneously; `repeats yes` keeps emitting while the effect lasts. |
 
-```text
+```decl
 // effects/ember_blast.decl
 {
     type    effect
@@ -696,7 +696,7 @@ An environment declaration overrides selected post-process and fog parameters wh
 | `grain`, `fringe` | number, number | Film grain amount and chromatic aberration fringe at screen edges. |
 | `blend` | seconds | Cross-fade transition time when entering, setting, or clearing the environment. |
 
-```text
+```decl
 // environments/hell_red.decl
 {
     type            environment
@@ -733,7 +733,7 @@ Files in `decls/gorewounds/<name>.decl` starting with `type wound` define locali
 | `whilealive` | `yes` / `no` | Allows the wound to open before the demon dies. |
 | `ragdoll` | `yes` / `no` | `yes` ragdolls the demon immediately when the wound opens. |
 
-```text
+```decl
 // decls/gorewounds/chest_heavy.decl
 {
     type        wound
