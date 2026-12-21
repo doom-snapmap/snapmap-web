@@ -383,6 +383,7 @@ Every attack row supports three ways to time its hit or launch. You can also set
 
 - **Seconds (`windup`):** Fires `windup` seconds after the attack begins (default `0`).
 - **Animation frame (`frame` + `fps`):** Computes `windup = (frame - 1) / fps` from a 1-based animation frame index and positive frame rate.
+- **Ordered frame volley (`frames` + `fps`):** Fires a multi-hit or multi-shot sequence on exact ascending 1-based frames (for example `frames = { 3, 8, 15, 20 }, fps = 24`), anchored to action start; equal frame numbers fire together on the same tick.
 - **Native frame notify (`cue`):** Waits for a named animation notify channel on the clip; if pain, stagger, or target loss interrupts the clip before the notify arrives, the pending strike expires cleanly without dealing phantom damage.
 
 <figure class="guide-shot">
