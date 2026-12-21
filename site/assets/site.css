@@ -312,22 +312,34 @@ code, pre { font-family: var(--mono); }
   gap: 12px;
 }
 .site-header .navlinks { display: flex; align-items: stretch; gap: 2px; }
-.site-header .navlinks a {
+.site-header .navlinks > a,
+.site-header .nav-drop > .nav-drop-btn {
   position: relative;
   display: inline-flex;
   align-items: center;
+  gap: 5px;
   padding: 0 10px;
   color: var(--s-muted);
   font: 500 14px/1 var(--ui);
   letter-spacing: normal;
   text-transform: none;
   white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  list-style: none;
   transition: color 0.12s ease;
 }
-.site-header .navlinks a:hover { color: var(--s-text); }
-.site-header .navlinks a[aria-current="page"] { color: var(--s-text); }
+.site-header .nav-drop > .nav-drop-btn::-webkit-details-marker { display: none; }
+.site-header .nav-drop > .nav-drop-btn::marker { content: ""; }
+.site-header .navlinks > a:hover,
+.site-header .nav-drop > .nav-drop-btn:hover,
+.site-header .nav-drop[open] > .nav-drop-btn { color: var(--s-text); }
+.site-header .navlinks > a[aria-current="page"],
+.site-header .nav-drop.is-active > .nav-drop-btn { color: var(--s-text); }
 /* the Studio tab indicator: a 2px accent line sitting on the header's bottom edge */
-.site-header .navlinks a[aria-current="page"]::after {
+.site-header .navlinks > a[aria-current="page"]::after,
+.site-header .nav-drop.is-active > .nav-drop-btn::after {
   content: "";
   position: absolute;
   left: 10px;
@@ -335,6 +347,60 @@ code, pre { font-family: var(--mono); }
   bottom: -1px;
   height: 2px;
   background: var(--s-accent);
+}
+.site-header .nav-drop { position: relative; display: flex; align-items: stretch; }
+.site-header .nav-drop:not([open]) > .nav-drop-menu { display: none; }
+.site-header .nav-drop-caret {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--s-muted);
+  transition: transform 0.14s ease, color 0.12s ease;
+}
+.site-header .nav-drop > .nav-drop-btn:hover .nav-drop-caret,
+.site-header .nav-drop.is-active > .nav-drop-btn .nav-drop-caret,
+.site-header .nav-drop[open] > .nav-drop-btn .nav-drop-caret { color: var(--s-text); }
+.site-header .nav-drop[open] > .nav-drop-btn .nav-drop-caret { transform: rotate(180deg); }
+.site-header .nav-drop-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 60;
+  min-width: 176px;
+  padding: 4px;
+  background: var(--s-panel);
+  border: 1px solid var(--s-border2);
+  border-radius: 8px;
+  box-shadow: 0 12px 32px var(--s-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.site-header .nav-drop-menu a {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 5px;
+  color: var(--s-text);
+  font: 500 13.5px/1 var(--ui);
+  letter-spacing: normal;
+  text-transform: none;
+  white-space: nowrap;
+  text-decoration: none;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.site-header .nav-drop-menu a:hover,
+.site-header .nav-drop-menu a:focus-visible {
+  background: var(--s-hover);
+  color: var(--s-text);
+}
+.site-header .nav-drop-menu a[aria-current="page"] {
+  background: var(--s-sel);
+  color: var(--s-sel-text);
 }
 
 .site-header .btn-nav {
@@ -1463,7 +1529,7 @@ body > main { flex: 1 0 auto; }
   .hero-graph .pulse { display: none; }
   .btn, .btn:active { transition: none; transform: none; }
   .link-chip, .link-chip:hover, .link-chip:active { transition: none; transform: none; }
-  .site-header .nav-menu, .nav-toggle-lines,
+  .site-header .nav-menu, .site-header .nav-drop-caret, .nav-toggle-lines,
   .nav-toggle-lines::before, .nav-toggle-lines::after { transition: none; }
   .signin-dialog[open] { animation: none; }
 }
@@ -1529,16 +1595,43 @@ body > main { flex: 1 0 auto; }
   }
 
   .site-header .navlinks { flex-direction: column; align-items: stretch; gap: 0; }
-  .site-header .navlinks a {
+  .site-header .navlinks > a,
+  .site-header .nav-drop > .nav-drop-btn {
     height: 44px;
     padding: 0 12px;
     font-size: 15px;
     border-radius: 6px;
   }
-  .site-header .navlinks a:hover { background: var(--s-panel2); }
+  .site-header .nav-drop { display: block; }
+  .site-header .nav-drop > .nav-drop-btn { width: 100%; justify-content: space-between; }
+  .site-header .navlinks > a:hover,
+  .site-header .nav-drop > .nav-drop-btn:hover { background: var(--s-panel2); }
   /* the active page is marked on the left edge in the panel */
-  .site-header .navlinks a[aria-current="page"] { background: var(--s-sel); color: var(--s-sel-text); }
-  .site-header .navlinks a[aria-current="page"]::after { left: 0; right: auto; top: 10px; bottom: 10px; width: 2px; height: auto; }
+  .site-header .navlinks > a[aria-current="page"],
+  .site-header .nav-drop.is-active:not([open]) > .nav-drop-btn { background: var(--s-sel); color: var(--s-sel-text); }
+  .site-header .navlinks > a[aria-current="page"]::after,
+  .site-header .nav-drop.is-active > .nav-drop-btn::after { left: 0; right: auto; top: 10px; bottom: 10px; width: 2px; height: auto; }
+  .site-header .nav-drop-menu {
+    position: static;
+    min-width: 0;
+    margin: 2px 0 6px 12px;
+    padding: 0 0 0 10px;
+    background: transparent;
+    border: 0;
+    border-left: 1px solid var(--s-border2);
+    border-radius: 0;
+    box-shadow: none;
+    gap: 2px;
+  }
+  .site-header .nav-drop-menu a {
+    height: 40px;
+    padding: 0 12px;
+    font-size: 14.5px;
+    border-radius: 6px;
+    color: var(--s-muted);
+  }
+  .site-header .nav-drop-menu a:hover { background: var(--s-panel2); color: var(--s-text); }
+  .site-header .nav-drop-menu a[aria-current="page"] { background: var(--s-sel); color: var(--s-sel-text); }
   .site-header .btn-nav { align-self: stretch; height: 40px; margin-top: 12px; }
 }
 

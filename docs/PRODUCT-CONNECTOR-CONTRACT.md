@@ -12,7 +12,7 @@ Use http://127.0.0.1:8787 as the base for **both** the browser and product. GET 
 node scripts/migrate_discussions.mjs --fixture tests/community_fixture.json
 ~~~
 
-GET / yields the home page. /link, /workshop, /workshop/<slug-or-id>, /community and /community/<number> return HTML. Relative URLs in this contract use the base above. Production uses https://www.snapmapplus.com for browser sign-in and https://api.snapmapplus.com for client requests. A 302 archive location can be relative or absolute; resolve against the request origin. Follow redirects only to the configured store origin.
+GET / yields the home page. /changelog, /guides/player, /guides/modding, /privacy, /link, /workshop, /workshop/<slug-or-id>, /discussions and /discussions/<number> return HTML. Relative URLs in this contract use the base above. Production uses https://www.snapmapplus.com for browser sign-in and https://api.snapmapplus.com for client requests. A 302 archive location can be relative or absolute; resolve against the request origin. Follow redirects only to the configured store origin.
 
 ## Wire encoding
 

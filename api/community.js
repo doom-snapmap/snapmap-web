@@ -73,7 +73,7 @@ function postShape(row) {
     author: author(row),
     createdAt: row.created,
     updatedAt: row.updated,
-    url: '/community/' + row.id,
+    url: '/discussions/' + row.id,
     commentCount: row.comments,
     reactionCount: row.reactions,
     ...(row.excerpt_src === undefined ? {} : { excerpt: excerptOf(row.excerpt_src) })
@@ -357,21 +357,22 @@ async function mutate(req, env, path, actor) {
     });
     return { url: new URL(req.url).origin + '/media/' + key };
   }
+  const isReactions = path === '/discussions/reactions' || path === '/community/reactions';
   const body =
-    req.method === 'DELETE' && path !== '/community/reactions'
+    req.method === 'DELETE' && !isReactions
       ? (await readBody(req, MAX_JSON), {})
       : await readJsonObject(req, MAX_JSON);
-  const post = path.match(/^\/community\/discussions\/(\d+)$/);
-  const thread = path.match(/^\/community\/discussions\/(\d+)\/comments$/);
-  const comment = path.match(/^\/community\/comments\/([\w=-]+)$/);
+  const post = path.match(/^\/(?:discussions\/posts|community\/discussions)\/(\d+)$/);
+  const thread = path.match(/^\/(?:discussions\/posts|community\/discussions)\/(\d+)\/comments$/);
+  const comment = path.match(/^\/(?:discussions|community)\/comments\/([\w=-]+)$/);
   const db = env.DB,
     now = new Date().toISOString();
   if (req.method === 'POST') {
-    if (path === '/community/preview') {
+    if (path === '/discussions/preview' || path === '/community/preview') {
       await checkRate(env, actor, 'preview');
       return { html: renderMarkdown(bounded(body.text, 0, 60000, 'text')) };
     }
-    if (path === '/community/discussions' || thread) {
+    if (path === '/discussions/posts' || path === '/community/discussions' || thread) {
       const kind = thread ? 'comment' : 'post';
       await checkRate(env, actor, kind);
       await verifyChallenge(req, env, body.turnstile, 'community_' + kind);
@@ -388,7 +389,7 @@ async function mutate(req, env, path, actor) {
           .bind(actor.id, title, md, html, now, now, category, Number(['mod', 'admin'].includes(actor.role)))
           .first();
         if (!saved) fail('Category unavailable.', 400);
-        return { number: saved.id, url: '/community/' + saved.id };
+        return { number: saved.id, url: '/discussions/' + saved.id };
       }
       const parent = body.replyToId ?? null,
         id = crypto.randomUUID();
@@ -402,10 +403,10 @@ async function mutate(req, env, path, actor) {
         .bind(id, parent, actor.id, md, html, now, now, thread[1], parent, thread[1], parent)
         .first();
       if (!saved) fail('Post or parent comment not found.', 404);
-      return { id, url: '/community/' + thread[1] + '?comment=' + id + '#comment-' + id };
+      return { id, url: '/discussions/' + thread[1] + '?comment=' + id + '#comment-' + id };
     }
   }
-  if (path === '/community/reactions' && (req.method === 'POST' || req.method === 'DELETE')) {
+  if (isReactions && (req.method === 'POST' || req.method === 'DELETE')) {
     await checkRate(env, actor, 'reaction');
     if (!REACTIONS.has(body.content)) fail('Invalid reaction.', 400);
     const subject = bounded(body.subjectId, 1, 128, 'subject'),
@@ -533,19 +534,33 @@ export async function handleCommunity(req, env) {
     if (['/community.html', '/community-post.html', '/community-compose.html'].includes(path)) {
       const target =
         path === '/community-compose.html'
-          ? '/community/new' + url.search
+          ? '/discussions/new' + url.search
           : path === '/community-post.html' && /^\d+$/.test(oldNumber || '')
-            ? '/community/' + oldNumber
-            : '/community' + (path === '/community.html' ? url.search : '');
+            ? '/discussions/' + oldNumber
+            : '/discussions' + (path === '/community.html' ? url.search : '');
       return Response.redirect(url.origin + target, 301);
     }
-    if (path === '/community/categories') return Response.json({ categories: await categories(env.DB) });
-    if (path === '/community/discussions' || path === '/community/search')
+    const legacyArticle = path.match(/^\/community\/(\d+)$/);
+    if (path === '/community' || path === '/community/new' || legacyArticle) {
+      const target =
+        path === '/community/new'
+          ? '/discussions/new'
+          : legacyArticle
+            ? '/discussions/' + legacyArticle[1]
+            : '/discussions';
+      return Response.redirect(url.origin + target + url.search, 301);
+    }
+    if (path === '/discussions/categories' || path === '/community/categories')
+      return Response.json({ categories: await categories(env.DB) });
+    if (['/discussions/posts', '/discussions/search', '/community/discussions', '/community/search'].includes(path))
       return Response.json(await browse(env.DB, url.searchParams));
-    const detail = path.match(/^\/community\/discussions\/(\d+)$/);
+    const detail = path.match(/^\/(?:discussions\/posts|community\/discussions)\/(\d+)$/);
     if (detail) return Response.json(await discussion(env.DB, detail[1], url.searchParams.get('after')));
-    const article = path.match(/^\/community\/(\d+)$/);
-    if (path === '/community' || path === '/community/new' || article) {
+    const article = path.match(/^\/discussions\/(\d+)$/);
+    if (path === '/discussions' || path === '/discussions/new' || article) {
+      if (url.pathname.endsWith('/')) {
+        return Response.redirect(url.origin + path + url.search, 301);
+      }
       const actor = await optionalSession(req, env);
       if (article) {
         const edit = url.searchParams.get('editComment');
@@ -560,7 +575,7 @@ export async function handleCommunity(req, env) {
         return renderCommunity({ url, env, actor, post });
       }
       const cats = await categories(env.DB);
-      if (path === '/community/new') {
+      if (path === '/discussions/new') {
         let editing = null;
         if (actor && url.searchParams.has('edit')) {
           editing = await discussion(env.DB, url.searchParams.get('edit'));

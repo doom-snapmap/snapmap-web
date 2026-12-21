@@ -19,7 +19,7 @@ const CANONICAL_TAG_SET = new Set(WORKSHOP_TAGS);
 // Mod Workshop pages: the public catalog (/workshop) and a listing (/workshop/<slug>).
 // extra carries the display-only data publicHtml loads on a cache miss (authors, media,
 // popular tags); the JSON API shapes in workshop.js never include it.
-const GUIDE = '/snapmap-plus-guide.html#using-the-workshop';
+const GUIDE = '/guides/player#using-the-workshop';
 const DATE = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', year: 'numeric', month: 'short', day: 'numeric' });
 const NUMBER = new Intl.NumberFormat('en');
 const SORTS = [

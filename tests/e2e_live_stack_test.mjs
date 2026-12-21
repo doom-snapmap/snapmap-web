@@ -140,10 +140,16 @@ test('website and product connector on live loopback HTTP', async (t) => {
       assert.equal(home.status, 200);
       assert.ok(home.headers.get('Content-Security-Policy'));
       assert.match(await home.text(), /href="\/workshop"/);
-      const guide = await get('/snapmap-plus-guide.html');
+      const guide = await get('/guides/player');
+      assert.equal(guide.status, 200);
       const guidePage = await guide.text();
       for (const anchor of ['installing-snapmap', 'using-the-workshop', 'when-a-mod-changes'])
         assert.ok(guidePage.includes('id="' + anchor + '"'), anchor);
+      const legacyGuide = await get('/snapmap-plus-guide.html', { redirect: 'manual' });
+      assert.equal(legacyGuide.status, 301);
+      assert.equal(legacyGuide.headers.get('location'), url + '/guides/player');
+      const modding = await get('/guides/modding');
+      assert.equal(modding.status, 200);
       const first = stack.stats.releaseFetches;
       assert.equal(first, 1);
       for (let i = 0; i < 4; i++)
@@ -163,7 +169,7 @@ test('website and product connector on live loopback HTTP', async (t) => {
       assert.equal(detail.thread.length, 2);
       assert.equal(detail.comments[0].replies.length, 1);
       assert.match(detail.bodyHTML, /media\/community\/liftmaker\/old.png/);
-      const html = await (await get('/community/42')).text();
+      const html = await (await get('/discussions/42')).text();
       assert.match(html, /og:title" content="Building a lift"/);
       assert.match(html, /twitter:card/);
     });
@@ -205,9 +211,9 @@ test('website and product connector on live loopback HTTP', async (t) => {
         return route.abort();
       });
       await t.test('browser signs in, follows callback and retains a script-inaccessible session', async () => {
-        await page.goto(url + '/auth/login/github?return=%2Fcommunity%2F42');
+        await page.goto(url + '/auth/login/github?return=%2Fdiscussions%2F42');
         await page.getByRole('button', { name: 'Sign in' }).click();
-        await page.waitForURL(url + '/community/42');
+        await page.waitForURL(url + '/discussions/42');
         const cookie = (await profile.cookies()).find((c) => c.name === 'sp_session');
         assert.ok(cookie?.httpOnly && cookie.secure);
         assert.equal(cookie.sameSite, 'Lax');
@@ -373,11 +379,11 @@ test('website and product connector on live loopback HTTP', async (t) => {
       assert.equal((await cookieWrite('/community/discussions', input)).status, 403);
       let n;
       if (page) {
-        await page.goto(url + '/community/new');
+        await page.goto(url + '/discussions/new');
         await page.locator('input[name=title]').fill(input.title);
         await page.locator('[contenteditable=true]').fill(input.body);
         await page.getByRole('button', { name: 'Publish post' }).click();
-        await page.waitForURL(/\/community\/\d+$/);
+        await page.waitForURL(/\/discussions\/\d+$/);
         n = Number(page.url().split('/').at(-1));
         await page.locator('[contenteditable=true]').fill('Tested the interlock.');
         const saved = page.waitForResponse(
@@ -386,7 +392,7 @@ test('website and product connector on live loopback HTTP', async (t) => {
         await page.getByRole('button', { name: 'Post comment' }).click();
         assert.ok((await saved).ok());
         await page.waitForURL(/#comment-/);
-        const reacted = page.waitForResponse((res) => res.url().endsWith('/community/reactions'));
+        const reacted = page.waitForResponse((res) => res.url().endsWith('/discussions/reactions'));
         await page.getByRole('button', { name: 'Upvote' }).first().click();
         assert.ok((await reacted).ok());
       } else {

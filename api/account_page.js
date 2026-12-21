@@ -216,7 +216,7 @@ function modsSection(mods) {
       ? '<ul class="st-panel acct-list" id="mods-list">' + rows + '</ul>'
       : '<div class="st-empty acct-empty" id="mods-empty"><span class="st-empty-icon">' +
         icon('package') +
-        '</span><h3>No mods published yet</h3><p>Mods you publish from Snapmap+ appear here so you can manage screenshots, descriptions and visibility.</p><div class="st-actions"><a class="st-btn st-btn-secondary" href="/snapmap-plus-guide.html#using-the-workshop">Read the Workshop guide</a></div></div>') +
+        '</span><h3>No mods published yet</h3><p>Mods you publish from Snapmap+ appear here so you can manage screenshots, descriptions and visibility.</p><div class="st-actions"><a class="st-btn st-btn-secondary" href="/guides/player#using-the-workshop">Read the Workshop guide</a></div></div>') +
     '</section>'
   );
 }

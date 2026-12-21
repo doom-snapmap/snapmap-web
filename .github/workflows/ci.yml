@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   worker:
-    name: Worker tests
+    name: Site and Worker tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -23,6 +23,8 @@ jobs:
           node-version: '22'
       - name: Install pinned runtime
         run: npm ci --no-audit --no-fund
+      - name: Build static site
+        run: npm run build
       - name: Unit, storage, crash and live browser suites
         run: npm test
       - name: Secret scan (gitleaks)
@@ -30,14 +32,3 @@ jobs:
           VER=8.30.1
           curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${VER}/gitleaks_${VER}_linux_x64.tar.gz" | tar -xz gitleaks
           ./gitleaks detect --no-git --source . --redact --no-banner --exit-code 1
-
-  site:
-    name: Site builds
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Build with Jekyll
-        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697 # v1.0.13
-        with:
-          source: ./site
-          destination: ./_site

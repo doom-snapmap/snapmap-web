@@ -479,10 +479,13 @@
     const textarea=form.elements.body, status=form.querySelector("[data-status]");
     const draftKey=form.dataset.viewer
       ? "workshop:draft:"+JSON.stringify([form.dataset.viewer, form.dataset.target, form.dataset.parent])
-      : "community:draft:"+form.dataset.target+":"+(form.dataset.parent||"");
+      : "discussions:draft:"+form.dataset.target+":"+(form.dataset.parent||"");
+    const legacyDraftKey=form.dataset.viewer
+      ? null
+      : "community:draft:"+form.dataset.target.replace(/^\/discussions\/posts/,"/community/discussions").replace(/^\/discussions\//,"/community/")+":"+(form.dataset.parent||"");
     let saved=null;
     if (form.dataset.method==="POST") {
-      try { saved=JSON.parse(localStorage.getItem(draftKey)); } catch {}
+      try { saved=JSON.parse(localStorage.getItem(draftKey) || (legacyDraftKey && localStorage.getItem(legacyDraftKey))); } catch {}
     }
     const editor=createEditor({compact:!form.elements.title,initialHTML:form.querySelector("template").innerHTML});
     let userTyped=false;
@@ -497,7 +500,7 @@
         });
         editor.area.appendChild(p);
       });
-      api("/community/preview","POST",{text:saved.body})
+      api("/discussions/preview","POST",{text:saved.body})
         .then(function (data) {
           if (!userTyped && data && typeof data.html==="string") editor.area.innerHTML=data.html;
         })
@@ -538,7 +541,7 @@
         preview.disabled=true;
         status.textContent="Loading preview...";
         try {
-          const data=await api("/community/preview","POST",{text});
+          const data=await api("/discussions/preview","POST",{text});
           // Only the server's escaped Markdown renderer supplies this markup.
           rendered.innerHTML=data.html;
           status.textContent="";
@@ -575,8 +578,11 @@
       status.textContent="Saving...";
       try {
         const data=await api(form.dataset.target,form.dataset.method,payload);
-        try { localStorage.removeItem(draftKey); } catch {}
-        location.assign(data.url || (data.number?"/community/"+data.number:location.pathname));
+        try {
+          localStorage.removeItem(draftKey);
+          if (legacyDraftKey) localStorage.removeItem(legacyDraftKey);
+        } catch {}
+        location.assign(data.url || (data.number?"/discussions/"+data.number:location.pathname));
       } catch (error) {
         status.textContent=error.message;
         submit.disabled=false;
@@ -600,7 +606,7 @@
         const payload={content:"THUMBS_UP"};
         if (!endpoint) payload.subjectId=button.dataset.react;
         else if (button.form.elements.commentId) payload.commentId=button.dataset.react;
-        const data=await api(endpoint || "/community/reactions",removing?"DELETE":"POST",payload);
+        const data=await api(endpoint || "/discussions/reactions",removing?"DELETE":"POST",payload);
         const reacted=typeof data.reacted==="boolean"?data.reacted:!removing;
         button.setAttribute("aria-pressed",reacted?"true":"false");
         if (endpoint) button.value=reacted?"remove":"add";
@@ -622,7 +628,8 @@
         button.disabled=false;
       } else {
         const data=await api(button.dataset.delete,"DELETE");
-        const next=new URL(data.url || (button.dataset.delete.startsWith("/community/discussions/")?"/community":location.pathname), location.href);
+        const isPostDelete=button.dataset.delete.startsWith("/discussions/posts/") || button.dataset.delete.startsWith("/community/discussions/");
+        const next=new URL(data.url || (isPostDelete?"/discussions":location.pathname), location.href);
         if (next.pathname===location.pathname && next.search===location.search) {
           // A fragment-only navigation would leave the deleted entry on screen.
           history.replaceState(null,"",next);

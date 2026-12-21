@@ -155,49 +155,154 @@
     }
   }
 
-  /* ---------- 4. mobile nav ---------- */
+  /* ---------- 4. navigation dropdowns and mobile nav ---------- */
+
+  var NAV_DROPS = {
+    guides: {
+      key: "sp_nav_guides",
+      fallback: "player-guide",
+      labels: {
+        "player-guide": "Player Guide",
+        "modding-guide": "Modding Guide"
+      }
+    },
+    community: {
+      key: "sp_nav_community",
+      fallback: "workshop",
+      labels: {
+        "workshop": "Workshop",
+        "discussions": "Discussions"
+      }
+    }
+  };
 
   function initNav() {
     var header = document.querySelector(".site-header");
     if (!header) return;
+    var drops = Array.prototype.slice.call(header.querySelectorAll(".nav-drop[data-nav-drop]"));
     var toggle = header.querySelector(".nav-toggle");
     var menu = header.querySelector(".nav-menu");
-    if (!toggle || !menu) return;
+
+    function closeDrops(except) {
+      drops.forEach(function (d) {
+        if (d !== except) d.removeAttribute("open");
+      });
+    }
+
+    function syncDrop(drop, persistActive) {
+      var cfg = NAV_DROPS[drop.getAttribute("data-nav-drop")];
+      if (!cfg) return;
+      var labelEl = drop.querySelector(".nav-drop-label");
+      if (!labelEl) return;
+      var active = drop.querySelector('.nav-drop-menu a[aria-current="page"]');
+      var pick = active && active.getAttribute("data-nav-pick");
+      if (pick && cfg.labels[pick]) {
+        labelEl.textContent = cfg.labels[pick];
+        if (persistActive) {
+          try { localStorage.setItem(cfg.key, pick); } catch (_) {}
+        }
+        return;
+      }
+      var saved = null;
+      try { saved = localStorage.getItem(cfg.key); } catch (_) {}
+      var chosen = saved && cfg.labels[saved] ? saved : cfg.fallback;
+      labelEl.textContent = cfg.labels[chosen];
+    }
+
+    drops.forEach(function (drop) {
+      syncDrop(drop, true);
+      drop.addEventListener("toggle", function () {
+        if (drop.open) closeDrops(drop);
+      });
+      drop.addEventListener("click", function (e) {
+        var link = e.target.closest && e.target.closest("a[data-nav-pick]");
+        if (!link) return;
+        var cfg = NAV_DROPS[drop.getAttribute("data-nav-drop")];
+        var pick = link.getAttribute("data-nav-pick");
+        if (cfg && cfg.labels[pick]) {
+          try { localStorage.setItem(cfg.key, pick); } catch (_) {}
+          var labelEl = drop.querySelector(".nav-drop-label");
+          if (labelEl) labelEl.textContent = cfg.labels[pick];
+        }
+        drop.removeAttribute("open");
+      });
+      drop.addEventListener("keydown", function (e) {
+        var items = Array.prototype.slice.call(drop.querySelectorAll(".nav-drop-menu a"));
+        if (!items.length) return;
+        var summary = drop.querySelector(".nav-drop-btn");
+        if (e.target === summary && e.key === "ArrowDown") {
+          e.preventDefault();
+          drop.open = true;
+          items[0].focus();
+          return;
+        }
+        var idx = items.indexOf(e.target);
+        if (idx >= 0 && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+          e.preventDefault();
+          var next = e.key === "ArrowDown" ? (idx + 1) % items.length : (idx - 1 + items.length) % items.length;
+          items[next].focus();
+        }
+      });
+    });
+
+    window.addEventListener("storage", function (e) {
+      drops.forEach(function (drop) {
+        var cfg = NAV_DROPS[drop.getAttribute("data-nav-drop")];
+        if (cfg && e.key === cfg.key) syncDrop(drop, false);
+      });
+    });
 
     function setOpen(open) {
       header.classList.toggle("nav-open", open);
-      toggle.setAttribute("aria-expanded", open ? "true" : "false");
+      if (toggle) toggle.setAttribute("aria-expanded", open ? "true" : "false");
+      if (!open) closeDrops(null);
     }
 
-    toggle.addEventListener("click", function () {
-      setOpen(!header.classList.contains("nav-open"));
-    });
+    if (toggle && menu) {
+      toggle.addEventListener("click", function () {
+        setOpen(!header.classList.contains("nav-open"));
+      });
 
-    // a tap on any menu link dismisses the panel
-    menu.addEventListener("click", function (e) {
-      if (e.target.closest("a")) setOpen(false);
-    });
+      // a tap on any menu link dismisses the panel
+      menu.addEventListener("click", function (e) {
+        if (e.target.closest("a")) setOpen(false);
+      });
 
-    // Escape closes and returns focus to the toggle
+      // widening back to the desktop layout resets state
+      var mq = window.matchMedia("(min-width: 961px)");
+      var onChange = function (e) { if (e.matches) setOpen(false); };
+      if (mq.addEventListener) mq.addEventListener("change", onChange);
+      else if (mq.addListener) mq.addListener(onChange);
+    }
+
+    // Escape closes an open dropdown first, then the mobile panel
     document.addEventListener("keydown", function (e) {
-      if (e.key === "Escape" && header.classList.contains("nav-open")) {
+      if (e.key !== "Escape") return;
+      var openDrop = null;
+      for (var i = 0; i < drops.length; i++) {
+        if (drops[i].open) { openDrop = drops[i]; break; }
+      }
+      if (openDrop) {
+        openDrop.removeAttribute("open");
+        var btn = openDrop.querySelector(".nav-drop-btn");
+        if (btn) btn.focus();
+        return;
+      }
+      if (header.classList.contains("nav-open")) {
         setOpen(false);
-        toggle.focus();
+        if (toggle) toggle.focus();
       }
     });
 
-    // a tap outside the header closes the panel
+    // a tap outside closes open dropdowns and the mobile panel
     document.addEventListener("click", function (e) {
+      drops.forEach(function (d) {
+        if (d.open && !d.contains(e.target)) d.removeAttribute("open");
+      });
       if (header.classList.contains("nav-open") && !header.contains(e.target)) {
         setOpen(false);
       }
     });
-
-    // widening back to the desktop layout resets state
-    var mq = window.matchMedia("(min-width: 961px)");
-    var onChange = function (e) { if (e.matches) setOpen(false); };
-    if (mq.addEventListener) mq.addEventListener("change", onChange);
-    else if (mq.addListener) mq.addListener(onChange);
   }
 
 

@@ -13,6 +13,24 @@ const API = 'https://api.snapmapplus.com';
 const CSP =
   "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self' https://challenges.cloudflare.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data:; connect-src 'self' https://api.snapmapplus.com https://challenges.cloudflare.com https://cloudflareinsights.com; frame-src https://challenges.cloudflare.com https://www.youtube-nocookie.com https://streamable.com";
 
+const STATIC_PAGES = {
+  '/': '/index.html',
+  '/changelog': '/changelog.html',
+  '/privacy': '/privacy.html',
+  '/guides/player': '/guides/player.html',
+  '/guides/modding': '/guides/modding.html'
+};
+
+const LEGACY_STATIC_REDIRECTS = {
+  '/index.html': '/',
+  '/changelog.html': '/changelog',
+  '/privacy.html': '/privacy',
+  '/snapmap-plus-guide.html': '/guides/player',
+  '/snapmap-plus-guide': '/guides/player',
+  '/guides/player.html': '/guides/player',
+  '/guides/modding.html': '/guides/modding'
+};
+
 function corsOrigin(req, env) {
   const origin = req.headers.get('Origin');
   if (origin === SITE || origin === API) return origin;
@@ -58,7 +76,7 @@ async function route(req, env, ctx) {
     return new Response(null, { status: 302, headers: { Location: '/auth/signin' + url.search, 'Cache-Control': 'no-store' } });
   if (/^\/(?:auth|account)(?:\/|$)/.test(path) || path === '/link') return handleAccounts(req, env);
   if (/^\/workshop(?:\/|$)/.test(path)) return handleWorkshop(req, env, ctx);
-  if (/^\/(?:community(?:\/|$|\.html$|-(?:post|compose)\.html$)|media\/)/.test(path))
+  if (/^\/(?:discussions(?:\/|$)|community(?:\/|$|\.html$|-(?:post|compose)\.html$)|media\/)/.test(path))
     return handleCommunity(req, env, ctx);
   if (path === '/hooks/github/releases') return receiveReleaseHook(req, env);
   if (path === '/releases/latest' && ['GET', 'HEAD'].includes(req.method)) {
@@ -74,7 +92,18 @@ async function route(req, env, ctx) {
   }
   if (path === '/health' || (path === '/' && url.origin === API)) return Response.json({ ok: true });
   if (env.ASSETS && ['GET', 'HEAD'].includes(req.method) && url.origin !== API) {
-    if (path === '/') return env.ASSETS.fetch(new Request(new URL('/index.html', url), req));
+    const redirect = LEGACY_STATIC_REDIRECTS[path];
+    if (redirect) return Response.redirect(url.origin + redirect + url.search, 301);
+    const asset = STATIC_PAGES[path];
+    if (asset) {
+      if (url.pathname !== '/' && url.pathname.endsWith('/')) {
+        return Response.redirect(url.origin + path + url.search, 301);
+      }
+      return env.ASSETS.fetch(new Request(new URL(asset, url), req));
+    }
+    if (path.endsWith('.html')) {
+      return env.ASSETS.fetch(new Request(new URL('/__not_found__', url), req));
+    }
     return env.ASSETS.fetch(req);
   }
   return Response.json({ error: 'not_found' }, { status: 404 });

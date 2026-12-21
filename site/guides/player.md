@@ -1,5 +1,6 @@
 ---
 layout: guide
+current: player-guide
 title: Guide to Snapmap+
 ---
 
@@ -25,7 +26,7 @@ Edits that use stock engine behavior and installed assets can travel with the
 runtime resources have additional requirements: **resized Grid Rooms require
 Snapmap+ on the player's PC** and cannot be delivered to vanilla or console players.
 
-![Snapmap+ full window: Entities tab open, DOOM editor visible behind it](images/snapmap-window-and-doom.png)
+![Snapmap+ full window: Entities tab open, DOOM editor visible behind it](/images/snapmap-window-and-doom.png)
 
 ---
 
@@ -34,7 +35,7 @@ Snapmap+ on the player's PC** and cannot be delivered to vanilla or console play
 Snapmap+ works with DOOM (2016) as Steam installs it today. Nothing about your game needs to change
 first: no downgrade, no depot download, no special launch options.
 
-Download **`snapmap-plus.exe`** from the [Snapmap+ site](./) (or from the project's GitHub Releases page)
+Download **`snapmap-plus.exe`** from the [Snapmap+ site](/) (or from the project's GitHub Releases page)
 and **double-click it**. It finds your DOOM install automatically by looking through your Steam
 libraries, asks you to confirm, and places its files. That's the whole install. (In the in-game
 console, Snapmap+'s commands and cvars all carry the short `sh_` prefix — `sh_help` lists them.)
@@ -103,7 +104,7 @@ window to look at it can crash the game. Borderless and Windowed don't have that
 Snapmap+'s panel has five tabs — **Assets**, **Entities**, **Timelines**, **Prefabs**, and **Mods** — and a couple
 of controls that stay visible no matter which tab you're on:
 
-![Snapmap+ full window: title bar, tabs, Camera Origin, View menu](images/window-tour-dark.png)
+![Snapmap+ full window: title bar, tabs, Camera Origin, View menu](/images/window-tour-dark.png)
 
 **View → Light Theme / Dark Theme** switches the panel's whole color scheme. It doesn't follow your
 system theme automatically — pick whichever you prefer. Snapmap+ remembers the choice and applies it
@@ -118,7 +119,7 @@ the window explains that it was not remembered. Updates, uninstall, and reinstal
 
 The **status bar** along the bottom stays visible on every tab too:
 
-![Status bar: connection dot and version, Selected count, X/Y/Z camera fields, Lock position, Updated stamp, help icon](images/status-bar-dark.png)
+![Status bar: connection dot and version, Selected count, X/Y/Z camera fields, Lock position, Updated stamp, help icon](/images/status-bar-dark.png)
 
 - The green dot plus version string on the left confirms Snapmap+ is connected and tells you which
   build you're running.
@@ -135,7 +136,7 @@ The **status bar** along the bottom stays visible on every tab too:
 
 ## The Entities Tab
 
-![Entities tab: list populated, one row selected](images/entities-tab-dark.png)
+![Entities tab: list populated, one row selected](/images/entities-tab-dark.png)
 
 The Entities tab lists every entity placed in your map, by its **reference ID** and, if you've given it
 one, its display name. The list keeps itself up to date automatically as you edit — **Refresh** is there
@@ -188,7 +189,7 @@ Timeline) to a Remove node/command.
 Selecting an entity (in the list, or in-game with Follow Selection on) opens its **Entity State** panel
 on the right.
 
-![Entity State panel with an entity loaded](images/entity-state-panel-dark.png)
+![Entity State panel with an entity loaded](/images/entity-state-panel-dark.png)
 
 - **ID** — the entity's reference ID, read-only, with a **Copy** button.
 - **Inherit** and **Classname** — together, these determine what *kind* of entity this is (see
@@ -217,7 +218,7 @@ on the right.
 - **Inherit / Class Descriptions** (collapsible, below the editor) — a short description of what the
   current inherit and classname actually are, when Snapmap+ has one on file.
 
-![Focus mode active: decl editor filling the window](images/focus-mode-dark.png)
+![Focus mode active: decl editor filling the window](/images/focus-mode-dark.png)
 
 ---
 
@@ -314,11 +315,11 @@ found onto your map. Nothing here is a bundled list Snapmap+ ships: the catalog 
 own installed game files the first time you open each category, so it's always exactly what your copy of
 DOOM has.
 
-![Assets tab: type rail on the left, catalog in the middle, preview and apply panel on the right](images/assets-browser-overview-dark.png)
+![Assets tab: type rail on the left, catalog in the middle, preview and apply panel on the right](/images/assets-browser-overview-dark.png)
 
 The tab is three columns:
 
-![Asset Type rail: Pinned, then Placeable and Reference categories with counts](images/asset-browser-types-dark.png)
+![Asset Type rail: Pinned, then Placeable and Reference categories with counts](/images/asset-browser-types-dark.png)
 
 **Asset Type** (left) — pick a category. **Placeable** categories are things you can actually put on the
 map:
@@ -339,13 +340,13 @@ map:
 only — useful for finding a name to type in by hand, but nothing to click-apply, since there's no single
 right way to wire something like a Perk or a `.swf` screen into an entity.
 
-![Catalog pane: a folder tree of everything under a category, with per-folder counts](images/assets-browser-catalog-dark.png)
+![Catalog pane: a folder tree of everything under a category, with per-folder counts](/images/assets-browser-catalog-dark.png)
 
 **Catalog** (middle) — browse a category's folder tree, or type into **Filter every folder...** to search
 across all of it at once. Folders show how many assets are inside; click through, or search, until you
 land on the thing you want.
 
-![Asset panel: preview image, name, path, and Apply to selection controls](images/asset-properties-preview-dark.png)
+![Asset panel: preview image, name, path, and Apply to selection controls](/images/asset-properties-preview-dark.png)
 
 **Asset** (right) — once you pick something, its actual preview shows here: materials and images render
 as real pixels (decoded straight from the game's own texture data, not a stand-in icon), and sounds get a
@@ -371,7 +372,7 @@ no mods.
 tab](#the-entities-tab) to open the same browser shown above as a modal, scoped to that entity — apply an
 asset straight to it without leaving the Entity State panel.
 
-![The Browse assets modal opened from the Entities tab, scoped to the selected entity](images/assets-modal-dark.png)
+![The Browse assets modal opened from the Entities tab, scoped to the selected entity](/images/assets-modal-dark.png)
 
 ---
 
@@ -418,7 +419,7 @@ points — **Unknown**, **Timeline**, and **Lift** — directly into DOOM's own 
 **"*Custom"** tab. They are built into Snapmap+ and served from memory; nothing is written to your data
 folder.
 
-![DOOM's Create menu with the *Custom tab open, placing a Timeline entity](images/custom-palette-tab.jpg)
+![DOOM's Create menu with the *Custom tab open, placing a Timeline entity](/images/custom-palette-tab.jpg)
 
 Drop either one in like any other object, then reclass it from there (see
 [Reclassing an Entity](#reclassing-an-entity)) if you want a specific engine type rather than a bare
@@ -466,7 +467,7 @@ native wire tool — so you can drag a wire from a logic node straight to one, t
 ordinary SnapMap logic nodes together, instead of typing an ID into a `targets` list by hand. Run
 `sh_target_any` again to turn it back off and return to normal SnapMap logic wiring.
 
-![sh_target_any active: the wire from 'On Map Started' to the Timeline entity turns green while revealed](images/sh-target-any.jpg)
+![sh_target_any active: the wire from 'On Map Started' to the Timeline entity turns green while revealed](/images/sh-target-any.jpg)
 
 ---
 
@@ -483,7 +484,7 @@ A **Timeline** is a single entity that can run multiple scripted actions, on mul
 the same or staggered times. Timelines are painful to set up by hand in the raw decl text, so Snapmap+
 gives them a dedicated editor.
 
-![Timelines tab: list on the left, an open Timeline with eventcalls on the right](images/timelines-tab-dark.png)
+![Timelines tab: list on the left, an open Timeline with eventcalls on the right](/images/timelines-tab-dark.png)
 
 **Getting a Timeline into your map:** press **+** (Create New Timeline) at the top of the list while
 you are in Object mode. Snapmap+ stages a fresh Timeline for the editor's paste: click in the 3D view to
@@ -531,7 +532,7 @@ directly, or by turning on `sh_target_any` and wiring it up with the native wire
 
 ## The Prefabs Tab
 
-![Prefabs tab: folder tree on the left, a selected prefab's interactive 3D preview and details on the right](images/prefabs-tab-dark.png)
+![Prefabs tab: folder tree on the left, a selected prefab's interactive 3D preview and details on the right](/images/prefabs-tab-dark.png)
 
 The Prefabs tab saves a group of entities so you can reuse it later, or share it with someone else
 running Snapmap+.
@@ -648,7 +649,7 @@ and the Spider Mastermind, props, doors, sounds, and whole arenas as modules. A 
 `%LOCALAPPDATA%\snapmap-plus\mods\` holding a `mod.json` file and folders for each kind of content.
 Its new objects appear in the Toybox with a name and a description, and they play like any other.
 
-![DOOM's Toybox showing the Hell Guard, Cyberdemon and Spider Mastermind tiles added by mods](images/mods-toybox-demons.jpg)
+![DOOM's Toybox showing the Hell Guard, Cyberdemon and Spider Mastermind tiles added by mods](/images/mods-toybox-demons.jpg)
 
 A map that uses a mod needs Snapmap+ on every PC that plays it. Console players and players without
 Snapmap+ cannot play it. Published maps that use mods carry the search tag **mods**, so players can
@@ -1451,7 +1452,7 @@ Snapmap+ has a built-in way to send feedback straight to the developers — no G
 no leaving the game. Click the small **?** button in the bottom-right corner of the status bar to open
 the **Send feedback** dialog.
 
-![The Send Feedback dialog: category, title, details, and an optional contact field](images/feedback-dark.png)
+![The Send Feedback dialog: category, title, details, and an optional contact field](/images/feedback-dark.png)
 
 Fill in:
 

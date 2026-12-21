@@ -136,12 +136,25 @@ export function enabledProviders(env = {}) {
   ).map(([id]) => id);
 }
 
-const NAV = [
+const NAV_LINKS = [
   ['home', '/', 'Home'],
-  ['guide', '/snapmap-plus-guide.html', 'Guide'],
-  ['changelog', '/changelog.html', 'Changelog'],
-  ['workshop', '/workshop', 'Workshop'],
-  ['community', '/community', 'Community']
+  ['changelog', '/changelog', 'Changelog']
+];
+const NAV_DROPDOWNS = [
+  [
+    'guides',
+    [
+      ['player-guide', '/guides/player', 'Player Guide'],
+      ['modding-guide', '/guides/modding', 'Modding Guide']
+    ]
+  ],
+  [
+    'community',
+    [
+      ['workshop', '/workshop', 'Workshop'],
+      ['discussions', '/discussions', 'Discussions']
+    ]
+  ]
 ];
 // The asset tones of the Studio Assets tab, used for category, tag and avatar tints.
 export const TONES = ['gold', 'violet', 'blue', 'teal', 'green', 'rust', 'module'];
@@ -243,19 +256,51 @@ export function signinDialog(providers, returnTo) {
     icon('x') +
     '</button></form><div class="signin-body"><img class="signin-logo" src="' +
     LOGO +
-    '" alt="" width="40" height="40"><h2 class="signin-title" id="signin-title">Sign in to Snapmap+</h2><p class="signin-lede">Subscribe to Workshop mods, post in Community and link your PCs.</p>' +
+    '" alt="" width="40" height="40"><h2 class="signin-title" id="signin-title">Sign in to Snapmap+</h2><p class="signin-lede">Subscribe to Workshop mods, post in Discussions and link your PCs.</p>' +
     providerButtons(providers, returnTo) +
-    '<p class="signin-fine">How you sign in is never shown publicly. <a href="/privacy.html">Privacy policy</a></p></div></dialog>'
+    '<p class="signin-fine">How you sign in is never shown publicly. <a href="/privacy">Privacy policy</a></p></div></dialog>'
   );
 }
 // hydrate marks the static pages, whose account slot site.js fills from GET /auth/me.
 export function siteHeader({ current = '', account = null, returnTo = '/', providers = [], hydrate = false } = {}) {
-  const isSignin = current === 'signin';
-  const links = NAV.map(
-    ([key, href, label]) => '<a href="' + href + '"' + (key === current ? ' aria-current="page"' : '') + '>' + label + '</a>'
-  ).join('');
+  const cur = current === 'guide' ? 'player-guide' : current === 'community' ? 'discussions' : current;
+  const isSignin = cur === 'signin';
+  const links =
+    NAV_LINKS.map(
+      ([key, href, label]) => '<a href="' + href + '"' + (key === cur ? ' aria-current="page"' : '') + '>' + label + '</a>'
+    ).join('') +
+    NAV_DROPDOWNS.map(([group, items]) => {
+      const active = items.find(([key]) => key === cur);
+      const triggerLabel = (active || items[0])[2];
+      return (
+        '<details class="nav-drop' +
+        (active ? ' is-active' : '') +
+        '" data-nav-drop="' +
+        group +
+        '"><summary class="nav-drop-btn"><span class="nav-drop-label">' +
+        triggerLabel +
+        '</span>' +
+        icon('chevron-down', 'nav-drop-caret') +
+        '</summary><div class="nav-drop-menu">' +
+        items
+          .map(
+            ([key, href, label]) =>
+              '<a href="' +
+              href +
+              '" data-nav-pick="' +
+              key +
+              '"' +
+              (key === cur ? ' aria-current="page"' : '') +
+              '>' +
+              label +
+              '</a>'
+          )
+          .join('') +
+        '</div></details>'
+      );
+    }).join('');
   const slot = account
-    ? accountLink(account, current)
+    ? accountLink(account, cur)
     : isSignin
       ? ''
       : '<a class="account-signin" href="/auth/signin?return=' +
@@ -281,7 +326,7 @@ export function siteHeader({ current = '', account = null, returnTo = '/', provi
 }
 export function siteFooter() {
   return (
-    '<footer class="site-footer"><div class="wrap"><div class="footer-links"><a href="/">Home</a><a href="/snapmap-plus-guide.html">Guide</a><a href="/changelog.html">Changelog</a><a href="/workshop">Workshop</a><a href="/community">Community</a><a href="https://github.com/doom-snapmap/snapmap-plus">Source on GitHub</a><a href="https://discord.gg/QEcFfxSF24" rel="noopener">Discord</a><a href="https://github.com/doom-snapmap/snapmap-plus/blob/main/LICENSE">MIT License</a><a href="/privacy.html">Privacy policy</a><a href="/#release-provenance">Release provenance</a></div>' +
+    '<footer class="site-footer"><div class="wrap"><div class="footer-links"><a href="/">Home</a><a href="/changelog">Changelog</a><a href="/guides/player">Player Guide</a><a href="/guides/modding">Modding Guide</a><a href="/workshop">Workshop</a><a href="/discussions">Discussions</a><a href="https://github.com/doom-snapmap/snapmap-plus">Source on GitHub</a><a href="https://discord.gg/QEcFfxSF24" rel="noopener">Discord</a><a href="https://github.com/doom-snapmap/snapmap-plus/blob/main/LICENSE">MIT License</a><a href="/privacy">Privacy policy</a><a href="/#release-provenance">Release provenance</a></div>' +
     '<p class="footer-note">Snapmap+ is an open-source recreation, built from our own research, of the original SnapHak tool. Not affiliated with id Software or Bethesda. DOOM is a trademark of id Software LLC.</p></div></footer>'
   );
 }

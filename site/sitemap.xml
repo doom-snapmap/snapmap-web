@@ -6,14 +6,19 @@
     <priority>1.0</priority>
   </url>
   <url>
-    <loc>https://www.snapmapplus.com/snapmap-plus-guide.html</loc>
+    <loc>https://www.snapmapplus.com/changelog</loc>
+    <changefreq>weekly</changefreq>
+    <priority>0.6</priority>
+  </url>
+  <url>
+    <loc>https://www.snapmapplus.com/guides/player</loc>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://www.snapmapplus.com/changelog.html</loc>
+    <loc>https://www.snapmapplus.com/guides/modding</loc>
     <changefreq>weekly</changefreq>
-    <priority>0.6</priority>
+    <priority>0.7</priority>
   </url>
   <url>
     <loc>https://www.snapmapplus.com/workshop</loc>
@@ -21,12 +26,12 @@
     <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://www.snapmapplus.com/community</loc>
+    <loc>https://www.snapmapplus.com/discussions</loc>
     <changefreq>daily</changefreq>
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://www.snapmapplus.com/privacy.html</loc>
+    <loc>https://www.snapmapplus.com/privacy</loc>
     <changefreq>monthly</changefreq>
     <priority>0.3</priority>
   </url>

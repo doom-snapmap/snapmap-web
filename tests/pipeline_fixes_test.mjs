@@ -595,14 +595,14 @@ test('publishing pipeline, API security, media lifecycle, and UX regressions on 
           if (u.hostname === '127.0.0.1' || u.protocol === 'data:') return route.continue();
           return route.abort();
         });
-        await page.goto(url + '/auth/login/github?return=%2Fcommunity%2Fnew');
+        await page.goto(url + '/auth/login/github?return=%2Fdiscussions%2Fnew');
         await page.locator('input[name=subject]').fill('9101');
         await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-        await page.waitForURL(url + '/community/new');
+        await page.waitForURL(url + '/discussions/new');
 
         await page.evaluate(() => {
           localStorage.setItem(
-            'community:draft:/community/discussions:',
+            'discussions:draft:/discussions/posts:',
             JSON.stringify({ title: 'Draft Title', body: '**Bold** text\n\nSecond paragraph' })
           );
         });

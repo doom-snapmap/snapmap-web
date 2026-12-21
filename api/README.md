@@ -9,7 +9,7 @@ See the [product connector](../docs/PRODUCT-CONNECTOR-CONTRACT.md) for the local
 | accounts.js | /auth, /account, /link and the account pages |
 | workshop.js | /workshop, catalog, releases, heads, reports and moderation |
 | workshop_social.js | Workshop comments, replies and listing or comment upvotes |
-| community.js | /community, owned posts, comments, reactions, /media |
+| community.js | /discussions (and legacy /community redirects), owned posts, comments, reactions, /media |
 | mods_store.js | /mods, map claims, uploads and immutable downloads |
 | worker.js | HTTP entry, CSP, CORS, static assets, /releases/latest and cron |
 | product_releases.js | Signed GitHub notifications and authenticated public release reads |

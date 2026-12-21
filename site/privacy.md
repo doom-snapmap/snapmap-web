@@ -1,7 +1,7 @@
 ---
 layout: guide
 title: Privacy Policy
-description: What the website stores when you sign in, publish a mod or post to Community.
+description: What the website stores when you sign in, publish a mod or post to Discussions.
 ---
 
 # Privacy Policy

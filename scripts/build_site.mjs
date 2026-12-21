@@ -1,4 +1,4 @@
-import { cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Liquid } from 'liquidjs';
@@ -18,29 +18,53 @@ const md = new MarkdownIt({ html: true }).use(anchor, {
       .replace(/\s+/g, '-')
 });
 
-// Render the existing Jekyll pages and shared includes on Windows as well as CI.
-export async function buildSite() {
-  await mkdir(dest, { recursive: true });
-  for (const name of await readdir(source)) {
-    if (['assets', 'images', 'sitemap.xml'].includes(name)) {
-      await cp(path.join(source, name), path.join(dest, name), { recursive: true });
+const COPY_ROOTS = new Set(['assets', 'images', 'sitemap.xml']);
+const SKIP_DIRS = new Set(['_includes', '_layouts', 'assets', 'images']);
+
+async function collectFiles(dir, extPattern, skipRootDirs = null, prefix = '') {
+  const files = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const rel = prefix ? prefix + '/' + entry.name : entry.name;
+    if (entry.isDirectory()) {
+      if (!prefix && skipRootDirs?.has(entry.name)) continue;
+      files.push(...(await collectFiles(path.join(dir, entry.name), extPattern, skipRootDirs, rel)));
       continue;
     }
-    if (name === 'README.md' || !/\.(md|html)$/.test(name)) continue;
-    const raw = await readFile(path.join(source, name), 'utf8');
+    if (!prefix && entry.name === 'README.md') continue;
+    if (extPattern.test(entry.name)) files.push(rel);
+  }
+  return files;
+}
+
+// Render all static Liquid and Markdown pages to build/site with clean extensionless canonical URLs.
+export async function buildSite() {
+  await mkdir(dest, { recursive: true });
+  for (const name of COPY_ROOTS) {
+    await cp(path.join(source, name), path.join(dest, name), { recursive: true });
+  }
+  const written = new Set();
+  for (const rel of await collectFiles(source, /\.(md|html)$/, SKIP_DIRS)) {
+    const raw = await readFile(path.join(source, rel), 'utf8');
     const match = /^---\r?\n([\s\S]*?)^---\r?\n/m.exec(raw);
     const page = match ? parse(match[1]) || {} : {};
-    const outfile = name.replace(/\.md$/, '.html');
-    // Jekyll's page.url: the site root for index.html, the output path otherwise.
-    page.url = outfile === 'index.html' ? '/' : '/' + outfile;
+    const outfile = rel.replace(/\.md$/, '.html');
+    written.add(outfile);
+    page.url = outfile === 'index.html' ? '/' : '/' + outfile.replace(/\.html$/, '');
     let content = match ? raw.slice(match.index + match[0].length) : raw;
     content = await liquid.parseAndRender(content, { page });
-    if (name.endsWith('.md')) content = md.render(content);
+    if (rel.endsWith('.md')) content = md.render(content);
     if (page.layout) {
       const layout = await readFile(path.join(source, '_layouts', page.layout + '.html'), 'utf8');
       content = await liquid.parseAndRender(layout, { page, content });
     }
-    await writeFile(path.join(dest, outfile), content);
+    const outPath = path.join(dest, outfile);
+    await mkdir(path.dirname(outPath), { recursive: true });
+    await writeFile(outPath, content);
+  }
+  for (const existing of await collectFiles(dest, /\.html$/, new Set(['assets', 'images']))) {
+    if (!written.has(existing)) {
+      await unlink(path.join(dest, existing)).catch(() => {});
+    }
   }
   return dest;
 }

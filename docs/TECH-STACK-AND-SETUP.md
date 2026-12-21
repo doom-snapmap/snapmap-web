@@ -2,7 +2,7 @@
 
 ## Decision
 
-Use Workers Static Assets for the existing Jekyll site, Worker-rendered HTML for Workshop and Community links, native Google/Steam/Discord/GitHub sign-in, and one D1 database for people and listings. Keep the existing registry, checker and quota SQLite Durable Objects, the two R2 buckets and SESSIONS KV. Run the catalog and binary store in the same Worker. Workshop may read a held manifest, replace a fenced Workshop claim and set or clear blob sanctions. Keeping these three operations inside the store preserves atomic retention decisions. Anonymous website visitors need neither an account nor JavaScript to read a listing or preview.
+Use Workers Static Assets for the static Liquid/Markdown site, Worker-rendered HTML for Workshop and Discussions links, native Google/Steam/Discord/GitHub sign-in, and one D1 database for people and listings. Keep the existing registry, checker and quota SQLite Durable Objects, the two R2 buckets and SESSIONS KV. Run the catalog and binary store in the same Worker. Workshop may read a held manifest, replace a fenced Workshop claim and set or clear blob sanctions. Keeping these three operations inside the store preserves atomic retention decisions. Anonymous website visitors need neither an account nor JavaScript to read a listing or preview.
 
 ## Monthly workload and bill
 

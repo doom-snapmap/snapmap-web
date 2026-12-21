@@ -1,9 +1,0 @@
-# Shared site source. CI verifies the original Jekyll build.
-title: Snapmap+
-description: Full property editing and mod support for DOOM (2016) SnapMap.
-markdown: kramdown
-kramdown:
-  input: GFM
-exclude:
-  - README.md
-  - CNAME

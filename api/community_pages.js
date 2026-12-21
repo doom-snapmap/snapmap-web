@@ -48,7 +48,7 @@ function categoryPill(category, link = false) {
   const style = styleOf(category);
   const inner = icon(style.icon, 'ic-sm') + e(category?.name);
   return link
-    ? '<a class="st-pill tone-' + style.tone + '" href="/community?category=' + encodeURIComponent(category.slug) + '">' + inner + '</a>'
+    ? '<a class="st-pill tone-' + style.tone + '" href="/discussions?category=' + encodeURIComponent(category.slug) + '">' + inner + '</a>'
     : '<span class="st-pill tone-' + style.tone + '">' + inner + '</span>';
 }
 
@@ -219,11 +219,11 @@ function manageLinks(entry, post, actor, small) {
   if (!canManage(entry, actor)) return '';
   const isPost = entry === post;
   const edit = isPost
-    ? '/community/new?edit=' + post.number
+    ? '/discussions/new?edit=' + post.number
     : post.url + '?editComment=' + encodeURIComponent(entry.id) + '#compose-comment';
   const endpoint = isPost
-    ? '/community/discussions/' + post.number
-    : (post.commentPath || '/community/comments/') + encodeURIComponent(entry.id);
+    ? '/discussions/posts/' + post.number
+    : (post.commentPath || '/discussions/comments/') + encodeURIComponent(entry.id);
   const size = small ? ' st-btn-sm' : '';
   return (
     '<a class="st-btn ' +
@@ -303,8 +303,8 @@ export function commentSection({ post, actor, url, env }) {
     workshop,
     draftScope: post.draftScope,
     target: entry
-      ? (post.commentPath || '/community/comments/') + encodeURIComponent(entry.id)
-      : post.threadPath || '/community/discussions/' + post.number + '/comments'
+      ? (post.commentPath || '/discussions/comments/') + encodeURIComponent(entry.id)
+      : post.threadPath || '/discussions/posts/' + post.number + '/comments'
   });
   const heading = entry ? 'Edit comment' : parent ? 'Write a reply' : 'Leave a comment';
   const context = actor && target
@@ -347,9 +347,9 @@ function showPost(data) {
   const total = post.reactionCount;
   const answered = post.answerable && post.answered;
   return (
-    '<div class="st-wrap cm-w-thread"><nav aria-label="Breadcrumb"><ol class="st-crumbs"><li><a href="/community">Community</a></li><li aria-hidden="true">' +
+    '<div class="st-wrap cm-w-thread"><nav aria-label="Breadcrumb"><ol class="st-crumbs"><li><a href="/discussions">Discussions</a></li><li aria-hidden="true">' +
     icon('chevron-right') +
-    '</li><li><a href="/community?category=' +
+    '</li><li><a href="/discussions?category=' +
     encodeURIComponent(post.category.slug) +
     '">' +
     e(post.category.name) +
@@ -446,24 +446,24 @@ function showList({ url, list, cats, actor }) {
     })
     .join('');
   const cta = actor
-    ? '<a class="st-btn st-btn-primary" href="/community/new">New post</a>'
-    : '<a class="st-btn st-btn-primary" href="/auth/signin?return=/community/new" data-signin-open aria-haspopup="dialog">Sign in to post</a>';
+    ? '<a class="st-btn st-btn-primary" href="/discussions/new">New post</a>'
+    : '<a class="st-btn st-btn-primary" href="/auth/signin?return=/discussions/new" data-signin-open aria-haspopup="dialog">Sign in to post</a>';
   const filtered = Boolean(q || active);
   const unfilteredEmpty = !filtered && !list.discussions.length;
   const empty = filtered
     ? '<div class="st-empty"><span class="st-empty-icon">' +
       icon('search') +
-      '</span><h2>No posts match your search</h2><p>Try a different search or category, or clear your filters to see every post.</p><div class="st-actions"><a class="st-btn st-btn-secondary" href="/community">Clear filters</a></div></div>'
+      '</span><h2>No posts match your search</h2><p>Try a different search or category, or clear your filters to see every post.</p><div class="st-actions"><a class="st-btn st-btn-secondary" href="/discussions">Clear filters</a></div></div>'
     : '<div class="st-empty"><span class="st-empty-icon">' +
       icon('message') +
       '</span><h2>No posts yet</h2><p>Be the first to share a guide, a tip or a question with other SnapMap mappers.</p><ol class="st-steps"><li>Share a how-to guide or tip for building maps and custom mods.</li><li>Ask a troubleshooting question with screenshots or a short repro.</li><li>Upvote helpful posts and mark accepted answers in Help and questions.</li></ol><div class="st-actions">' +
       cta +
       '</div></div>';
   return (
-    '<div class="st-wrap cm-w-feed"><div class="st-page-head"><div><h1 class="st-title">Community</h1><p class="st-subtitle">How-to guides, tips and questions from SnapMap mappers.</p></div>' +
+    '<div class="st-wrap cm-w-feed"><div class="st-page-head"><div><h1 class="st-title">Discussions</h1><p class="st-subtitle">How-to guides, tips and questions from SnapMap mappers.</p></div>' +
     (unfilteredEmpty ? '' : '<div class="st-actions">' + cta + '</div>') +
     '</div>' +
-    '<form class="st-toolbar cm-toolbar" action="/community" method="get" role="search"><div class="st-search">' +
+    '<form class="st-toolbar cm-toolbar" action="/discussions" method="get" role="search"><div class="st-search">' +
     icon('search') +
     '<input class="st-input" type="search" name="q" aria-label="Search posts" placeholder="Search posts and comments" maxlength="200" value="' +
     e(q) +
@@ -508,7 +508,7 @@ function showCompose(data) {
         post: true,
         cats,
         entry: editing,
-        target: editing ? '/community/discussions/' + editing.number : '/community/discussions',
+        target: editing ? '/discussions/posts/' + editing.number : '/discussions/posts',
         method: editing ? 'PATCH' : 'POST'
       }) +
       '</div><aside class="cm-tips" aria-label="Posting tips"><h2 class="st-h3">Posting tips</h2><ul class="cm-tip-list"><li>Lead with what you built or what went wrong. A specific title gets better answers.</li><li>Say what you tried and what happened. Screenshots help.</li><li>Search first. Your question may already have an answer.</li></ul>' +
@@ -522,12 +522,12 @@ function showCompose(data) {
         post: true,
         cats,
         entry: editing,
-        target: '/community/discussions',
+        target: '/discussions/posts',
         method: 'POST'
       }) +
       '</div>';
   return (
-    '<div class="st-wrap cm-w-compose"><nav aria-label="Breadcrumb"><ol class="st-crumbs"><li><a href="/community">Community</a></li><li aria-hidden="true">' +
+    '<div class="st-wrap cm-w-compose"><nav aria-label="Breadcrumb"><ol class="st-crumbs"><li><a href="/discussions">Discussions</a></li><li aria-hidden="true">' +
     icon('chevron-right') +
     '</li><li aria-current="page">' +
     e(editing ? 'Edit post' : 'New post') +
@@ -545,7 +545,7 @@ function showCompose(data) {
 
 export function renderCommunity(data) {
   const { post, actor, url, env, compose, editing } = data;
-  const title = post?.title || (compose ? (editing ? 'Edit post' : 'Write a post') : 'Community');
+  const title = post?.title || (compose ? (editing ? 'Edit post' : 'Write a post') : 'Discussions');
   const description =
     (post?.body || '').replace(/\s+/g, ' ').slice(0, 180) || 'Guides, tips and questions from SnapMap mappers.';
   const challenge = actor && (post || compose) && Boolean(env.TURNSTILE_SITE_KEY);
@@ -561,7 +561,7 @@ export function renderCommunity(data) {
       scripts: ['/assets/community.js'],
       head: challenge ? TURNSTILE : '',
       bodyClass: 'page-community',
-      current: 'community',
+      current: 'discussions',
       account: actor,
       url,
       env,

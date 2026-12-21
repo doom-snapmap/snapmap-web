@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ page.title }} &mdash; Snapmap+</title>
 <meta name="description" content="{{ page.description | default: 'The full Snapmap+ user guide: installing, the UI tour, decl editing, reclassing, timelines, prefabs, and bulk editing for DOOM (2016) SnapMap.' }}">
+<link rel="canonical" href="https://www.snapmapplus.com{{ page.url }}">
 <link rel="icon" type="image/png" href="https://github.com/doom-snapmap.png?size=64">
 <script src="/assets/theme.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -14,7 +15,7 @@
 </head>
 <body>
 
-{% assign nav_current = "" %}{% if page.url == '/snapmap-plus-guide.html' %}{% assign nav_current = "guide" %}{% endif %}
+{% assign nav_current = page.current | default: "" %}
 {% include header.html current=nav_current %}
 
 <main>

@@ -88,11 +88,11 @@ test('Google sign-in, provider list, Sign in page, form sign-out, account and li
 
     let session, handle;
     await t.test('a successful flow creates the account, identity and a locked-down session', async () => {
-      const { target, binder } = await attempt('google', '%2Fcommunity');
+      const { target, binder } = await attempt('google', '%2Fdiscussions');
       const callback = await consent(target, SUB);
       const done = await fetch(callback, { redirect: 'manual', headers: { Cookie: binder } });
       assert.equal(done.status, 303);
-      assert.equal(done.headers.get('location'), url + '/community');
+      assert.equal(done.headers.get('location'), url + '/discussions');
       const set = done.headers.getSetCookie().find((s) => s.startsWith('sp_session='));
       for (const flag of ['HttpOnly', 'Secure', 'SameSite=Lax']) assert.ok(set.includes(flag), flag);
       session = set.split(';')[0];
@@ -150,12 +150,12 @@ test('Google sign-in, provider list, Sign in page, form sign-out, account and li
     await t.test('Sign in page shows buttons only for enabled providers and bounces signed-in visitors', async () => {
       const buttons = (html) =>
         [...html.matchAll(/<a class="provider-btn provider-(\w+)"[^>]*?( hidden)?>/g)].map((m) => [m[1], !m[2]]);
-      const page = await get('/auth/signin?return=%2Fcommunity%2F42');
+      const page = await get('/auth/signin?return=%2Fdiscussions%2F42');
       assert.equal(page.status, 200);
       assert.match(page.headers.get('cache-control'), /no-store/);
       const html = await page.text();
       assert.match(html, /<h1[^>]*>Sign in to Snapmap\+<\/h1>/);
-      assert.ok(html.includes('/auth/login/google?return=%2Fcommunity%2F42'));
+      assert.ok(html.includes('/auth/login/google?return=%2Fdiscussions%2F42'));
       const shown = buttons(html);
       assert.ok(shown.length >= 4);
       for (const [, visible] of shown) assert.ok(visible);
@@ -166,9 +166,9 @@ test('Google sign-in, provider list, Sign in page, form sign-out, account and li
         ['steam'],
         'only Steam is visible without credentials'
       );
-      const back = await get('/auth/signin?return=%2Fcommunity%2F42', { headers: { Cookie: session } });
+      const back = await get('/auth/signin?return=%2Fdiscussions%2F42', { headers: { Cookie: session } });
       assert.equal(back.status, 303);
-      assert.equal(back.headers.get('location'), '/community/42');
+      assert.equal(back.headers.get('location'), '/discussions/42');
       assert.equal((await get('/auth/signin', { headers: { Cookie: session } })).headers.get('location'), '/');
       for (const hostile of [
         'https://evil.invalid',
@@ -285,10 +285,10 @@ test('Google sign-in, provider list, Sign in page, form sign-out, account and li
       const form = await get('/auth/logout', {
         method: 'POST',
         headers: { Cookie: guest, Origin: url, 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ return: '/community/42' })
+        body: new URLSearchParams({ return: '/discussions/42' })
       });
       assert.equal(form.status, 303);
-      assert.equal(form.headers.get('location'), '/community/42');
+      assert.equal(form.headers.get('location'), '/discussions/42');
       assert.ok(form.headers.getSetCookie().some((s) => s.startsWith('sp_session=;') && s.includes('Max-Age=0')));
       assert.equal((await get('/auth/me', { headers: { Cookie: guest } })).status, 401);
       const hostile = await signIn('424243');
@@ -306,7 +306,7 @@ test('Google sign-in, provider list, Sign in page, form sign-out, account and li
     });
 
     await t.test('SSR pages never cache signed-in HTML and vary on Cookie', async () => {
-      for (const route of ['/account', '/link', '/community', '/workshop', '/workshop/sky-lift']) {
+      for (const route of ['/account', '/link', '/discussions', '/workshop', '/workshop/sky-lift']) {
         const res = await get(route, { headers: { Cookie: session } });
         assert.equal(res.status, 200, route);
         assert.match(res.headers.get('cache-control') || '', /private.*no-store|no-store/i, route + ' cache-control');

@@ -1,5 +1,5 @@
 // One global header: the static pages and the Worker pages must render the same bar,
-// the same account control and the same sign-in dialog, signed out and signed in.
+// the same dropdown controls, the same account control and the same sign-in dialog.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs';
@@ -19,26 +19,27 @@ const browserPath = [
   '/usr/bin/chromium-browser'
 ].find((s) => s && existsSync(s));
 
-const PAGES = [
+const DEFAULT_PAGES = [
   ['/', 'Home'],
-  ['/snapmap-plus-guide.html', 'Guide'],
-  ['/changelog.html', 'Changelog'],
-  ['/privacy.html', null],
+  ['/changelog', 'Changelog'],
+  ['/guides/player', 'Player Guide'],
+  ['/privacy', null],
   ['/workshop', 'Workshop'],
-  ['/community', 'Community'],
   ['/link', null]
 ];
 const VIEWPORTS = [
   { name: 'desktop', width: 1440, height: 900 },
   { name: 'mobile', width: 390, height: 844 }
 ];
-const NAV_TEXTS = ['Home', 'Guide', 'Changelog', 'Workshop', 'Community'];
+const DEFAULT_TOP_TEXTS = ['Home', 'Changelog', 'Player Guide', 'Workshop'];
+const ALL_NAV_HREFS = ['/', '/changelog', '/guides/player', '/guides/modding', '/workshop', '/discussions'];
 
 // The header markup with everything that legitimately differs per page removed.
 function normalize(html) {
   return html
     .replace(/>\s*\n\s*</g, '><')
     .replace(/ aria-current="page"/g, '')
+    .replace(/ is-active/g, '')
     .replace(/ data-hydrate(="")?/g, '')
     .replace(/(name="return" value=")[^"]*"/g, '$1"')
     .replace(/(\?return=)[^"]*"/g, '$1"')
@@ -57,14 +58,18 @@ async function measure(page) {
       return { x: r.x, y: r.y, width: r.width, height: r.height };
     };
     const header = document.querySelector('header.site-header');
+    const topItems = [...header.querySelectorAll('.navlinks > a, .navlinks > .nav-drop > .nav-drop-btn')];
     const links = [...header.querySelectorAll('.navlinks a')];
+    const carets = [...header.querySelectorAll('.navlinks > .nav-drop > .nav-drop-btn > svg.nav-drop-caret')];
     return {
       count: document.querySelectorAll('header.site-header').length,
       header: box(header),
       wordmark: box(header.querySelector('.wordmark')),
-      texts: links.map((a) => a.textContent.trim()),
+      texts: topItems.map((el) => el.textContent.trim()),
       hrefs: links.map((a) => a.getAttribute('href')),
-      boxes: links.map(box),
+      boxes: topItems.map(box),
+      carets: carets.length,
+      openDrops: header.querySelectorAll('.nav-drop[open]').length,
       current: links.filter((a) => a.getAttribute('aria-current') === 'page').map((a) => a.textContent.trim()),
       slot: box(header.querySelector('[data-account-slot]')),
       download: box(header.querySelector('.btn-nav[data-dl]')),
@@ -76,7 +81,7 @@ async function measure(page) {
   });
 }
 
-test('the global header is identical on every page, signed out and signed in', async (t) => {
+test('the global header, clean routes, 301 redirects and cached dropdowns work on every page', async (t) => {
   if (!browserPath) return t.skip('no Chromium, Chrome or Edge available');
   const parent = path.join(root, 'build', 'header-consistency');
   mkdirSync(parent, { recursive: true });
@@ -89,6 +94,35 @@ test('the global header is identical on every page, signed out and signed in', a
     const providers = (await (await fetch(url + '/auth/providers')).json()).providers;
     for (const id of ['steam', 'discord', 'github']) assert.ok(providers.includes(id), id + ' is enabled in the local stack');
     const label = { google: 'Google', steam: 'Steam', discord: 'Discord', github: 'GitHub' };
+
+    await t.test('clean extensionless URLs serve 200 and legacy .html or /community URLs 301 redirect', async () => {
+      for (const clean of ['/', '/changelog', '/guides/player', '/guides/modding', '/privacy', '/workshop', '/discussions']) {
+        const res = await fetch(url + clean, { redirect: 'manual' });
+        assert.equal(res.status, 200, clean + ' returns 200');
+      }
+      const redirects = [
+        ['/index.html', '/'],
+        ['/changelog.html?beta=1', '/changelog?beta=1'],
+        ['/privacy.html', '/privacy'],
+        ['/snapmap-plus-guide.html?v=2', '/guides/player?v=2'],
+        ['/snapmap-plus-guide', '/guides/player'],
+        ['/guides/player.html', '/guides/player'],
+        ['/guides/modding.html', '/guides/modding'],
+        ['/community?category=general', '/discussions?category=general'],
+        ['/community/new?edit=42', '/discussions/new?edit=42'],
+        ['/community/42?comment=c1', '/discussions/42?comment=c1'],
+        ['/community.html', '/discussions'],
+        ['/community-compose.html', '/discussions/new'],
+        ['/community-post.html?n=42', '/discussions/42']
+      ];
+      for (const [legacy, expected] of redirects) {
+        const res = await fetch(url + legacy, { redirect: 'manual' });
+        assert.equal(res.status, 301, legacy + ' returns 301');
+        assert.equal(res.headers.get('location'), url + expected, legacy + ' redirects to ' + expected);
+      }
+      const html404 = await fetch(url + '/404.html', { redirect: 'manual' });
+      assert.equal(html404.status, 404, '/404.html never serves 200');
+    });
 
     const newContext = async (viewport) => {
       const ctx = await browser.newContext({ viewport });
@@ -108,13 +142,16 @@ test('the global header is identical on every page, signed out and signed in', a
         const ctx = await newContext(vp);
         const page = await ctx.newPage();
         let first = null;
-        for (const [route, current] of PAGES) {
+        for (const [route, current] of DEFAULT_PAGES) {
           await page.goto(url + route);
           await settle(page);
           const m = await measure(page);
           const where = vp.name + ' ' + route;
           assert.equal(m.count, 1, where + ': exactly one header');
-          assert.deepEqual(m.texts, NAV_TEXTS, where + ': link texts and order');
+          assert.deepEqual(m.texts, DEFAULT_TOP_TEXTS, where + ': top-level texts and order');
+          assert.deepEqual(m.hrefs, ALL_NAV_HREFS, where + ': clean nav hrefs');
+          assert.equal(m.carets, 2, where + ': arrow icon next to both dropdowns');
+          assert.equal(m.openDrops, 0, where + ': dropdowns start closed');
           assert.deepEqual(m.current, current ? [current] : [], where + ': active link');
           assert.equal(m.header.height, 60, where + ': header height');
           assert.ok(m.overflow <= 0, where + ': header does not overflow horizontally');
@@ -123,11 +160,10 @@ test('the global header is identical on every page, signed out and signed in', a
           else assert.ok(m.slot.x + m.slot.width <= m.toggle.x, where + ': account slot sits left of hamburger toggle');
           assert.equal(m.themeToggles, 0, where + ': no theme toggle in the top bar');
           if (first) {
-            assert.deepEqual(m.hrefs, first.hrefs, where + ': link hrefs');
             assert.equal(m.header.height, first.header.height, where + ': header height equals the first page');
             if (desktop) {
               assert.deepEqual(m.wordmark, first.wordmark, where + ': wordmark box');
-              assert.deepEqual(m.boxes, first.boxes, where + ': nav link boxes');
+              assert.deepEqual(m.boxes, first.boxes, where + ': top nav boxes');
               assert.deepEqual(m.slot, first.slot, where + ': account slot box');
             }
             assert.equal(normalize(m.html), normalize(first.html), where + ': header markup');
@@ -168,6 +204,64 @@ test('the global header is identical on every page, signed out and signed in', a
         await ctx.close();
       });
 
+      await t.test(vp.name + ': navbar dropdowns open, close, navigate, and cache last-picked labels', async () => {
+        const ctx = await newContext(vp);
+        const page = await ctx.newPage();
+        const errors = [];
+        page.on('pageerror', (e) => errors.push(e.message));
+        await page.goto(url + '/');
+        await settle(page);
+
+        if (!desktop) {
+          await page.locator('.site-header .nav-toggle').click();
+        }
+        const guidesDrop = page.locator('.site-header .nav-drop[data-nav-drop="guides"]');
+        const communityDrop = page.locator('.site-header .nav-drop[data-nav-drop="community"]');
+
+        await guidesDrop.locator('.nav-drop-btn').click();
+        assert.equal(await guidesDrop.evaluate((el) => el.open), true);
+        await communityDrop.locator('.nav-drop-btn').click();
+        assert.equal(await guidesDrop.evaluate((el) => el.open), false, 'opening Community closes Guides');
+        assert.equal(await communityDrop.evaluate((el) => el.open), true);
+
+        await Promise.all([
+          page.waitForURL(url + '/discussions'),
+          communityDrop.locator('a[data-nav-pick="discussions"]').click()
+        ]);
+        await settle(page);
+        let m = await measure(page);
+        assert.deepEqual(m.texts, ['Home', 'Changelog', 'Player Guide', 'Discussions']);
+        assert.deepEqual(m.current, ['Discussions']);
+        assert.equal(await page.evaluate(() => localStorage.getItem('sp_nav_community')), 'discussions');
+
+        if (!desktop) {
+          await page.locator('.site-header .nav-toggle').click();
+        }
+        await guidesDrop.locator('.nav-drop-btn').click();
+        await Promise.all([
+          page.waitForURL(url + '/guides/modding'),
+          guidesDrop.locator('a[data-nav-pick="modding-guide"]').click()
+        ]);
+        await settle(page);
+        m = await measure(page);
+        assert.deepEqual(m.texts, ['Home', 'Changelog', 'Modding Guide', 'Discussions']);
+        assert.deepEqual(m.current, ['Modding Guide']);
+        assert.equal(await page.evaluate(() => localStorage.getItem('sp_nav_guides')), 'modding-guide');
+        assert.equal((await page.locator('main#main').innerHTML()).trim(), '', 'modding guide main body is blank for now');
+
+        // Navigating to Home and Changelog preserves both cached last-picked labels in the navbar.
+        for (const nextRoute of ['/', '/changelog']) {
+          await page.goto(url + nextRoute);
+          await settle(page);
+          m = await measure(page);
+          assert.deepEqual(m.texts, ['Home', 'Changelog', 'Modding Guide', 'Discussions'], vp.name + ' cached labels on ' + nextRoute);
+          assert.equal(m.header.height, 60);
+          assert.ok(m.overflow <= 0);
+        }
+        assert.deepEqual(errors, []);
+        await ctx.close();
+      });
+
       await t.test(vp.name + ': signed-in header is the same on every page', async () => {
         const ctx = await newContext(vp);
         const page = await ctx.newPage();
@@ -177,12 +271,12 @@ test('the global header is identical on every page, signed out and signed in', a
         const me = await page.evaluate(() => fetch('/auth/me', { credentials: 'same-origin' }).then((r) => r.json()));
         assert.ok(me.display, 'the mock identity has a display name: ' + JSON.stringify(me));
         let first = null;
-        for (const [route, current] of PAGES) {
+        for (const [route, current] of DEFAULT_PAGES) {
           await page.goto(url + route);
           await settle(page);
           const m = await measure(page);
           const where = vp.name + ' signed-in ' + route;
-          assert.deepEqual(m.texts, NAV_TEXTS, where + ': link texts and order');
+          assert.deepEqual(m.texts, DEFAULT_TOP_TEXTS, where + ': top-level texts and order');
           assert.deepEqual(m.current, current ? [current] : [], where + ': active link');
           assert.equal(m.header.height, 60, where + ': header height');
           assert.ok(m.overflow <= 0, where + ': header does not overflow horizontally');
@@ -194,7 +288,7 @@ test('the global header is identical on every page, signed out and signed in', a
           const link = page.locator('header.site-header a.account-link');
           await link.waitFor({ state: 'visible' });
           assert.equal(await link.getAttribute('href'), '/account', where);
-          assert.equal(await page.locator('header.site-header details, header.site-header .account-pop').count(), 0, where);
+          assert.equal(await page.locator('header.site-header [data-account-slot] details, header.site-header .account-pop').count(), 0, where);
           assert.ok(await page.locator('header.site-header a.account-link .avatar').isVisible(), where + ': avatar icon visible');
           const linkBox = await link.boundingBox();
           const avatarBox = await page.locator('header.site-header a.account-link .avatar').boundingBox();
@@ -206,13 +300,13 @@ test('the global header is identical on every page, signed out and signed in', a
           assert.equal(await page.locator('#signin-dialog').count(), 0, where + ': no sign-in dialog when signed in');
           if (first) {
             assert.deepEqual(m.slot, first.slot, where + ': account slot box');
-            if (desktop) assert.deepEqual(m.boxes, first.boxes, where + ': nav link boxes');
+            if (desktop) assert.deepEqual(m.boxes, first.boxes, where + ': top nav boxes');
             assert.equal(normalize(m.html), normalize(first.html), where + ': header markup');
           } else first = m;
         }
 
         // one click on the header link opens the account page, which holds sign-out
-        await page.goto(url + '/changelog.html');
+        await page.goto(url + '/changelog');
         await settle(page);
         await Promise.all([page.waitForURL(url + '/account'), page.locator('header.site-header a.account-link').click()]);
         assert.equal(await page.locator('header.site-header a.account-link').getAttribute('aria-current'), 'page');
@@ -235,7 +329,6 @@ test('the global header is identical on every page, signed out and signed in', a
     }
 
     await t.test('theme follows the OS by default; the choice made on /account persists on every page', async () => {
-      // OS prefers light: Studio light without any stored choice, and no toggle in the top bar.
       const lightCtx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light' });
       const lightPage = await lightCtx.newPage();
       await lightPage.goto(url + '/');
@@ -247,7 +340,6 @@ test('the global header is identical on every page, signed out and signed in', a
       assert.equal(await lightPage.locator('[data-theme-toggle]').count(), 0);
       await lightCtx.close();
 
-      // OS prefers dark. Choose Light on the account page; it applies at once and on every page after.
       const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark' });
       const page = await ctx.newPage();
       await page.goto(url + '/auth/login/github?return=%2Faccount');
@@ -259,7 +351,7 @@ test('the global header is identical on every page, signed out and signed in', a
       assert.equal(await theme(page), 'light');
       assert.equal(await page.evaluate(() => localStorage.getItem('sp_theme')), 'light');
       assert.equal(await bg(page), 'rgb(238, 240, 243)');
-      for (const route of ['/', '/snapmap-plus-guide.html', '/changelog.html', '/privacy.html', '/workshop', '/community', '/link']) {
+      for (const route of ['/', '/guides/player', '/guides/modding', '/changelog', '/privacy', '/workshop', '/discussions', '/link']) {
         await page.goto(url + route);
         await settle(page);
         assert.equal(await theme(page), 'light', route);
@@ -275,7 +367,7 @@ test('the global header is identical on every page, signed out and signed in', a
       await page.getByRole('radio', { name: 'System' }).check();
       assert.equal(await page.evaluate(() => localStorage.getItem('sp_theme')), null);
       assert.equal(await theme(page), '');
-      await page.goto(url + '/community');
+      await page.goto(url + '/discussions');
       assert.equal(await bg(page), 'rgb(25, 26, 29)');
       await ctx.close();
     });

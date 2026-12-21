@@ -429,7 +429,7 @@ test('profiles, pictures, linked sign-in methods, sessions and privacy on the li
         await (await get('/community/discussions/42')).text(),
         await (await get('/community/discussions')).text(),
         await (await get('/community/search?q=lift')).text(),
-        await (await get('/community/42')).text(),
+        await (await get('/discussions/42')).text(),
         await (await get('/workshop/mods/modbbbb1')).text(),
         await (await get('/workshop/lift-x')).text()
       ];

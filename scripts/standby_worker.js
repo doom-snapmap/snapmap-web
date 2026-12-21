@@ -11,7 +11,7 @@ export default {
       return env.LOCAL_WIDGET.fetch(request);
     }
     const response = await website.fetch(request, env, ctx);
-    if (!/^\/(community|workshop)\//.test(url.pathname) || !response.headers.get('Content-Type')?.startsWith('text/html'))
+    if (!/^\/(discussions|community|workshop)(?:\/|$)/.test(url.pathname) || !response.headers.get('Content-Type')?.startsWith('text/html'))
       return response;
     return new HTMLRewriter()
       .on('script[src="https://challenges.cloudflare.com/turnstile/v0/api.js"]', {

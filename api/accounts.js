@@ -701,10 +701,10 @@ function signinPage(req, env, url, back) {
     '<div class="acct-card-body acct-signin"><img class="acct-logo" src="' +
     LOGO +
     '" alt="" width="44" height="44"><h1 class="acct-heading acct-heading-center" id="signin-heading">Sign in to Snapmap+</h1>' +
-    '<p class="acct-lede">Subscribe to Workshop mods, post in Community, and link your PCs across web and app.</p>' +
+    '<p class="acct-lede">Subscribe to Workshop mods, post in Discussions, and link your PCs across web and app.</p>' +
     alert +
     providerButtons(enabledProviders(env), back) +
-    '<p class="acct-fine">How you sign in is never shown publicly. <a href="/privacy.html">Privacy policy</a></p></div></div></div>';
+    '<p class="acct-fine">How you sign in is never shown publicly. <a href="/privacy">Privacy policy</a></p></div></div></div>';
   return view(req, env, to, null, {
     title: 'Sign in',
     description: 'Sign in to Snapmap+ with Google, Steam, Discord or GitHub.',
