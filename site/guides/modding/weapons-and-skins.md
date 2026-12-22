@@ -25,12 +25,12 @@ Snapmap+ separates player appearance, weapon packages, and heads-up displays int
   </div>
   <div class="guide-card">
     <span class="guide-level-pill is-lvl3">Level 3</span>
-    <h4>Weapon &amp; Player HUDs (<code>require("hud")</code>)</h4>
-    <p>Follow the equipped weapon (<code>hud.weapon_hud</code>) or map rules (<code>hud.player_hud</code>). Weapon cards automatically hide stock <code>weaponinfo</code> and crosshairs while a modded firearm is held and restore DOOM's stock HUD on weapon switch.</p>
+    <h4>HUD Modding Framework (<code>require("hud")</code>)</h4>
+    <p>Decouples weapon telemetry (<code>hud.publish_weapon</code>), modular <strong>Player HUD</strong> themes (<code>hud.register_theme</code>), custom crosshairs, and <code>.ttf</code>/<code>.otf</code>/bitmap fonts from skins and firearms. Published weapons drive DOOM 2016's native 3D Praetor visor on the Default HUD or any active custom theme.</p>
   </div>
 </div>
 
-Stock DOOM 2016 firearms feed straight from bottomless ammo pools, so the stock SnapMap HUD has no `loaded / reserve` magazine counter or reload indicator. Binding a custom HUD card to the active weapon via `hud.weapon_hud` gives magazine-fed, heat-based, or dual-mode weapons an accurate source-game display the moment a player equips them. Switching back to a stock Super Shotgun restores DOOM 2016's native reticle and ammo readout immediately, while the active Player Skin continues driving the hands and third-person body underneath both weapons.
+Stock DOOM 2016 firearms feed straight from bottomless ammo pools, so the stock SnapMap HUD has no `loaded / reserve` magazine counter or reload indicator. Publishing universal weapon telemetry with `hud.publish_weapon` (or automatically through `weapon.register`) lets magazine-fed, thermal, or charge-based weapons drive DOOM 2016's genuine 3D curved Praetor weapon visor in the Default HUD theme, or plug straight into any full **Player HUD** theme such as the DOOM 3 UAC Visor. Switching back to a stock Super Shotgun restores DOOM 2016's native ammo readout immediately, while the active Player Skin continues driving the hands and third-person body underneath both weapons.
 
 ---
 
@@ -605,12 +605,218 @@ If your `type weapon` inherits a stock DOOM `base` weapon whose native fire soun
 
 ## Custom Weapon & Player HUDs (`require("hud")`)
 
-Tying a HUD controller to your weapon with `hud.weapon_hud` is the recommended pattern for every weapon pack. Equipping the firearm activates its magazine counter, reload state, custom weapon icon, and source-game crosshair regardless of which Player Skin the player wears. Behind the scenes, `hud.weapon_hud` uses reference-counted per-mod widget suppression (`hud.suppress`) to keep DOOM 2016's stock `weaponinfo` and `reticle` hidden cleanly throughout SnapMap Play while the player is alive and holding a matching weapon, and restores DOOM's native HUD the instant the player switches to a stock weapon, dies, or leaves Play. For whole-map survival overlays or custom health and armor bars, pair or use `hud.player_hud` (which also exposes `ctx.health`, `ctx.max_health`, `ctx.armor`, `ctx.max_armor`, and custom `bindings`).
+The **Snapmap+ HUD Modding Framework** separates weapon telemetry from HUD presentation so any weapon pack works with any HUD theme, crosshair, font, or Player Skin in the same map. Weapon scripts publish universal semantic state once through `hud.publish_weapon`, ability mods contribute gadgets through `hud.register_ability`, spatial widgets draw through `hud.register_overlay`, and full themes render modular slots through `hud.register_theme`. When a map stays on DOOM 2016's **Default** HUD, published custom weapons drive DOOM 2016's genuine 3D curved Praetor weapon visor automatically.
+
+### Publishing Weapon Telemetry & Native 3D Praetor Visor Cohesion
+
+Publish the numbers a HUD needs once per equipped weapon family with `hud.publish_weapon(weapons, spec)`. On every frame (and across co-op peers via a unique `channel` of 1 to 14 characters), the host calls `state(ply, decl, entry)` for each wielder; return `nil` to yield to the stock readout.
+
+```lua
+-- scripts/plasma_gun_hud.lua
+api = 1
+owns("entities/plasma_gun")
+
+local hud = require("hud")
+
+hud.publish_weapon({ ["plasma_gun"] = { name = "PLASMA GUN" } }, {
+  channel = "d3_plasma",
+
+  state = function(ply, decl, entry)
+    local clip, capacity, reserve = ply:weapon_magazine()
+    if not clip then return end
+    local hs = ply:hands_state() or {}
+    return {
+      mode = "magazine",
+      title = entry.name,
+      icon = "materials/hud/d3_plasma_icon",
+      clip = clip,
+      clip_size = capacity,
+      reserve = reserve or 0,
+      reloading = (hs.node or ""):find("^reload") ~= nil,
+    }
+  end,
+
+  -- Optional: runs locally while held (even with the HUD set to No HUD) to drive viewmodel counters.
+  viewmodel = function(ctx)
+    -- Update diegetic weapon screen shader params from ctx.packet.clip here.
+  end,
+
+  -- Optional: custom weapon sight; set exclusive_cursor = true (or fn(ctx)) to override theme sights.
+  cursor = function(ctx, c, tokens)
+    local cx, cy = c:anchor("center")
+    c:circle(cx, cy, 8, { color = tokens.accent or { 0.35, 0.92, 1.0, 0.9 }, thickness = 1.5 })
+  end,
+})
+```
+
+Every published packet uses one of five canonical `mode` contracts so any HUD theme knows how to render it without weapon-specific code:
+
+| Mode | Required & Optional Fields |
+|---|---|
+| `magazine` | `clip`, `clip_size`, `reserve`, optionally `reserve_max`, `reloading`, and `reload_frac` (`0..1`). |
+| `pool` | `count`, `max`, optionally `infinite`. |
+| `heat` | `heat` (`0..1`), `overheated`, `cooldown_frac` (`0..1`). |
+| `charge` | `charges`, `max_charges`, `progress` (`0..1`), `active`, `ready`. |
+| `none` | `title` and optional `icon` (for melee weapons or unarmed tools). |
+
+- **Status accents & auxiliary meters:** All fractions run `0..1`. The default adapter tints amber at 25% remaining and pulses red at zero or overheat; override with `low`, `empty`, or `status_text`. Add an optional `aux` table (`{ kind = "meter", value = 0.6, label = "CELL" }`, or `kind = "pips"` / `"alt_pool"` with `count` and `max`, plus optional `label`, `icon`, and `state`) for secondary fire modes or underbarrel charges.
+- **Cross-mod icon safety:** The publisher automatically resolves `icon` and `aux.icon` through `ui.hud_material(...)` so themes from another mod can pass `s.weapon.icon` straight to `c:image(...)`. Wrap stock DOOM materials in `native("...")` when publishing.
+- **Automatic `weapon.register` telemetry:** Scripts using `weapon.register` publish basic magazine, heat, or charge telemetry automatically. Customize it with `hud = { state = fn, title = "...", icon = "...", viewmodel = fn, cursor = fn, exclusive_cursor = ... }`, opt out with `hud = false`, or override it with an explicit `hud.publish_weapon` call (which always takes priority).
+- **Cursor precedence:** An explicit **Crosshair** selection on the **Player HUD** node always takes priority over weapon cursors. Otherwise, a weapon's `cursor(ctx, c, tokens)` runs when the theme has no `crosshair` slot or when `exclusive_cursor` is `true` (or returns `true` for functional sights such as charge/lock rings).
+
+**Default (DOOM 2016) 3D Praetor Visor cohesion:** When a map uses the **Default (DOOM 2016)** HUD theme (`cfg.theme == "default"`), `require("hud")` automatically feeds every published custom weapon into DOOM 2016's **genuine 3D curved Praetor weapon visor** (`ui.set_native_weapon_hud`). Magazine `clip / reserve`, thermal `100%`, or charge readouts, the curved sky-blue ammo gauge, low/empty alert colors, and your custom weapon silhouette render inside DOOM's native 3D visor alongside stock bottom-left health and armor, falling back to the slanted 2D Praetor card if the native visor is unavailable.
 
 <figure class="guide-shot">
-  <img src="/images/modding-weapons-doom3-hud.jpg" alt="Firing the DOOM 3 Plasma Gun at DOOM 3 demons in a Grid Room with the weapon's 49 digital screen matching the custom bottom-right 49 | 50 Plasma Gun HUD card" loading="lazy">
-  <figcaption>The <strong>DOOM 3 Plasma Gun</strong> synchronizes its viewmodel counter (<code>49</code>) with a custom <code>hud.weapon_hud</code> card (<code>49 | 50</code>) while hiding DOOM 2016's stock ammo display and reticle.</figcaption>
+  <img src="/images/modding-hud-praetor-visor.jpg" alt="DOOM 3 Plasma Gun displaying 47 / 100 and its silhouette inside DOOM 2016's native 3D curved Praetor weapon visor beside stock bottom-left health and armor" loading="lazy">
+  <figcaption>On the <strong>Default (DOOM 2016)</strong> HUD theme, a published <strong>DOOM 3 Plasma Gun</strong> drives DOOM 2016's genuine 3D curved Praetor weapon visor (<code>47 / 100</code>, curved ammo bar, and custom silhouette) automatically via <code>ui.set_native_weapon_hud</code>.</figcaption>
 </figure>
+
+### Packaging HUD Themes, Crosshairs & Custom Fonts in `mod.json`
+
+Declare reusable HUD themes, crosshairs, and fonts in `mod.json` so map authors can mix and match them independently on the **`*Custom` > `Player HUD`** logic node without scripts:
+
+```json
+{
+  "name": "DOOM 3 Visor & Reticles",
+  "description": "UAC Mars City visor theme, combat reticle, and custom console font.",
+  "player_huds": [
+    {
+      "id": "doom3_visor",
+      "name": "DOOM 3 UAC Visor",
+      "script": "scripts/huds/doom3_visor.lua",
+      "description": "UAC visor driving vitals, comms, objectives, match telemetry, and weapon ammo."
+    }
+  ],
+  "crosshairs": [
+    {
+      "id": "doom3_combat",
+      "name": "DOOM 3 Combat Reticle",
+      "material": "materials/d3_combat",
+      "size": 48
+    }
+  ],
+  "fonts": [
+    {
+      "id": "consola_bold",
+      "name": "Consolas Bold",
+      "file": "fonts/consolab.ttf"
+    }
+  ]
+}
+```
+
+- **`"player_huds"`:** Each row requires a lowercase `id` (`a-z`, `0-9`, `_`, `-`), display `name`, and entry `script` (e.g. `scripts/huds/doom3_visor.lua`), plus optional `description`. Picking the theme on **`*Custom` > `Player HUD`** automatically slices only that theme's script, materials, and dependencies into the map without turning on **Use in this map** (use `owns("player_huds/<id>")` if you split extra entry scripts for the same theme).
+- **`"crosshairs"`:** Provide `material` (centered at `size` pixels, defaulting to `48`) or `script` (such as `scripts/crosshairs/doom3_combat.lua`) for an animated dynamic sight.
+- **`"fonts"` (TrueType / OpenType & pre-baked bitmaps):** Drop any `.ttf` or `.otf` font into `fonts/` and press **Refresh** — Snapmap+ rasterizes it automatically into a `.build/` glyph atlas (`.bimage`, `guiblend` material, and kerning pairs) with zero external tools. Files placed directly in `fonts/` (`.ttf`, `.otf`, or `.json`) are auto-discovered even without a `mod.json` row (for instance `fonts/small_digits.ttf` registers as **Small Digits**); add an explicit `"fonts"` entry to customize its `id` or display `name`.
+- **Pre-baked bitmap glyph atlases (`fonts/*.json`):** Pair a `.png`, `.tga`, or `.bimage` texture in `fonts/` with a JSON descriptor (`name`, `texture`, `atlas_width`, `atlas_height`, `line_height`, `baseline`, `glyphs` keyed by character or decimal Unicode codepoint with `x`, `y`, `w`, `h`, `advance`, optional `x_off`/`y_off`, and optional `kerning` `[cp_a, cp_b, adjust_px]` arrays).
+- **10 resident DOOM 2016 stock font keys:** Scripts can use any local font `id`, a pinned cross-mod path `mods/<salt>/fonts/<id>`, or one of DOOM 2016's 10 resident SnapMap faces: `tt_supermolot`, `tt_supermolot_bold`, `tt_supermolot_light`, `tt_supermolot_thin`, `tt_supermolot_thin_mono`, `eurostileconreg`, `square721_cn_tl`, `square721_ex_tl`, `pragmatica_book`, and `venacti_rg` (legacy keys such as `korataki_rg`, `idakagi_semibold`, `microgrammadbolext`, `uniwars_rg`, and `zero_threes` alias cleanly to resident faces). Set `allow_override = false` on a `text` call to keep a specific face when a map picks a **HUD Font** override.
+
+### Authoring Full HUD Themes (`hud.register_theme`), Abilities & Overlays
+
+Register a theme script with `hud.register_theme(id, spec)`. The kit matches `id` and your mod's salt against the local **Player HUD** selection, initializes private per-theme `state`, routes frame impulses to `on_event` before `update(dt, s, state)`, and automatically hides only the stock DOOM widgets replaced by the `slots` you provide (restoring them cleanly on theme change).
+
+```lua
+-- scripts/huds/doom3_visor.lua
+api = 1
+local hud = require("hud")
+
+hud.register_theme("doom3_visor", {
+  virtual_size = { 1280, 720 },
+  safe_frame_16_9 = true,
+  safe_insets = { left = 18, right = 18, top = 14, bottom = 14 },
+  tokens = {
+    accent = { 0.32, 0.86, 0.96, 1.0 },
+    panel = { 0.03, 0.08, 0.11, 0.78 },
+  },
+
+  init = function(state)
+    state.flash = 0
+  end,
+
+  -- Impulses delivered before update(): damage_taken, hit_confirmed, weapon_pickup, pickup,
+  -- kill_feed, notification, speaker_start, speaker_stop, transmission, popup_message,
+  -- codex_notify, callout (timestamps in milliseconds).
+  on_event = function(ev, s, state)
+    if ev.kind == "weapon_pickup" or ev.kind == "pickup" then
+      state.flash = 0.35
+    end
+  end,
+
+  update = function(dt, s, state)
+    state.flash = math.max(0, state.flash - dt)
+  end,
+
+  -- Implement any subset of the 9 modular slots:
+  -- vitals, weapon, abilities, objectives, poi, match, comms, crosshair, weapon_wheel.
+  slots = {
+    vitals = function(c, s, state)
+      local x, y = c:anchor("bottom_left", 0, -56)
+      c:quad({ x, y + 6, x + 216, y, x + 210, y + 50, x - 6, y + 56 }, c.tokens.panel)
+      c:text(x + 12, y + 12, tostring(s.vitals.health) .. " HP   " .. tostring(s.vitals.armor) .. " AP", {
+        font = "consola_bold", scale = 0.72, shear_x = 0.12, tracking = 1, shadow = true,
+      })
+    end,
+
+    weapon = function(c, s, state)
+      local w = s.weapon
+      local x, y = c:anchor("bottom_right", -228, -64)
+      c:quad({ x + 6, y, x + 228, y + 6, x + 222, y + 62, x, y + 56 }, c.tokens.panel)
+      if w.icon then c:image(x + 12, y + 14, 56, 28, w.icon) end
+      local count = w.mode == "magazine" and (tostring(w.clip) .. " / " .. tostring(w.reserve))
+        or w.mode == "heat" and (tostring(math.floor((1 - w.heat) * 100 + 0.5)) .. "%")
+        or tostring(w.count or 0)
+      c:text(x + 212, y + 14, count, {
+        font = "consola_bold", align = "right", scale = 0.95 + state.flash * 0.25,
+        color = c.tokens.accent, shear_x = -0.12, shadow = true,
+      })
+    end,
+  },
+})
+```
+
+The interactive stock Weapon Wheel stays visible unless your theme implements `slots.weapon_wheel` and draws while `s.weapon.wheel.open` is true. Map 3D **World Text** and the modal **Codex** remain vanilla and independent across all themes.
+
+<figure class="guide-shot">
+  <img src="/images/modding-hud-doom3-visor.jpg" alt="DOOM 3 UAC Visor HUD theme displaying bottom-left vitals, SGT. KELLY radio waveform and encrypted transmission, NEW OBJECTIVE timer, SCORE / TIME / TEAM SCORE match bars, 3D POI bracket, and weapon readout while 3D World Text stays vanilla" loading="lazy">
+  <figcaption>The <strong>DOOM 3 UAC Visor</strong> theme drives vitals, the <code>SGT. KELLY</code> radio waveform and encrypted transmission, <code>NEW OBJECTIVE</code> timer, <code>SCORE</code> / <code>TIME</code> / <code>TEAM SCORE</code> match bars, 3D POI bracket, and weapon readout simultaneously while 3D <strong>World Text</strong> stays vanilla.</figcaption>
+</figure>
+
+<figure class="guide-shot">
+  <img src="/images/modding-weapons-doom3-hud.jpg" alt="Firing the DOOM 3 Plasma Gun in a Grid Room with the weapon's 48 digital viewmodel screen synchronized to the DOOM 3 UAC Visor 48 / 100 readout" loading="lazy">
+  <figcaption>The <strong>DOOM 3 Plasma Gun</strong> synchronizes its digital viewmodel screen (<code>48</code>) with the <strong>DOOM 3 UAC Visor</strong> readout (<code>48 / 100</code>) through a single <code>hud.publish_weapon</code> telemetry stream.</figcaption>
+</figure>
+
+Two additional registration calls let gameplay mods extend **every** active HUD theme without knowing which theme the map chose:
+
+- **`hud.register_ability(id, provider)`:** Registers a local gadget or movement ability provider (`provider(ply, s)` returning `{ label, slot, progress, ready, active, icon, mode }` or `nil` while unavailable). Registered abilities appear automatically inside Default Praetor gadget cells and inside custom themes' `abilities` slot.
+- **`hud.register_overlay(id, { layer = "world" | "reticle", draw = fn(c, s, tokens) })`:** Draws additive indicators in either `"world"` (painted before theme slots, ideal for 3D markers using `c:world_to_screen`) or `"reticle"` (painted after the active crosshair, ideal for center-screen mechanic arcs). Both `Minimal` and `No HUD` omit overlays cleanly.
+
+```lua
+local hud = require("hud")
+
+-- Shared across Default Praetor gadget cells and every custom Player HUD theme:
+hud.register_ability("dash", function(ply, s)
+  local st = s.vitals.stamina or 0
+  return { label = "DASH", slot = 1, progress = st, ready = st >= 1 }
+end)
+
+-- 3D world-space overlay drawn before theme slots:
+hud.register_overlay("poi_ring", {
+  layer = "world",
+  draw = function(c, s, tokens)
+    local p = s.pois[1]
+    if not p or p.occluded then return end
+    local x, y, visible = c:world_to_screen(physics.vec3(p.x, p.y, p.z))
+    if visible then
+      c:circle(x, y, 10, { color = tokens.accent or { 1, 1, 1, 0.9 }, thickness = 1.5 })
+    end
+  end,
+})
+```
+
+### Retained Weapon Cards & Scoped Overlays (`hud.weapon_hud` & `hud.player_hud`)
+
+For quick weapon-only cards or self-contained map overlays that do not need a full `Player HUD` theme, `hud.weapon_hud` and `hud.player_hud` provide retained controllers with built-in co-op state sync and reference-counted stock widget suppression. Legacy `hud.weapon_hud` cards yield their weapon panel automatically whenever a `Player HUD` theme or `hud.publish_weapon` publisher supplies the weapon display.
 
 ```lua
 -- scripts/heavy_rifle_hud.lua
@@ -619,7 +825,7 @@ owns("entities/heavy_rifle")
 
 local hud = require("hud")
 
--- Weapon-scoped HUD card + crosshair: active only while holding heavy_rifle (or its variants).
+-- Weapon-scoped retained card + crosshair: active only while holding heavy_rifle (or its variants).
 local rifle_card = hud.weapon_hud({
   key = "heavy_rifle_hud",
   weapons = {
@@ -643,7 +849,7 @@ local rifle_card = hud.weapon_hud({
     c:rect(x, y, 208, 68, { 0.04, 0.06, 0.09, 0.78 })
     c:outline(x, y, 208, 68, 1, { 0.30, 0.85, 1.00, 0.45 })
     c:text(x + 12, y + 8, "HEAVY CARBINE [" .. (ctx.extra.variant or "STD") .. "]", {
-      font = "korataki_rg",
+      font = "tt_supermolot",
       scale = 0.85,
       color = { 0.72, 0.86, 0.96, 1.0 },
     })
@@ -657,7 +863,7 @@ local rifle_card = hud.weapon_hud({
       readout = ctx.reserve and (mag .. "  |  " .. tostring(ctx.reserve)) or mag
     end
     c:text(x + 12, y + 32, readout, {
-      font = "idakagi_semibold",
+      font = "tt_supermolot_bold",
       scale = 1.35,
       color = ctx.reloading and { 1.0, 0.72, 0.24, 1.0 } or { 0.35, 0.95, 1.0, 1.0 },
     })
@@ -690,7 +896,7 @@ local vitals_panel = hud.player_hud({
     c:rect(x, y, 196, 52, { 0.04, 0.06, 0.09, 0.78 })
     c:bar(x + 10, y + 10, 176, 12, ctx.shield_pct, { 0.25, 0.80, 1.0, 1.0 }, { 0, 0, 0, 0.55 })
     c:text(x + 10, y + 28, tostring(ctx.health or 0) .. " HP   " .. tostring(ctx.armor or 0) .. " ARMOR", {
-      font = "idakagi_semibold",
+      font = "tt_supermolot_bold",
       scale = 1.0,
     })
   end,
@@ -698,35 +904,37 @@ local vitals_panel = hud.player_hud({
 ```
 
 <div class="guide-callout is-note">
-  <p><strong>Built-in card and sight defaults:</strong> Omit <code>draw</code> and pass <code>theme = { title = "HEAVY CARBINE", accent = { 0.3, 1.0, 1.0, 1.0 } }</code> to render the kit's clean default ammo card, or pass <code>reticle = { size = 14, thickness = 1 }</code> (or a <code>material</code> path) instead of <code>draw_reticle</code>. Both handles support <code>:enable()</code>, <code>:disable()</code>, <code>:set_enabled(bool)</code>, <code>:is_enabled()</code>, and <code>:remove()</code>.</p>
+  <p><strong>Built-in card and sight defaults:</strong> Omit <code>draw</code> and pass <code>theme = { title = "HEAVY CARBINE", accent = { 0.3, 1.0, 1.0, 1.0 } }</code> to render the kit's clean default ammo card, or pass <code>reticle = { size = 14, thickness = 1 }</code> (or a <code>material</code> path) instead of <code>draw_reticle</code>. All theme, ability, overlay, publisher, and controller handles support <code>:remove()</code> (and controllers also expose <code>:enable()</code>, <code>:disable()</code>, <code>:set_enabled(bool)</code>, and <code>:is_enabled()</code>).</p>
 </div>
 
-### Drawing on the 720p Aspect-Safe Virtual Canvas
+### Drawing on the Aspect-Safe Virtual Canvas
 
-Every `draw(ctx, c, h)` and `draw_reticle(ctx, c, h)` callback receives `c`, an aspect-safe virtual canvas created by `hud.canvas(h, { height = 720, max_aspect = 16 / 9, padding = 0 })`, alongside the raw pixel paint surface `h`. Coordinates on `c` are measured in 720p virtual units: the safe frame narrows proportionally on 16:10 monitors and stays centered without stretching out to the far corners on 21:9 or 32:9 ultrawide displays.
+Theme slots, overlays, and controller `draw` callbacks receive `c`, an aspect-safe virtual canvas created by `hud.canvas(h, { virtual_size = { 1280, 720 }, safe_frame_16_9 = true, safe_insets = { ... } })`, alongside the raw pixel surface `h`. The virtual frame defaults to `1280 x 720` (centered without stretching on 21:9 or 32:9 ultrawides, while the full display extends from `-c.ox` to `c.full_width - c.ox` and `-c.oy` to `c.full_height - c.oy` for edge vignettes).
 
 Call `c:anchor(point, dx, dy)` using any of the nine anchor names (`top_left`, `top_center`, `top_right`, `center_left`, `center`, `center_right`, `bottom_left`, `bottom_center`, `bottom_right`), where positive `dx` moves right and positive `dy` moves down. All drawing and text-measurement methods scale thickness and font sizes to the player's actual resolution automatically:
 
 | Canvas Call | Arguments & Behavior |
 |---|---|
 | `c:rect(x, y, w, h, color)` | Fills a solid rectangle in virtual coordinates using `{ r, g, b, a }` floats (`0..1`). |
+| `c:quad(points, color, opts)` | Draws a solid or textured 4-corner quadrilateral (`{ x1, y1, x2, y2, x3, y3, x4, y4 }` clockwise from top-left; optional `opts.material` and `opts.uv`) for slanted visor plates and perspective cards. |
 | `c:outline(x, y, w, h, thickness, color)` | Strokes a rectangular border with resolution-scaled line thickness. |
 | `c:bar(x, y, w, h, fraction, fill, bg)` | Draws a horizontal meter filled from the left by `fraction` (`0..1`). |
-| `c:text(x, y, text, opts)` | Renders proportional or fixed text (`scale`, `color`, `align`, and shipped DOOM fonts such as `idakagi_semibold`, `korataki_rg`, `microgrammadbolext`, or `tt_supermolot`). |
-| `c:measure(text, opts)` | Returns rendered `width, height` in virtual 720p units for right-aligning or centering dynamic counters. |
+| `c:text(x, y, text, opts)` | Renders proportional or fixed text (`scale`, `color`, `align`, resident stock fonts such as `tt_supermolot_bold` / `tt_supermolot` / `eurostileconreg` or custom mod fonts, plus `shear_x`, `shear_y`, `tracking`, `shadow`, and `allow_override`). |
+| `c:measure(text, opts)` | Returns rendered `width, height` in virtual units (including `tracking`) for right-aligning or centering dynamic counters. |
 | `c:image(x, y, w, h, material, color, uv)` | Draws a mod or stock GUI material quad with optional tint and `{ s1, t1, s2, t2 }` UV crop. |
 | `c:image_rot(x, y, w, h, angle_deg, material, color, uv)` | Draws a GUI material rotated by `angle_deg` around its center (ideal for dynamic crosshairs and compasses). |
 | `c:line(x1, y1, x2, y2, thickness, color)` | Tessellates a crisp 2D line segment directly into GUI triangles. |
 | `c:circle(cx, cy, radius, opts)` | Draws a stroked ring or solid disc (`filled`, `thickness`, `color`, `segments`). |
 | `c:arc(cx, cy, radius, start_deg, end_deg, opts)` | Draws a circular heat, charge, or cooldown arc from `start_deg` to `end_deg`. |
+| `c:world_to_screen(pos)` | Projects a 3D world `vec3` into virtual canvas coordinates `x, y, visible` (returns `nil` when behind the camera). |
 
-When building custom HUD primitives outside `weapon_hud` or `player_hud`, claim stock widget suppression through `hud.suppress(owner_key, { "weaponinfo", "reticle" })` (aliases `"ammo"`, `"crosshair"`, and `"all"` are also accepted), query active kit claims with `hud.is_suppressed(name)`, and release them with `hud.unsuppress(owner_key)` (omitting the widget list releases every claim for that owner). Each mod holds its own suppression mask, Snapmap+ enforces active claims across native HUD updates throughout SnapMap Play, and map end (`on.map_end`) releases every claim automatically. Avoid mixing raw `ui.hide_widget` calls with kit suppression claims on the same widget so multiple controllers share visibility reference counts cleanly.
+When building custom HUD primitives outside `register_theme`, `weapon_hud`, or `player_hud`, claim stock widget suppression through `hud.suppress(owner_key, { "weaponinfo", "reticle" })` (aliases `"ammo"`, `"crosshair"`, and `"all"` are also accepted), query active kit claims with `hud.is_suppressed(name)`, and release them with `hud.unsuppress(owner_key)` (omitting the widget list releases every claim for that owner). Each mod holds its own suppression mask, Snapmap+ enforces active claims across native HUD updates throughout SnapMap Play, and map end (`on.map_end`) releases every claim automatically. Avoid mixing raw `ui.hide_widget` calls with kit suppression claims on the same widget so multiple controllers share visibility reference counts cleanly.
 
 ### Co-op HUD Replication
 
-In co-op sessions, authoritative magazine counts and weapon state live on the host while `on.hud_paint` runs locally on each player's machine. Registering the same `hud.weapon_hud` specification on both host and client peers with a unique stable `channel` (such as `channel = "heavy_rifle"`) enables automatic delta replication over `net` on `"heavy_rifle_state"`.
+In co-op sessions, authoritative magazine counts and weapon state live on the host while `on.hud_paint` runs locally on each player's machine. Registering the same `hud.publish_weapon` or `hud.weapon_hud` specification on both host and client peers with a unique stable `channel` (1 to 14 characters for `publish_weapon`, such as `"d3_plasma"`) enables automatic delta replication over `net` to each remote wielder.
 
-On each server tick during multiplayer, the host samples `loaded`, `capacity`, `reserve`, `reloading`, and the table returned by `extra(player, recipe, active)` for each remote player holding a matching weapon, sending a packet only when a value changes. Keep `extra(...)` tables small and network-safe (booleans, numbers, strings, and shallow tables up to depth 4), derive smoothly animating timers from timestamps rather than sending per-frame floats, or set `sync = false` when a HUD overlay depends solely on local client state.
+On each server tick during multiplayer, the host samples changed weapon telemetry (including `extra`) for each remote player holding a matching weapon and transmits only when a value changes. Keep packets and `extra` tables small and network-safe (booleans, numbers, strings, and shallow tables up to depth 4), derive smoothly animating counters from timestamps rather than sending per-frame floats, or set `sync = false` when a display depends solely on local client state. Selections applied through the **`*Custom` > `Player HUD`** logic node replicate automatically from the host to all connected players and late joiners.
 
 <nav class="guide-pager" aria-label="Modding Guide pagination">
   <a class="is-prev" href="/guides/modding">

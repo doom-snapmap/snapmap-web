@@ -20,7 +20,7 @@ DOOM 2016 ships two executables, `DOOMx64vk.exe` (Vulkan) and `DOOMx64.exe` (Ope
   </div>
   <div class="guide-card">
     <h4>For Map Authors</h4>
-    <p>Build with resized Grid Rooms, walkable AI Navigation on Blocking Boxes, Player Skin logic nodes, Campaign props, a visual Timeline graph, 3D Prefabs, and full entity declaration editing inside the 5-tab Snapmap+ Studio window.</p>
+    <p>Build with resized Grid Rooms, walkable AI Navigation on Blocking Boxes, Player Skin and Player HUD logic nodes, Campaign props, a visual Timeline graph, 3D Prefabs, and full entity declaration editing inside the 5-tab Snapmap+ Studio window.</p>
   </div>
 </div>
 
@@ -38,7 +38,7 @@ Many edits you make with Snapmap+ write ordinary SnapMap entity data that works 
 | Raw declaration edits on stock SnapMap assets, reclassing to stock SnapMap classes, `*Custom` > **Lift** or **Timeline**, **Placing Objects Anywhere**, **Blueprint Camera Zoom**, `SnapMap`-source assets, and **224 Cross-Platform Textures** | **Yes (PC, Xbox, PlayStation)** | **No** |
 | **Unlock View Distance** (`200,000` units + Object Mode Default-room fog clear) | **Yes** (vanilla DOOM ignores the extra Snapmap+ block and loads at stock view distance) | **No** |
 | **Editor-only mods** (local editor UI or property-sheet tweaks) | **Yes** (never saved into maps) | **No** |
-| `*Custom` > **Player Skin** (`Default Armor`, `Bare Hands`, `Praetor Suit`, or mod skins) | **No (Requires Snapmap+ on PC)** | **Yes** |
+| `*Custom` > **Player Skin** (`Default Armor`, `Bare Hands`, `Praetor Suit`, or mod skins) and **Player HUD** (themes, crosshairs, or fonts) | **No (Requires Snapmap+ on PC)** | **Yes** |
 | **Resizing Grid Rooms** (any non-default X, Y, or Z size) | **No (Requires Snapmap+ on PC)** | **Yes** |
 | **Unlock Map Bounds** (`+/-32,671` units, `+/-52` floors) | **Requires Snapmap+ if any module sits past `+/-16,000`** (vanilla rejects out-of-bounds rooms on load) | Checked in **Map > Installed Mods** |
 | **AI Navigation on Blocking Boxes** | **Requires Snapmap+ for custom box routes** (unmodified local loads fall back to stock room floors) | **Yes** |
@@ -202,13 +202,14 @@ In stock SnapMap, demons, player starts, encounter spawners, AI path and combat 
 
 Pressing <kbd>Z</kbd> (**Drop to Floor**) still drops a held object straight down to the surface below, and normal overlap and inside-module bounds checks still apply. Because the map file only stores each object's coordinates, maps with mid-air placements open normally on vanilla PCs and consoles (in Play, a floating player start spawns the player on the floor beneath it, and floating demons drop to the floor once active).
 
-### The *Custom Toybox Tab & Player Skin Node
+### The *Custom Toybox Tab: Player Skin & Player HUD
 
 Open Object Mode's **Create** menu and you'll find a **`*Custom`** category first in the list, served directly from memory:
 
 - **Lift** (`Plays in vanilla & console SnapMap`): A ready-to-use vertical `idMover` platform.
 - **Timeline** (`Plays in vanilla & console SnapMap`): A scriptable timeline entity ready to wire and open in the [Timelines tab](#the-timelines-tab).
 - **Player Skin** (`Set Player Cosmetics`; `Requires Snapmap+ on PC`): A logic node that swaps first-person weapon hands and third-person armor on one player or the whole lobby.
+- **Player HUD** (`custom/player_hud`; `Requires Snapmap+ on PC`): A logic node that switches the HUD theme, crosshair, and HUD font on one player or the whole lobby.
 - **Unknown** (`Plays in vanilla & console SnapMap` when reclassed to a stock class): A blank `snapmaps/unknown` entity drawn as an editor-only wireframe box until you assign a model or [reclass it](#reclassing-targets-sh_target_any).
 
 <figure class="guide-shot">
@@ -256,6 +257,23 @@ Each skin swap updates first-person weapon hands and third-person bodies togethe
 <div class="guide-callout is-tip">
   <p><strong>Mid-mission Praetor suit-up:</strong> Place one <strong>Player Skin</strong> node set to <strong>Bare Hands</strong> with <strong>Apply On Spawn</strong> turned on, then wire an armor pedestal trigger's <strong>On Used</strong> output into a second <strong>Player Skin</strong> node set to <strong>Praetor Suit</strong> &gt; <strong>Apply</strong>.</p>
 </div>
+
+#### Using the Player HUD Node
+
+<div class="guide-compat-row">
+  <span class="guide-compat is-plus">Requires Snapmap+ on PC</span>
+</div>
+
+Drop a **Player HUD** (`custom/player_hud`) node from **`*Custom`** and open its properties in DOOM (or in Studio's **Entities > Properties** subtab):
+
+- **HUD Theme:** Pick **Default (DOOM 2016)** to keep DOOM 2016's curved 3D Praetor visor (automatically adapting custom weapons into the native 3D visor readout), **Minimal** for compact bottom-left health/armor and bottom-right ammo numbers while keeping objectives and the weapon wheel, **Hidden** to clear the 2D HUD during cinematic sequences, or any mod-supplied theme (such as **DOOM 3 UAC Visor**).
+- **Crosshair:** Choose **Default** (uses the active weapon's or theme's sight), **Hidden**, one of four built-in vector sights (**Dot**, **Cross**, **Circle**, **Chevron**), or any mod-supplied crosshair material.
+- **HUD Font:** Choose **Default**, any of DOOM 2016's **10 resident SnapMap fonts** (`TT Supermolot`, `TT Supermolot Bold`, `TT Supermolot Light`, `TT Supermolot Thin`, `TT Supermolot Thin Mono`, `Eurostile Condensed`, `Square 721 Condensed`, `Square 721 Extended`, `Pragmatica Book`, `Venacti`), or any custom font packaged by an installed mod.
+- **Apply On Spawn:** Applies the chosen theme, crosshair, and font automatically on spawn and every respawn without wiring an input signal.
+
+Selecting any mod-supplied HUD theme, crosshair, or font on a **Player HUD** node automatically slices only those HUD files into your map without needing **Use in this map**. 3D **World Text** placed in the level always stays untouched in 3D space regardless of the selected HUD theme.
+
+**Player HUD** exposes the same four co-op-aware pins as **Player Skin**: activator-scoped **`Apply`** and **`Reset to Default`**, map-wide **`Apply to All Players`**, and activator-forwarding **`On Applied`**. Use **`Apply to All Players`** (or **Apply On Spawn**) to style the whole lobby, or wire a trigger or terminal into **`Apply`** to switch a single player's visor mid-mission. To author your own HUD themes, crosshairs, or fonts, see [Weapons, Skins & HUDs](/guides/modding/weapons-and-skins).
 
 ### Resizing Grid Rooms
 
@@ -433,7 +451,7 @@ Selecting an entity loads its **Entity State** inspector on the right, giving yo
 - **Top identity fields:** Read-only **ID** with a Copy button, validated **Inherits** and scoped **Class name** combo dropdowns, and **Display name** (which bypasses DOOM's character limit and renames filters or logic nodes the stock UI locks).
 - **Three subtabs:**
   1. **Declaration:** The full underlying entity text with syntax coloring, <kbd>Ctrl</kbd>+<kbd>Space</kbd> schema and asset-path autocomplete, persistent `//` and `/* */` comments stored per entity, natural numeric `item[0..N]` ordering, and a clickable problems bar (<kbd>F8</kbd> and <kbd>Shift</kbd>+<kbd>F8</kbd> step between warnings). Click the **Expand** icon beside the problem count to open a full-window declaration editor (<kbd>Esc</kbd> closes it).
-  2. **Properties:** Clean typed controls for custom logic nodes, **Player Skin**, **Give Weapon**, weapon pickups, and scripted mod properties.
+  2. **Properties:** Clean typed controls for custom logic nodes, **Player Skin**, **Player HUD**, **Give Weapon**, weapon pickups, and scripted mod properties.
   3. **Description:** Built-in reference cards explaining custom logic pins, the active **Inherits** definition, and the **Class name**.
 
 <figure class="guide-shot">
