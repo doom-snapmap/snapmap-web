@@ -2,7 +2,7 @@
 layout: guide
 current: modding-guide
 title: Lua Engine API & Domain Kits
-description: Complete reference for Snapmap+ Lua 5.4 scripting, VS Code autocomplete, realms, hooks, teardown guarantees, the 14 embedded Domain Kits, and all 13 Engine API modules.
+description: Complete reference for Snapmap+ Lua 5.4 scripting, VS Code autocomplete, realms, hooks, teardown guarantees, the 15 embedded Domain Kits, and all 13 Engine API modules.
 ---
 
 # Lua Engine API & Domain Kits
@@ -12,7 +12,7 @@ description: Complete reference for Snapmap+ Lua 5.4 scripting, VS Code autocomp
 Snapmap+ embeds a sandboxed **Lua 5.4** runtime directly inside DOOM (2016) on both Vulkan and OpenGL. Scripts sit alongside your declarations in a mod folder and run only when a map that uses your mod enters Play:
 
 - **`scripts/*.lua` (entry scripts):** Loaded in alphabetical order on the first Play tick before `on.map_start` fires. Every entry script begins with `api = 1`.
-- **`scripts/lib/*.lua` (shared helper libraries):** Loaded on demand via `require("name")` and cached once per mod VM. `require("name")` resolves both your mod's `scripts/lib/<name>.lua` files and the [14 embedded Domain Kits](#embedded-lua-domain-kits-require) compiled into Snapmap+.
+- **`scripts/lib/*.lua` (shared helper libraries):** Loaded on demand via `require("name")` and cached once per mod VM. `require("name")` resolves both your mod's `scripts/lib/<name>.lua` files and the [15 embedded Domain Kits](#embedded-lua-domain-kits-require) compiled into Snapmap+.
 
 ```lua
 api = 1
@@ -159,7 +159,7 @@ Every row in the module tables below declares what state it leaves behind in the
 
 ## Embedded Lua Domain Kits (`require`)
 
-Snapmap+ compiles **14 Domain Kits** straight into the runtime DLL (6 top-level kits plus 8 Enemy SDK submodules, with `enemy_placement` as an alias for `enemy_snapmap`). Load any kit with `require("<name>")`.
+Snapmap+ compiles **15 Domain Kits** straight into the runtime DLL (6 top-level kits plus 9 Enemy SDK submodules, including the `enemy_placement` alias for `enemy_snapmap`). Load any kit with `require("<name>")`.
 
 <div class="guide-callout is-note">
   <p><strong>Avoid shadowing Engine API globals:</strong> Scripts with <code>api = 1</code> already have global tables named <code>player</code>, <code>weapon</code>, and <code>hud</code> (inside <code>on.hud_paint</code>). Bind same-named kits to a distinct local variable such as <code>local player_kit = require("player")</code>, <code>local weapon_kit = require("weapon")</code>, or <code>local hud_kit = require("hud")</code> when using both in the same file.</p>
@@ -240,31 +240,36 @@ Client/server player movement, camera, swimming, and third-person melee combat c
 - `player_kit.parry_window(ply [, opts])`: Timed melee parry window (`startup`, `duration = 0.25`, `riposte_window = 1.2`, `max_range`, `half_angle`, `anim`, `stun_damage`, `stun_archetype`, `on_parry`, `on_miss`) that cancels an incoming hit, falters the attacker, and tracks riposte eligibility via `:can_riposte([target])` and `:riposte_target()`.
 - `player_kit.action_controller(ply [, spec])`: Finite-state `idle` / `roll` / `attack` / `parry` / `stagger` controller with input buffering (`buffer_window = 0.22`), cancel windows (`cancel_after`), and automatic stamina regeneration (`:request(name [, payload])`, `:force_stagger([duration])`, `:state()`, `:is_busy()`, `:stamina()`, `:spend_stamina(cost)`, `:remove()`).
 
-### `require("weapon")`: Scripted Weapons (SWEP) & Multi-Mod Switching
+### `require("weapon")`: Scripted Weapons (SWEP), Multi-Mod Switching & Tractor Beam
 
-Co-op-safe scripted weapon controller supporting both single-mode custom weapons and multi-mod weapons with variant swaps, submesh toggles, heat/charge meters, and custom reticles (bind as `local weapon_kit = require("weapon")`). For end-to-end weapon declaration and viewmodel recipes, see [Weapons, Player Skins & Custom HUDs](/guides/modding/weapons-and-skins).
+Co-op-safe scripted weapon controller supporting single-mode custom weapons, multi-mod weapons with variant swaps, submesh toggles, heat/charge meters, custom reticles, and server-side gravity-gun capture (bind as `local weapon_kit = require("weapon")`). For end-to-end weapon declaration and viewmodel recipes, see [Weapons, Player Skins & Custom HUDs](/guides/modding/weapons-and-skins).
 
 - `weapon_kit.register(def_name, spec)`: Binds deploy, holster, primary fire, secondary/alt-fire, mod-swap input, per-player heat/overheat and charge meters, and custom HUD reticle drawing for `def_name` (and any child `mods[i].decl` variants):
   - **Core callbacks & timing:** `cooldown`, `alt_cooldown`, `alt_button` (default `"ALTFIRE"`), `suppress_alt`, `on_deploy(ply, name, swep)`, `on_variant_deploy(ply, name, swep)`, `on_holster(ply, name, next_name, swep)`, `primary_fire(ply, name, info, swep)` (return `false` to replace the native shot), `alt_fire(ply, name, cmd, swep)` / `secondary_fire`, and `draw_hud(hud, ply, active, swep)`.
   - **Heat, charge & reticle:** `heat_per_shot`, `heat_decay`, `overheat_threshold`, `overheat_cooldown`, `overheat_recover`, `on_overheat(ply, swep)`, `charge_rate`, `charge_decay`, `reticle` (`true`, config table, or `fn(hud, ply, ctx, swep)`), and `hide_stock_reticle` (auto-enabled when a custom reticle is set).
   - **Multi-mod `mods = { ... }` entries:** `mod_swap_button` (such as `"RELOAD"`), `mod_swap_cooldown`, `initial_mod`, and per-mod tables `{ name, label, decl, submeshes, hands_action, archetype, gore, cooldown, alt_cooldown, heat_per_shot, charge_rate, primary_fire, alt_fire, reticle, on_enter, on_exit }`.
   - **Returned SWEP handle methods:** `:mod([ply])`, `:mod_index([ply])`, `:mod_name([ply])`, `:set_mod(ply, index_or_name)`, `:next_mod(ply)`, `:heat([ply])`, `:set_heat(v [, ply])`, `:add_heat(dv [, ply])`, `:is_overheated([ply])`, `:charge([ply])`, `:set_charge(v [, ply])`, `:add_charge(dv [, ply])`, `:update_meters(dt, charging [, ply])`, `:cooldown_fraction([ply])`, `:damage_hit(ply, target [, opts])`, `:hitscan(ply [, opts])`, and `:unregister()`.
+- `weapon_kit.tractor_beam([options])`: Server-side gravity-gun controller (one instance per weapon, shared across wielders) that catches pushable props, opted-in AI actors, and incoming projectiles. Options: `range` (`512`), `distance` (`96`), `speed` (`1200`), `angle` (`10`), `padding` (`4`), `projectile_angle`, `projectile_padding` (at least `36`), `radius` (`96`), `max_speed`, `response` (`18`), `round(entity)` (converts a caught projectile into a relaunchable projectile decl, consuming the original shot immediately), `actor(entity)` (opts in AI targets), `prop(entity)` (overrides `is_pushable()`), and `filter(entity, owner)`. Returns a controller with:
+  - `:find(owner, eye, forward)`: Ranks candidate projectiles, props, and opted-in actors in the capture cone with line-of-sight verification.
+  - `:catch(owner, target, now)`: Claims the target, removing a caught projectile immediately or waking, zeroing velocity, disabling solidity, and applying silent `emp_stun` on caught AI actors.
+  - `:hold(grip, eye, forward, now)`: Box-sweeps ahead of the wielder and smoothly pulls the held object to the clear hold point each tick.
+  - `:release(grip [, direction])`: Drops or fires the held object, launching caught rounds via `owner:launch(round, point, direction * speed)` or restoring solidity, clearing `emp_stun`, and applying `set_velocity(direction * speed)` to props and actors.
 - `weapon_kit.damage_hit(target, opts)`: Convenience re-export of `combat.damage_hit`.
 
-### `require("enemy")`: Enemy SDK & 8 Submodules
+### `require("enemy")`: Enemy SDK & 9 Submodules
 
 Complete server-authoritative demon brain lifecycle, declarative combat parents, SnapMap encounter integration, DOOM 2016 social-relation targeting, wall/ceiling perching, native weapon fire control, status/pain arbitration, multi-phase boss transitions, and structured telemetry. For full demon porting and custom AI tutorials, see [Custom Demons & AI Brains](/guides/modding/demons).
 
 - **`require("enemy")` (Core lifecycle & combat parent classes):**
   - `enemy.class(spec)` (`:extend(overrides)`, `:bind(def)`, `:state(actor)`) and `enemy.bind(def, spec)`: Binds a scripted brain to `entities/<def>.decl` (skipping brain logic on remote co-op clients while running optional `spec.client` presentation listeners). Lifecycle callbacks: `bind(def)`, `init(actor, state)`, `spawn(actor, state)`, `on_phase(actor, index, state)`, `combat_think(actor, dt, target, state)`, `idle_think(actor, dt, state)` (or unified `think(actor, dt, state)`), `leave_combat(actor, state)`, `suspend(actor, reason, state)`, `resume(actor, previous, state)`, `damage(actor, hit, state)`, `hit(actor, victim, hit, state)`, `pain(actor, reaction, damage, attacker, state)`, `projectile(actor, shot, decl, origin, dir, state)`, `frame(actor, channel, args, state)`, `death(actor, hit, state)`, and `remove(actor, state)`.
-  - **Combat parent classes:** `enemy.ground_class(spec)`, `enemy.flight_class(spec)`, `enemy.stationary_class(spec)`, and `enemy.boss_class(spec)` provide ready-to-extend movement, directional `shield = { half_angle, scale, when }`, health `phases`, and declarative `attacks = { ... }` rows (`melee`, `charge`, `leap`, `dive`, `projectile`, `trigger`, `shockwave`, `summon`, and `custom`).
-  - **Helpers & utilities:** `enemy.on_spawn(def, fn)` (attaches extra server setup even on inline map-actor behaviors), `enemy.state(actor)`, `enemy.scale_damage(actor, amount)`, `enemy.suspended(actor)`, summoned minion ownership `enemy.own(owner, helper)`, `enemy.disown(owner, helper)`, `enemy.helper_ids(owner)` (waits for active sync kills before retiring children), `enemy.phase`, and `enemy.FRAME_EVENTS`.
+  - **Combat parent classes:** `enemy.ground_class(spec)`, `enemy.flight_class(spec)`, `enemy.stationary_class(spec)` (aliased as `enemy.turret_class`), and `enemy.boss_class(spec)` provide ready-to-extend movement, directional `shield = { half_angle, scale, when }`, health `phases`, optional `rotate_attacks = true` (cycles least-recently-used eligible attacks at equal priority), optional `death_anim`, and declarative `attacks = { ... }` rows supporting `priority` (defaults to `1` for `melee`, `0` otherwise), `hull = true` (3D bounding-box separation range/reach), `contact = true` (defers a moving attack's hit until within `reach`), uneven multi-hit `frames` + `fps` with per-hit `hits` tables, and attack kinds `melee`, `charge`, `leap`, `dive`, `projectile` (direct `ai:fire` or ballistic `gravity`/`speed`/`arc` = `"low"` | `"high"`/`lead`/`spread` via `act:launch` + `p:set_gravity`), `bullet` / `hitscan` (hitscan `decl` with optional `spread`, or Lua-traced `pellets` with `spread`, `reach`, `amount` or `damage`, `archetype`, `tracer`, `decal`, and `sound`), `trigger`, `shockwave`, `summon`, and `custom`.
+  - **Helpers & utilities:** `enemy.on_spawn(def, fn)` (attaches extra server setup even on inline map-actor behaviors), `enemy.state(actor)`, `enemy.scale_damage(actor, amount)`, `enemy.suspended(actor)`, summoned minion ownership `enemy.own(owner, child [, target])` (optional `target` propagates initial hostility via `enemy_snapmap.inherit_target`), `enemy.disown(owner, child)`, `enemy.helper_ids(owner)` (waits for active sync kills before retiring children), `enemy.phase`, and `enemy.FRAME_EVENTS`.
 
 | Enemy SDK Submodule | Key Exports & Responsibilities |
 |---|---|
-| `require("enemy_archetype")` | Presence and combat controllers: `ground(spec)`, `flight(spec)` (`fly_offset`, `hover_band`, `orbit`, `clearance`, `fall_gravity`, `death_damage`), `stationary(spec)` / `turret(spec)` (`yaw_limit`, `pitch_limit`, `track_range`, optional `ambush`), `boss(spec)`, and `ambush_stationary(adapter, spec)` (`hidden` -> `emerging` -> `active` -> `retracting` burrow/turret state machine with `:provoke(e)`, `:is_active(e)`, `:is_hidden(e)`). |
+| `require("enemy_archetype")` | Presence and combat controllers: `ground(spec)`, `flight(spec)` (`fly_offset`, `hover_band`, `orbit`, `clearance`, `fall_gravity`, `death_damage`), `stationary(spec)` / `turret(spec)` (`yaw_limit`, `pitch_limit`, `track_range`, optional `ambush`), `boss(spec)`, `ambush_stationary(adapter, spec)` (`hidden` -> `emerging` -> `active` -> `retracting` burrow/turret state machine with `:provoke(e)`, `:is_active(e)`, `:is_hidden(e)`), and `solve_ballistic_arc(from, to, speed, gravity [, high_arc])` (solves launch velocity `vec3` and flight time in seconds for direct low-arc or mortar `high_arc` trajectories). Drives declarative `attacks` (`melee`, `charge`, `leap`, `dive`, `projectile`, `bullet` / `hitscan`, `trigger`, `shockwave`, `summon`, `custom`) with `priority`, `rotate_attacks`, `hull`, `contact`, `frames`/`hits`, and `death_anim`. |
 | `require("enemy_locomotion")` | Pluggable locomotion and wall/ceiling perching: `new(adapter, spec)`, `register(mode, provider)`, `perch_spots(...)`, `flight_goal(adapter, actor, desired, clearance)`, `surface_angles(normal, toward)`, `kind_of(normal)`, and controller methods `:find`, `:find_all`, `:go`, `:tick`, `:arrived`, `:leave`, `:reserve`, `:release`, `:forget`, `:mount`, `:face`, and `:cooldown_left`. |
-| `require("enemy_snapmap")` (`enemy_placement` alias) | SnapMap encounter rules and order handoff (`require("enemy_placement")` returns this same module): `of(actor)` (reads live `behavior`, `home`, `health_mod`, `damage_mod`, `damage_scale`, `stagger`, `stagger_at`, `glory_kill_only`, and tile `props`), `placeable(actor)`, `acquire(adapter, actor)`, `order_goal(adapter, actor)`, `return_home(actor)` (512-unit `defend` leash), `face_body`, `pursue`, `reclaim`, `teleporting`, and `install(adapter)`. |
+| `require("enemy_snapmap")` & `require("enemy_placement")` | SnapMap encounter rules and order handoff (`enemy_placement` is an embedded alias returning `enemy_snapmap` so both share the map's encounter index): `of(actor)` (reads live `behavior`, `home`, `health_mod`, `damage_mod`, `damage_scale`, `stagger`, `stagger_at`, `glory_kill_only`, and tile `props`), `placeable(actor)`, `inherit_target(actor, target)`, `acquire(adapter, actor)`, `order_goal(adapter, actor)`, `return_home(actor)` (512-unit `defend` leash), `face_body`, `pursue`, `reclaim`, `teleporting`, and `install(adapter)`. |
 | `require("enemy_target")` | Native DOOM 2016 social-relation and team-aware targeting: `relations(adapter, actor, cond)`, `pick(list [, observer])`, `available(adapter, actor, cond)`, `holds(adapter, actor, target, cond)`, `hostile(actor, other)`, `is_ally(actor, other)`, `aimed_at(adapter, actor, target [, cone_deg])`, `aimed_duration(...)`, `weapon_tags(target)`, and `has_offensive_capabilities(target, require_str, exclude_str)` (reads stock weapons or custom `sh_props.offensive_capabilities`). |
 | `require("enemy_weapon")` | Engine fire-control wrapper: `equip(actor, item)`, `fire_mode(actor [, mode])` (`MODES`: `HOLDFIRE`, `WEAPON_EXPLICIT_RELEASE`, `WEAPON`, `FIREWHENREADY`, `SPRAYWHENREADY`), `pull(actor [, check])`, `release(actor)`, `trigger(actor, on [, check])`, `pulled(actor)`, `ready(actor)`, `on_target(actor [, test])`, `focus(actor, target [, aim_point])`, `hold(actor [, turn])`, `state(actor)`, `tick(actor, dt)`, `suspend(actor)`, and `clear(actor)`. |
 | `require("enemy_status")` | Shared interrupt, BFG tendril stun, and native pain/sync ownership bus: `of(actor)`, `native_control(adapter, actor)`, `native_reason(adapter, actor)`, `policy(actor [, attacker])`, `is_reserved_native(reaction)`, `on_pain(actor, reaction [, duration])`, `apply(actor, kind, duration)`, `cancel(actor, kind)`, `has(actor, kind)`, `active_list(actor)`, `set_cooldown` / `on_cooldown`, `interrupt_reason`, `is_interrupted`, and `can_attack(adapter, actor)`. |
@@ -275,7 +280,7 @@ Complete server-authoritative demon brain lifecycle, declarative combat parents,
 
 ## Complete Engine API Module Reference (All 13 Modules)
 
-Every call, handle method, and hook in Snapmap+ (`api = 1`) is listed below across all **13 Engine API modules**. Arguments in `[square brackets]` are optional. Calls written `handle:<name>` work on any handle (unless noted `Not on ...`); calls written `e:`, `ply:`, `ai:`, `w:`, or another prefix from the [handle kinds table](#typed-entity-engine-handles-27-handle-kinds) require a handle of that kind (or a subtype). Rows marked `server` (client-callable) also run on remote 4-player co-op clients.
+Every call, handle method, and hook in Snapmap+ (`api = 1`) is listed below across all **13 Engine API modules** (**682** calls and **85** hooks — **767** entries across **47** parts). Arguments in `[square brackets]` are optional. Calls written `handle:<name>` work on any handle (unless noted `Not on ...`); calls written `e:`, `ply:`, `ai:`, `w:`, or another prefix from the [handle kinds table](#typed-entity-engine-handles-27-handle-kinds) require a handle of that kind (or a subtype). Rows marked `server` (client-callable) also run on remote 4-player co-op clients.
 
 <div class="guide-cards">
   <div class="guide-card">
@@ -291,7 +296,7 @@ Every call, handle method, and hook in Snapmap+ (`api = 1`) is listed below acro
     <p>View cameras, letterbox/fades, player skins, physics impulses, third-person body clips, and per-frame input. Parts: <code>camera</code>, <code>player</code>.</p>
   </div>
   <div class="guide-card">
-    <h4><a href="#module-weapon"><code>weapon</code></a> (68 calls, 19 hooks)</h4>
+    <h4><a href="#module-weapon"><code>weapon</code></a> (69 calls, 19 hooks)</h4>
     <p>Inventory weapons, variants, ammo, submeshes, first-person hands actions, projectiles, burns, and fire hooks. Parts: <code>combat</code>, <code>weapon</code>.</p>
   </div>
   <div class="guide-card">
@@ -651,7 +656,7 @@ Player physics, movement mode, view angles and the input record that on.before_p
 
 ### Module: weapon
 
-Inventory weapons, variants, ammo, submeshes, first-person hands actions, projectiles, burns, and fire hooks. (2 parts: `weapon/combat`, `weapon/weapon`; **68** calls, **19** hooks).
+Inventory weapons, variants, ammo, submeshes, first-person hands actions, projectiles, burns, and fire hooks. (2 parts: `weapon/combat`, `weapon/weapon`; **69** calls, **19** hooks).
 
 #### weapon/combat
 
@@ -663,8 +668,9 @@ Script-dealt damage, hitscans, projectiles, effects, sounds, tags and the pain a
 | `weapon.explode(position, damage [, effect [, attacker]])` | `entity\|nil` | `server` | `entity` | Deals area damage at a point and optionally spawns an effect entity there. |
 | `e:emp_stun([enable [, opts]])` | `boolean` | `server` | `none` | Starts or stops the native EMP electrocution stun loop and optional stock arcing visual FX on this AI entity. Options: `fx` (boolean) Play plasma effects by default. |
 | `act:set_burn([enable [, opts]])` | `boolean` | `server` | `entity` | Starts, updates or extinguishes native idFireManager burn FX tiers (FX_BURN_1/2/3_START and FX_BURN_ACQUIRE/LOST) on this AI entity. Options: `intensity` (number) Initial burn intensity from 0 to 1; `rate` (number) Change in intensity per second; `force_lower` (boolean) Allow a lower tier to replace a higher one; `attacker` (entity) Actor credited with the burn. |
-| `ai:fire(projectile, origin, target)` | `projectile\|nil` | `server` | `entity` | Launches a projectile from a demon toward an entity or a position at the projectile's own speed. |
-| `ai:launch(projectile, origin, velocity)` | `projectile\|nil` | `server` | `entity` | Launches a projectile from a demon with exactly the given velocity so a script can fly it along an arc it solved. |
+| `ai:fire(projectile, origin, target [, spread])` | `projectile\|boolean\|nil` | `server` | `entity` | Fires a projectile or hitscan bullet decl from a demon toward an entity or a position. |
+| `act:launch(projectile, origin, velocity)` | `projectile\|nil` | `server` | `entity` | Launches a fresh projectile credited to the player or demon at the supplied velocity without firing the equipped weapon or consuming ammo. |
+| `e:is_projectile()` | `boolean` | `server` | `none` | Checks whether the entity is a projectile, including shots fired by other actors. |
 | `e:incoming_projectiles(size)` | `table` | `server` (client-callable) | `none` | Lists the projectiles other than this entity's own that are flying toward a box around it, with seconds until they arrive. |
 | `p:steer(target [, speed])` | `boolean\|nil` | `server` | `entity` | Turns a projectile launched for this mod toward a target. |
 | `p:explode()` | `boolean\|nil` | `server` | `none` | Immediately detonates a projectile launched for this mod. |

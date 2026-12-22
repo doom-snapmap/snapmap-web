@@ -20,7 +20,7 @@ Custom demon packs on the Workshop (such as Eternal Demons, Dark Ages Cosmic Dem
   <div class="guide-card">
     <span class="guide-level-pill is-lvl2">Level 2: Combat Parents</span>
     <h4>Declarative AI in One Table</h4>
-    <p><code>enemy.ground_class</code>, <code>flight_class</code>, <code>stationary_class</code>, and <code>boss_class</code> drive pursuit, 3D hover, turrets, frontal shields, health phases, and multi-attack combos from a plain Lua table.</p>
+    <p><code>enemy.ground_class</code>, <code>flight_class</code>, <code>stationary_class</code> (<code>turret_class</code>), and <code>boss_class</code> drive pursuit, 3D hover, turrets, hitscan guns, ballistic arcs, shields, phases, and multi-hit combos from a plain Lua table.</p>
   </div>
   <div class="guide-card">
     <span class="guide-level-pill is-lvl3">Level 3: Custom Brains</span>
@@ -153,6 +153,68 @@ Setting `chainsaw_fuel` overrides the donor's chainsaw cost using DOOM 2016's fo
 | `5` | `AI_MONSTER_BARON` | Super-heavy tier: costs 5 fuel pips to saw. |
 | `10` | `AI_MONSTER_CYBERDEMON` | Boss tier: exceeds player chainsaw capacity, making the demon immune to chainsaw execution. |
 
+### Character Materials, Death Burn-Away, Ragdolls & Headshots
+
+Three native engine conventions separate a polished custom demon from a static-looking prop mesh: virtual-textured character skinning, any-frame death interrupts, and unobstructed headshot hit spheres.
+
+#### Character Materials (`skinvmtr`) & Native Corpse Burn-Away
+
+Use DOOM 2016's virtual-textured character programs (`skinvmtr` or `skinvmtrwounds`, backed by a mod virtual-texture board under `virtual-textures/` and referenced via `landpagefile`, or a Graphics SDK `type layered` surface with `wounds yes`) for demon body surfaces rather than static prop `outsidenonvmtr` materials. Character skin materials give you three engine features that `outsidenonvmtr` lacks:
+
+- **Organic Shading & Specular Gloss:** Setting `surftype_flesh` with subsurface scattering (`sss`) and proper gloss values in the virtual-texture planes avoids dry, matte prop lighting on skin and chitin.
+- **Native Corpse Burn-Away Dissolve:** When `burnaway` is `yes` (the default on `type enemy`), DOOM drives the `deathfadeopacity` render parameter on the actor's skin shaders across all three death paths—fast burn on `FX_START_DEATH_2` and `FX_START_DEATH_BFG`, plus a 3.1-second `FX_START_DEATH_1` fallback (`post_idle_fade`) that cancels automatically if a fast burn fires. Static prop shaders ignore `deathfadeopacity`, leaving corpses lingering until removal instead of dissolving cleanly.
+- **Matching Overlay Cards & Stagger Pulse:** Keep `pulsefreq` and `pulseinfo` on body skin shaders so SnapMap's Glory Kill stagger highlight flashes properly, and ensure any transparent eye, hair, or glowing overlay card (`stageprogram` / `addprogram`) reads `deathfadeopacity` so detached cards fade out in lockstep with the body.
+
+#### Immediate Any-Frame Death Collapse & AF Ragdolls
+
+DOOM transitions a killed demon into either an Articulated Figure (AF) ragdoll (`aiEditable.death.enableRagdollOnDeath = true`) or a scripted death clip (`useDeathAnims = true`, optionally paired with `death_anim` on a combat parent). If an enemy freezes at `0 HP` and finishes its current swing before collapsing, its `animWeb` is blocking mid-clip interrupts.
+
+Give every node in your `hands_combat` and locomotion subwebs direct, zero-delay edges into the `death` (`death`, `death_flying`, `falling_loop`), `falter` (`pain`), and `electrocute` (`idle`) subwebs without `sourceEndRelative`:
+
+```decl
+// Direct any-frame interrupt edge inside a combat or locomotion animWeb node
+edge {
+    toState         "death"
+    toSubWeb        "death"
+    sourceStartFrame 0
+    sourceDuration  32767
+    destStartFrame  0
+    destDuration    1
+}
+```
+
+#### Locational Hit Spheres & `2x` Critical Headshots
+
+Hitscan weapons and directional damage trace against `hitTestGroup` spheres declared in your actor's `.md6.decl`, map hits onto `damageGroups` in `decls/entitydamage/<demon>.decl`, and anchor aim-assist and friendly head markers through `decls/targeting/<demon>.decl`.
+
+```decl
+// Inside meshes/dark_knight.md6.decl: keep the head sphere clear of chest occlusion
+hitTestGroup "head" {
+    head { offset ( 0 2 0 ) radius 11 }
+}
+hitTestGroup "chest" {
+    spine2 { offset ( -2 0 0 ) radius 16 }
+}
+```
+
+```decl
+// Inside decls/entitydamage/dark_knight.decl: award 2x yellow critical headshot numbers
+item[0] = {
+    groupName = "head";
+    damageGroupScalarInfo = {
+        num = 1;
+        item[0] = {
+            damageFlags = { headShot = true; }
+            damageScale = 2.0;
+        }
+    }
+}
+```
+
+<div class="guide-callout is-warn">
+  <p><strong>Prevent torso spheres from occluding headshots:</strong> Check your <code>head</code> and <code>chest</code> <code>hitTestGroup</code> spheres against the actor's first <code>idle</code> pose. If a wide upper-chest or collar sphere extends forward past the front face of the <code>head</code> sphere, frontal shots clip the torso first and never register <code>headShot = true</code> or display DOOM's yellow <code>2x</code> critical damage numbers.</p>
+</div>
+
 ---
 
 ## Wiring Into SnapMap: Encounters, Toybox & Variant Pickers
@@ -275,7 +337,7 @@ Both Toybox encounters and direct `idAI2` placements execute the exact same `typ
 
 ---
 
-## Starting Fast with Combat Parents (`ground`, `flight`, `stationary`, `boss`)
+## Starting Fast with Combat Parents (`ground`, `flight`, `stationary` / `turret`, `boss`)
 
 Most custom enemies require zero manual state-machine boilerplate. Inheriting one of the four built-in combat parents in `require("enemy")` gives your actor automatic target acquisition, locomotion, range and angle checks, attack animations, frame-accurate hit timing, cooldowns, and clean suspension during pain, stagger, `Follow Path`, or Glory Kills.
 
@@ -291,14 +353,14 @@ Most custom enemies require zero manual state-machine boilerplate. Inheriting on
     <p>Drives air actors (<code>cacodemon</code> or <code>lostsoul</code> stand-in) at <code>fly_offset</code> (<code>64</code>) above target center within <code>hover_band</code> (<code>12</code>), with signed lateral <code>orbit</code>, swept <code>clearance</code> (<code>8</code>), ragdoll <code>fall_gravity</code> on death, and optional <code>death_damage</code> / <code>death_effect</code>.</p>
   </div>
   <div class="guide-card">
-    <span class="guide-level-pill is-lvl2">enemy.stationary_class</span>
-    <h4>Turrets &amp; Ambush Tentacles</h4>
-    <p>Holds placement and tracks targets within <code>yaw_limit</code> and <code>pitch_limit</code> half-angles out to <code>track_range</code>. Pass <code>ambush = { emerge_radius = 384, retract_radius = 768 }</code> for burrowing pop-up hazards.</p>
+    <span class="guide-level-pill is-lvl2">enemy.turret_class</span>
+    <h4>Stationary Turrets &amp; Ambush Hazards</h4>
+    <p>Alias for <code>enemy.stationary_class</code>. Holds fixed placement with zero jitter and tracks targets within <code>yaw_limit</code> and <code>pitch_limit</code> half-angles out to <code>track_range</code>. Add <code>ambush = { emerge_radius = 384, retract_radius = 768 }</code> for pop-up hazards.</p>
   </div>
   <div class="guide-card">
     <span class="guide-level-pill is-lvl2">enemy.boss_class</span>
     <h4>Multi-Phase Arena Bosses</h4>
-    <p>Combines ground combat with ordered health thresholds (<code>phases = { { below = 0.5 } }</code>), phase-gated attack rows (<code>phase = 2</code>), <code>on_phase</code> transition hooks, and directional frontal <code>shield</code> mitigation.</p>
+    <p>Combines ground combat with ordered health thresholds (<code>phases = { { below = 0.5 } }</code>), phase-gated attack rows (<code>phase = 2</code>), <code>on_phase</code> transition hooks, directional frontal <code>shield</code> mitigation, and scripted <code>death_anim</code> support.</p>
   </div>
 </div>
 
@@ -380,26 +442,160 @@ DarkKnight:extend({
 
 Note how `:extend(overrides)` derives a sibling class cleanly without sharing runtime timers or cooldown state across spawns (`state.fighter` is isolated per spawned actor). Any combat parent (`ground_class`, `flight_class`, `stationary_class`, or `boss_class`) can attach a `shield = { half_angle = 60, scale = 0, when = fn }` table to block or scale frontal hits before damage lands.
 
-### The 7 Declarative Attack Kinds & Frame Timing
+### The 8 Declarative Attack Kinds & Scheduling Rules
 
-The controller evaluates `attacks` top to bottom on every combat tick and commits to the first row whose `min_range` (`0`), `range` (`96`), `half_angle` (`45` degrees), `phase`, cooldown, and optional `when(actor, target, state)` predicate all pass. Once committed for `duration` seconds, the row plays `animation` through to `idle_anim`, re-verifies sight, hostility, facing, and `reach` at the moment of contact, and then enters its `cooldown`:
+Every combat tick, the controller evaluates `attacks` sorted by descending `priority` (preserving list order among ties) and commits to an eligible row whose `min_range` (`0`), `range` (`96`), `half_angle` (`45` degrees), `phase`, cooldown, and optional `when(actor, target, state)` predicate all pass. Once committed for `duration` seconds, the row plays `animation` through to `idle_anim`, re-verifies sight, hostility, facing, and `reach` at contact, and then enters its `cooldown`:
 
 | `kind` | Required Fields | What the Controller Executes |
 |---|---|---|
-| `melee` | `amount` or `damage` | Strikes the target within `reach` (defaults to `range`) for a scalar `amount` or `decls/damage/<name>.decl`, with optional physics `impulse` and gore `archetype`. |
-| `charge`, `leap`, `dive` | `amount` or `damage` | Gap-closing rush attacks checked against a separate contact `reach` (`96` default). Set `root_motion = true` when an authored animation clip supplies forward travel. |
-| `projectile` | `decl`, `tag` or `tags` | Launches `decls/projectile/<decl>.decl` aimed at the target from model joint `tag` (or alternating across `tags` on multi-shot bursts). |
+| `melee` | `amount` or `damage` | Strikes within `reach` (defaults to `range`) for a scalar `amount` or `decls/damage/<name>.decl`, with optional `impulse`, `archetype`, `hull = true`, and per-hit `hits`. |
+| `charge`, `leap`, `dive` | `amount` or `damage` | Gap-closing rush attacks checked against a separate contact `reach` (`96` default). Set `root_motion = true` when the clip drives forward travel, and `contact = true` to hold the strike window open until the target enters `reach`. |
+| `projectile` | `decl`, `tag` or `tags` | Launches `decls/projectile/<decl>.decl` from `tag` (or alternating `tags`) with optional `spread`, or solves a gravity-arcing ballistic launch when `gravity` and `speed` are given (`arc`, `lead`). |
+| `bullet`, `hitscan` | `tag` or `tags`, plus `decl` or damage/amount | Fires real hitscan bullets—either via a native `hitscan = true` projectile `decl` (`FireParms` + `ResolveFireHits`) or via pure-Lua cone rays (`pellets`, `spread`, `reach`, `amount`/`damage`, `archetype`, `tracer`, `decal`, `sound`). |
 | `trigger` | *(weapon inventory)* | Asks native weapon fire control (`enemy_weapon`) to hold the trigger for `duration` seconds and releases cleanly when finished or interrupted. |
-| `shockwave` | `damage` | Detonates a radial splash and knockback declaration (`decls/damage/<name>.decl`) centered on the actor. |
-| `summon` | `decl`, `tag` or `tags` | Spawns `entities/<decl>.decl` at `tag` or alternating `tags` on the summoner's team and registers ownership via `enemy.own`. Bind scripted minions with `helper = true`. |
+| `shockwave` | `damage` | Detonates a radial splash and knockback declaration (`decls/damage/<name>.decl`) centered on the actor via `weapon.radius_damage`. |
+| `summon` | `decl`, `tag` or `tags` | Spawns `entities/<decl>.decl` at `tag` (or alternating `tags`) on the summoner's team, registers ownership via `enemy.own`, and hands the summoner's live target directly to the minion. Bind minions with `helper = true`. |
 | `custom` | `execute` | Calls `execute(actor, target, hit_number, state)` on the exact same windup, repeat, sight/facing/reach check, and cooldown schedule. |
 
-Every attack row supports three ways to time its hit or launch. You can also set `count` and `interval` (in seconds) on any row to repeat strikes or projectile volleys across multi-hit bursts within the same `duration` window:
+#### Priority, Variant Rotation, Hull Separation & Multi-Hit Combos
 
-- **Seconds (`windup`):** Fires `windup` seconds after the attack begins (default `0`).
-- **Animation frame (`frame` + `fps`):** Computes `windup = (frame - 1) / fps` from a 1-based animation frame index and positive frame rate.
-- **Ordered frame volley (`frames` + `fps`):** Fires a multi-hit or multi-shot sequence on exact ascending 1-based frames (for example `frames = { 3, 8, 15, 20 }, fps = 24`), anchored to action start; equal frame numbers fire together on the same tick.
-- **Native frame notify (`cue`):** Waits for a named animation notify channel on the clip; if pain, stagger, or target loss interrupts the clip before the notify arrives, the pending strike expires cleanly without dealing phantom damage.
+Fine-tune attack selection and hit detection on any class or attack row without writing custom state logic:
+
+| Option | Where Set | What It Controls |
+|---|---|---|
+| `priority` | Attack row | Numeric selection priority (`melee` defaults to `1`; all other kinds default to `0`). Higher values are evaluated first so close-range melee naturally interrupts ranged patterns. |
+| `rotate_attacks = true` | Class spec | Cycles across ready attacks of equal `priority`—preferring an unused variant first, then the least recently played variant—instead of repeating the first eligible row. |
+| `hull = true` | Attack row | Measures 3D separation between actor and target collision boxes (`bounds()`) instead of origin centers. Essential so wide bosses (such as Cyberdemons) reliably trigger close-range kicks and stomps rather than failing origin-to-origin range checks. |
+| `contact = true` | `leap` / `charge` / `dive` | Holds a pending strike open across ticks while `distance > reach`, landing the hit the moment the rush closes distance or expiring cleanly when `duration` ends. |
+| `windup` / `frame` + `fps` / `cue` | Attack row | Schedules hit timing by seconds (`windup`), 1-based animation frame (`(frame - 1) / fps`), or native anim notify channel (`cue`). Combine `windup` or `frame` with `count` and `interval` for evenly spaced bursts. |
+| `frames` + `fps` + `hits` | Attack row | Schedules uneven multi-hit volleys on ascending 1-based frames (for example `frames = { 3, 8, 15 }, fps = 24`; equal frames fire together). Pair with `hits = { { amount = 18 }, { amount = 18 }, { damage = "heavy_finisher" } }` (one entry per frame) to deal distinct damage on each contact. |
+
+### Hitscan Bullet Attacks & Gravity-Arcing Projectiles
+
+Gun-wielding enemies, turrets, and artillery demons no longer need to fake bullets with slow plasma balls or overshoot distant ledges with straight-line rockets:
+
+- **Native Hitscan Bullets (`decl`):** Point a `kind = "bullet"` (or `kind = "hitscan"`) row at a projectile declaration that sets `hitscan = true` (along with its `count`, `maxRange`, `spread`, fire sound, and tracer material). The controller invokes `actor:fire(decl, tag, target, spread)`, which runs DOOM's native `FireParms` and `ResolveFireHits` path so shots produce authentic impact decals, pellet spreads, and 3D bullet tracers.
+- **Pure-Lua Cone Rays (omit `decl`):** When you do not need a custom projectile decl, omit `decl` and supply `pellets` (whole count, default `1`), `spread` (cone half-angle `0..180` degrees), `reach` (default `range` or `4096`), and `amount` or `damage` (plus optional `archetype` defaulting to `"rifle"`, `impulse`, `gore`, `tracer`, `decal`, and `sound`). Supplying `damage` without `amount` or `archetype` routes through `render.hitscan` with atlas decals and ribbon tracers; supplying `amount` or `archetype` traces cone rays via `physics.trace` and `combat.damage_hit` with optional `render.draw_beam` tracers.
+- **Gravity-Arcing Ballistic Projectiles:** Add `gravity` (downward acceleration in units/s^2) and a positive `speed` (units/s) to any `kind = "projectile"` row, along with optional `arc = "low"` (direct arc, default) or `arc = "high"` (mortar/lob trajectory), `lead` (`0..2` target-velocity prediction multiplier), and `spread` (`0..180` degrees). The controller calls `enemy_archetype.solve_ballistic_arc(from, to, speed, gravity, high_arc)`, launches the projectile at that solved velocity via `actor:launch`, and applies `proj:set_gravity(gravity)`. Beyond maximum ballistic range, the solver automatically elevates to the optimal inclined-plane range angle instead of dropping short.
+
+```lua
+api = 1
+owns("entities/heavy_trooper")
+
+local enemy = require("enemy")
+
+enemy.ground_class({
+  standoff = 420,
+  rotate_attacks = true,
+  attacks = {
+    -- Close-range hull-measured combo with uneven frames and escalating per-hit damage
+    {
+      kind = "melee",
+      animation = "rifle_bash",
+      hull = true,
+      range = 72,
+      frames = { 5, 13 },
+      fps = 24,
+      hits = { { amount = 16 }, { amount = 32 } },
+      duration = 0.85,
+      cooldown = 0.8,
+    },
+    -- Native hitscan rifle burst using a hitscan = true projectile decl (FireParms + ResolveFireHits)
+    {
+      kind = "bullet",
+      animation = "fire_burst",
+      decl = "trooper_rifle_round",
+      tag = "muzzle",
+      min_range = 96,
+      range = 1600,
+      spread = 2.5,
+      frames = { 4, 8, 12 },
+      fps = 30,
+      duration = 0.75,
+      cooldown = 1.2,
+    },
+    -- Pure-Lua shotgun buckshot cone without authoring a separate hitscan projectile decl
+    {
+      kind = "hitscan",
+      animation = "fire_buckshot",
+      tag = "muzzle",
+      min_range = 64,
+      range = 480,
+      reach = 640,
+      pellets = 7,
+      spread = 6.5,
+      amount = 7,
+      archetype = "shotgun",
+      tracer = "ribbons/bullet_tracer",
+      sound = "shotgun_blast",
+      frame = 6,
+      fps = 30,
+      duration = 0.9,
+      cooldown = 2.4,
+    },
+    -- Gravity-arcing grenade lob with target velocity leading
+    {
+      kind = "projectile",
+      animation = "lob_grenade",
+      decl = "frag_grenade",
+      tag = "hand_l",
+      min_range = 240,
+      range = 1400,
+      speed = 820,
+      gravity = 900,
+      arc = "high",
+      lead = 0.65,
+      spread = 1.5,
+      frame = 11,
+      fps = 30,
+      duration = 1.0,
+      cooldown = 4.5,
+    },
+  },
+}):bind("heavy_trooper")
+```
+
+### Stationary Turrets, Ambush Pop-Ups, Boss Phases & Death Hooks
+
+- **Stationary Turrets (`enemy.turret_class` / `enemy.stationary_class`):** `enemy.turret_class` is a direct alias for `enemy.stationary_class` (likewise `enemy_archetype.turret` for `enemy_archetype.stationary`). Pair it with a fixed movement configuration in your actor decl (`defaultMovementMode = "AIMOVEMODE_STATIC"`, `aasType = "NULL"`, `attackPathBlockers = false`) so the mount stays locked to its placement with zero positional jitter while preserving legitimate floor settlement and map teleports. Set `yaw_limit` (default `180` deg half-angle from spawn yaw), `pitch_limit` (default `90` deg half-angle around optional `pitch`, default `0`), and `track_range` (defaults to the longest attack's `range`). The turret's target observer automatically prefers targets inside its firing arc so an enemy standing behind the mount cannot monopolize its aim.
+- **Pop-Up Ambush Lifecycles (`ambush`):** Add an `ambush` table to a stationary class to run the built-in `hidden` -> `emerging` -> `active` -> `retracting` state machine (`emerge_radius` default `384`, `retract_radius` `768`, `retract_delay` `4.0`, `emerge_duration` `0.8`, `retract_duration` `0.8`, plus `hidden_anim`, `entrance_anim`, `idle_anim`, `exit_anim`, and `on_phase(actor, old_phase, new_phase)`).
+- **Boss Phases, Shields & Scripted Deaths:** Configure ordered health thresholds on `enemy.boss_class` (or any class) with `phases = { { below = 0.65 }, { below = 0.3 } }`, gate phase-specific attacks with `phase = 2`, and run transitions in `on_phase(actor, index, state)`. Attach a frontal `shield = { half_angle = 60, scale = 0, when = fn }` on any combat parent to block or reduce frontal hits before damage lands (self-hits, unresolved directions, and interrupted actors pass through). Set `death_anim = "boss_die"` on classes using scripted death clips (`useDeathAnims = true`). On `enemy.flight_class`, death disables flight and applies `fall_gravity` (default `1`) to the falling ragdoll, and optional `death_damage` + `death_effect` trigger a credited `weapon.explode` blast on death (never on bare entity removal).
+
+```lua
+api = 1
+owns("entities/sentry_turret")
+
+local enemy = require("enemy")
+
+enemy.turret_class({
+  yaw_limit = 75,
+  pitch_limit = 35,
+  track_range = 1600,
+  ambush = {
+    emerge_radius = 512,
+    retract_radius = 1024,
+    hidden_anim = "folded",
+    entrance_anim = "deploy",
+    idle_anim = "idle",
+    exit_anim = "stow",
+  },
+  attacks = {
+    {
+      kind = "bullet",
+      animation = "fire",
+      decl = "sentry_round",
+      tags = { "barrel_l", "barrel_r" },
+      range = 1600,
+      half_angle = 20,
+      spread = 1.8,
+      count = 4,
+      interval = 0.12,
+      duration = 0.65,
+      cooldown = 0.9,
+    },
+  },
+}):bind("sentry_turret")
+```
 
 <figure class="guide-shot">
   <img src="/images/modding-demons-boss-clash.jpg" alt="A DOOM Eternal Tyrant firing twin orange beams from its arm cannon into a DOOM 3 Cyberdemon across a SnapMap Grid Room" loading="lazy">
@@ -408,9 +604,9 @@ Every attack row supports three ways to time its hit or launch. You can also set
 
 ---
 
-## Custom Brain Hooks, Shootable Gore (`type wound`), & Co-op Rules
+## Custom Brain Hooks, Summoners, Shootable Gore (`type wound`) & Co-op Rules
 
-### Custom Brain Lifecycle (`enemy.class(spec)`)
+### Custom Brain Lifecycle (`enemy.class(spec)`) & Summoner Handoff
 
 When a boss or specialist enemy needs custom tactical repositioning (`actor:find_position`), weapon laser sweeps (`actor:laser_add`, `actor:laser_state`), animation-web variables (`actor:anim_variable`), or bespoke phase choreography, build on `enemy.class(spec)` directly or layer lifecycle hooks onto a combat parent with `:extend(...)`. Every hook receives the live `actor` handle alongside a per-spawn `state` table isolated to that actor's generation:
 
@@ -422,7 +618,7 @@ owns("entities/summoned_imp")
 local enemy = require("enemy")
 local enemy_snapmap = require("enemy_snapmap")
 
--- Bound minion: helper = true opts into automatic cleanup when its summoner dies
+-- Bound minion: helper = true opts into immediate target handoff & automatic cleanup on owner death
 enemy.ground_class({
   helper = true,
   standoff = 56,
@@ -433,10 +629,12 @@ enemy.ground_class({
 
 local SummonerLord = enemy.boss_class({
   phases = { { below = 0.5 } },
+  death_anim = "lord_die",
   native_search = true,
   frame_events = { "summoner_cue" },
   attacks = {
     { kind = "projectile", animation = "cast", decl = "arc_wave", tag = "muzzle_r", range = 1600, windup = 0.35, duration = 0.9, cooldown = 1.8 },
+    { kind = "summon", animation = "conjure", decl = "summoned_imp", tags = { "hand_l", "hand_r" }, range = 1400, frame = 10, fps = 30, duration = 1.0, cooldown = 8.0 },
     { kind = "shockwave", phase = 2, animation = "nova", damage = "boss_nova_splash", range = 260, windup = 0.5, duration = 1.1, cooldown = 6.0 },
   },
   spawn = function(actor, state)
@@ -450,7 +648,8 @@ local SummonerLord = enemy.boss_class({
       local imp = entity.spawn("summoned_imp", physics.vec3(pos.x + 96, pos.y, pos.z))
       if imp then
         imp:set_team(actor:team())
-        enemy.own(actor, imp)
+        -- Pass state.target so the custom-spawned minion engages immediately
+        enemy.own(actor, imp, state.target)
       end
     end
   end,
@@ -467,6 +666,12 @@ local SummonerLord = enemy.boss_class({
 SummonerLord:bind("summoner_lord")
 ```
 
+#### Immediate Minion Target Handoff & Safe Cleanup
+
+Freshly spawned demons normally wait a few ticks for DOOM's native perception to spot nearby hostiles. Both declarative `kind = "summon"` rows and explicit `enemy.own(owner, child, target)` calls solve this by handing the summoner's active hostile `target` straight to the minion (`enemy_snapmap.inherit_target`), seeding its initial enemy so it charges or fires immediately while its own senses spin up—then seamlessly relinquishing the seed as soon as native relations report a target.
+
+Bind every summoned minion class with `helper = true` (required for `kind = "summon"` and `enemy.own`). When the summoner dies or is removed, the Enemy SDK automatically retires its owned minion tree, waiting safely if a minion is currently mid-Glory Kill sync so player sync cameras are never broken. Call `enemy.disown(owner, child)` if a minion should outlive its summoner.
+
 Every callback on `enemy.class(spec)` is optional, and per-spawn state lives in `state`. External helper functions can inspect a living actor's table with `Class:state(actor)` or `enemy.state(actor)`, both of which return `nil` after death or removal:
 
 | Lifecycle Hook / Helper | Signature | When It Runs & What It Controls |
@@ -478,7 +683,7 @@ Every callback on `enemy.class(spec)` is optional, and per-spawn state lives in 
 | `frame` | `(actor, channel, args, state)` | Receives default animation notify channels (`fsm_interrupt_window`, `laser_state`, `pull_trigger`, `equip`, and others) plus custom channels listed in `frame_events`. |
 | `damage` / `hit` | `(actor, [victim,] hit, state)` | Observes incoming or outgoing hits (`hit.damage_decl`). Script hits, `combat.damage_hit`, and launched projectiles apply SnapMap damage buffs (`actor:combat_mods()`) automatically. |
 | `pain` / `projectile` | `(actor, ...)` | `pain(actor, reaction, damage, attacker, state)` runs after status recording; `projectile(actor, proj, decl, origin, dir, state)` fires on native launches during scripted combat. |
-| `death` / `remove` | `(actor, [hit,] state)` | Runs once on death and cleanup. Registered children (`enemy.own(actor, child)` or `summon` rows) are retired automatically, waiting safely if a child is mid-Glory Kill sync (`enemy.disown` detaches an independent survivor). |
+| `death` / `remove` | `(actor, [hit,] state)` | Runs once on death and cleanup. Registered children (`enemy.own(actor, child, target)` or `summon` rows) are retired automatically, waiting safely if a child is mid-Glory Kill sync (`enemy.disown` detaches an independent survivor). |
 
 ### Target Switching & Team Awareness
 

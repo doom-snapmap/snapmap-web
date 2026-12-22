@@ -118,11 +118,12 @@ Subscribing to a mod on the Workshop adds its demons, weapons, props, or modules
 <div class="guide-cards">
   <div class="guide-card">
     <h4>On the Website (<code>/workshop</code>)</h4>
-    <p>Visit <a href="/workshop">snapmapplus.com/workshop</a> to browse packs without launching DOOM. Click <strong>Subscribe in Snapmap+</strong> and confirm the Windows prompt to add a mod immediately, or sign in so your subscriptions sync across every PC you link.</p>
+    <p>Visit <a href="/workshop">snapmapplus.com/workshop</a> to browse packs without launching DOOM. Use the search bar (matching mod name, description, author, and tags), the tag <strong>Filter</strong> dropdown (with active checkmarks and <strong>All tags</strong> reset), and sort by <strong>Recently updated</strong>, <strong>Most rated</strong>, <strong>Most subscribed</strong>, <strong>Most discussed</strong>, or <strong>Newest</strong> (plus <strong>Best match</strong> when searching).</p>
+    <p>Open any listing to step through its 16:9 screenshot carousel or click the main image (or press <kbd>Enter</kbd>) for the full-screen lightbox viewer, leave an upvote rating, join threaded comments and replies, and click <strong>Subscribe in Snapmap+</strong> (or sign in so subscriptions sync across every PC you link).</p>
   </div>
   <div class="guide-card">
     <h4>Inside Studio (<code>Mods &gt; Workshop</code>)</h4>
-    <p>Open any map in the SnapMap editor, switch to the <strong>Mods</strong> tab in Studio, and click the package-shaped <strong>Workshop</strong> icon in the panel header to browse, subscribe, and update in place.</p>
+    <p>Open any map in the SnapMap editor, switch to the <strong>Mods</strong> tab in Studio, and click the package-shaped <strong>Workshop</strong> icon in the panel header to browse, subscribe, and update in place. Subscribed packs also appear directly in the <strong>Workshop mods</strong> section below <strong>Your mods</strong>.</p>
   </div>
 </div>
 
@@ -207,7 +208,7 @@ Open Object Mode's **Create** menu and you'll find a **`*Custom`** category firs
 
 - **Lift** (`Plays in vanilla & console SnapMap`): A ready-to-use vertical `idMover` platform.
 - **Timeline** (`Plays in vanilla & console SnapMap`): A scriptable timeline entity ready to wire and open in the [Timelines tab](#the-timelines-tab).
-- **Player Skin** (`Requires Snapmap+ on PC`): A logic node that swaps first-person weapon hands and third-person armor on one player or the whole lobby.
+- **Player Skin** (`Set Player Cosmetics`; `Requires Snapmap+ on PC`): A logic node that swaps first-person weapon hands and third-person armor on one player or the whole lobby.
 - **Unknown** (`Plays in vanilla & console SnapMap` when reclassed to a stock class): A blank `snapmaps/unknown` entity drawn as an editor-only wireframe box until you assign a model or [reclass it](#reclassing-targets-sh_target_any).
 
 <figure class="guide-shot">
@@ -221,10 +222,10 @@ Open Object Mode's **Create** menu and you'll find a **`*Custom`** category firs
   <span class="guide-compat is-plus">Requires Snapmap+ on PC</span>
 </div>
 
-Drop a **Player Skin** node from **`*Custom`** and open its properties in DOOM (or in Studio's **Entities > Properties** subtab):
+Drop a **Player Skin** (`Set Player Cosmetics`) node from **`*Custom`** and open its properties in DOOM (or in Studio's **Entities > Properties** subtab):
 
-- **Skin:** Includes **Default Armor**, **Bare Hands**, and the campaign **Praetor Suit** out of the box, plus any skin provided by an installed mod. Picking a skin from a mod automatically slices just that skin into your map without needing **Use in this map**.
-- **Apply On Spawn:** Applies the chosen skin on initial spawn and on every respawn (if several nodes have **Apply On Spawn** enabled, the last node in map order wins).
+- **Skin:** Includes three stock outfits out of the box — **Default Armor**, **Bare Hands**, and the campaign **Praetor Suit** — alongside any mod-supplied outfits registered by installed packs. Picking a mod skin automatically slices just that skin into your map without needing **Use in this map**.
+- **Apply On Spawn:** Applies the selected skin automatically when players spawn and on every respawn without wiring an input signal (if several nodes have **Apply On Spawn** enabled, the last node in map order wins). Leave **Apply On Spawn** off when you only want the skin to trigger from logic signals.
 
 Each skin swap updates first-person weapon hands and third-person bodies together across Glory Kills, chainsaw syncs, custom cameras, and co-op teammate views, while hiding the local player's own helmet during first-person sync animations so the camera never clips inside the visor.
 
@@ -235,20 +236,20 @@ Each skin swap updates first-person weapon hands and third-person bodies togethe
 
 <div class="guide-cards">
   <div class="guide-card">
-    <h4><code>Apply</code> (Input)</h4>
-    <p>Changes only the activating player. Wire triggers, switches, or a <strong>Player Iterator</strong> into <strong>Apply</strong> when different players in 4-player co-op should wear different skins.</p>
+    <h4><code>Apply</code> (Activator-Scoped Input)</h4>
+    <p>Changes only the single activating player and ignores signals with no player activator (such as timers or props). Wire triggers, switches, or a <strong>For Each Player</strong> iterator into <strong>Apply</strong> in co-op when you want to target specific players or assign different outfits per player.</p>
   </div>
   <div class="guide-card">
-    <h4><code>Apply to All Players</code> (Input)</h4>
-    <p>Applies the skin to every player in the match, even when triggered by signals with no player activator such as <strong>On Map Started</strong> or a timer.</p>
+    <h4><code>Apply to All Players</code> (Map-Wide Input)</h4>
+    <p>Applies the chosen skin to every player in the match, including when driven by signals without a player activator such as <strong>On Map Started</strong> or a timer.</p>
   </div>
   <div class="guide-card">
-    <h4><code>Reset to Default</code> (Input)</h4>
-    <p>Restores stock <strong>Default Armor</strong> on the activating player.</p>
+    <h4><code>Reset to Default</code> (Activator-Scoped Input)</h4>
+    <p>Restores stock <strong>Default Armor</strong> on the activating player (ignoring signals without a player activator).</p>
   </div>
   <div class="guide-card">
     <h4><code>On Applied</code> (Output)</h4>
-    <p>Fires as soon as the skin change succeeds and forwards the activating player to the next node in your chain.</p>
+    <p>Fires only when the skin change succeeds and forwards the activating player to the next node in your wire chain.</p>
   </div>
 </div>
 
@@ -362,7 +363,7 @@ Selecting an asset mounts one of seven interactive Workbench stages decoded live
   </div>
 </div>
 
-At the bottom of the **Inspector** drawer, the primary action button adapts to your editor selection: **Apply to `<entity>`** writes the asset onto your selected entity immediately (or explains any class restriction right above the button), while **Place in map** puts a fresh entity carrying that asset straight onto your 3D cursor in Object Mode. The header **Export** menu extracts `.glb`/`.obj` models, `.png` PBR channels, `.wav` audio, and `.decl` files for external modding; see the [Modding Guide](/guides/modding).
+At the bottom of the **Inspector** drawer, the primary action button adapts to your editor selection: **Apply to `<entity>`** writes the asset onto your selected entity immediately (or explains any class restriction right above the button), while **Place in map** puts a fresh entity carrying that asset straight onto your 3D cursor in Object Mode. The header **Export** menu extracts `.glb` (written at real-world meter scale, `0.01905` m/unit, for direct Blender editing), `.obj`, `.png` PBR channels, `.wav` audio, and `.decl` files for external modding; see the [Modding Guide](/guides/modding).
 
 ### Exploring Campaign Worlds (Explorer Mode)
 
@@ -381,7 +382,7 @@ Want a specific catwalk, rock formation, doorway, or prop cluster from DOOM's si
   <div class="guide-card">
     <h4>Orbit &amp; Fly Controls</h4>
     <ul>
-      <li>Starts in whole-level <strong>Orbit</strong>; press <kbd>Tab</kbd> to switch between <strong>Orbit</strong> and <strong>Fly</strong>, or <kbd>Home</kbd> to reset view.</li>
+      <li>World bmodels open in whole-level <strong>Orbit</strong> view first; press <kbd>Tab</kbd> (or click <strong>Fly</strong>, or click back into the viewport whenever flight is paused) to enter <strong>Fly</strong> mode, or press <kbd>Home</kbd> to reset view.</li>
       <li>In <strong>Orbit</strong>, double-click any surface (or aim and press <kbd>F</kbd>) to dive straight to it in <strong>Fly</strong>.</li>
       <li>In <strong>Fly</strong>, move with <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>, climb with <kbd>E</kbd> / <kbd>Space</kbd>, descend with <kbd>Q</kbd> / <kbd>C</kbd>, hold <kbd>Shift</kbd> to sprint or <kbd>Ctrl</kbd> / <kbd>Alt</kbd> to slow down, and roll the mouse wheel to adjust fly speed.</li>
     </ul>
@@ -389,14 +390,14 @@ Want a specific catwalk, rock formation, doorway, or prop cluster from DOOM's si
   <div class="guide-card">
     <h4>Picking &amp; Isolating Geometry</h4>
     <ul>
-      <li>A plain <strong>Left-click</strong> selects an object, pauses flight, frees your cursor, and opens <strong>Inspect</strong>. Click back inside the accent-bordered 3D viewport to resume flying with <strong>Inspect</strong> still open.</li>
-      <li>Hold <kbd>Shift</kbd>+Click or <kbd>Ctrl</kbd>+Click to add/toggle pieces and <kbd>Alt</kbd>+Click to remove pieces mid-flight without freeing the cursor.</li>
+      <li>A plain <strong>Left-click</strong> selects an object, pauses flight, frees the arrow cursor, and opens the <strong>Inspect</strong> panel. Hovering the 3D viewport highlights its border in the accent color so you can click straight back inside to resume flying while keeping <strong>Inspect</strong> open.</li>
+      <li>Hold <kbd>Shift</kbd>-click or <kbd>Ctrl</kbd>-click to multi-select (add or toggle) props—and <kbd>Alt</kbd>-click to remove pieces—without leaving flight, keeping <strong>Inspect</strong> open with live stats if it is already visible.</li>
       <li>Press <kbd>1</kbd> for <strong>Object</strong> (use <kbd>[</kbd> / <kbd>]</kbd> or <kbd>Alt</kbd>+Wheel to narrow or broaden), <kbd>2</kbd> for <strong>Surface</strong>, <kbd>3</kbd> for <strong>Triangle</strong>, <kbd>H</kbd> / <kbd>U</kbd> to hide or unhide, <kbd>I</kbd> to <strong>Isolate</strong> (with <strong>Pick a pivot</strong>), and <kbd>X</kbd> to toggle <strong>Inspect</strong>.</li>
     </ul>
   </div>
 </div>
 
-Once your piece looks right, check **Destination** in the **Inspect** drawer (`Extracted Assets` by default, or any local mod folder), adjust **Pivot**, **Yaw**, **Scale**, and **Collision**, and click **Place in map**. Snapmap+ saves the static mesh into that local mod and puts the prop right on your cursor in DOOM's Object Mode. (For **Create Toybox entry** and `.glb`/`.obj`/`.bmodel` exports from Explorer Mode, see the [Modding Guide](/guides/modding).)
+Once your piece looks right, check **Destination** in the **Inspect** panel (`Extracted Assets` by default, or any local mod folder), adjust **Pivot**, **Yaw**, **Scale**, and **Collision**, and click **Place in map** in the **Inspect** footer (just like every other **Assets** view). Snapmap+ saves the static mesh into that local mod and puts the prop right on your cursor in DOOM's Object Mode. (For **Create Toybox entry** and external `.glb` exports at real-world meter scale, `0.01905` m/unit, for direct Blender editing, see the [Modding Guide](/guides/modding).)
 
 ---
 
@@ -567,18 +568,18 @@ Mods expand SnapMap's Toybox and runtime with ported campaign and cross-game dem
   <figcaption>Modded demon encounters appear directly inside DOOM's native Toybox with icons, descriptions, and 3D placement previews.</figcaption>
 </figure>
 
-### The Mods Tab (`YOUR MODS` & `WORKSHOP MODS`)
+### The Mods Tab (`Your mods` & `Workshop mods`)
 
-The **Mods** tab manages both folders you added locally and packs you subscribed to on the Workshop.
+The **Mods** tab manages both local folders you added yourself and packs you subscribed to on the Workshop.
 
 <figure class="guide-shot">
   <img src="/images/mods-tab-dark.png" alt="Snapmap+ Studio Mods tab showing YOUR MODS and WORKSHOP MODS lists on the left and Mod Details Overview and Toybox items on the right" loading="lazy">
-  <figcaption>The <strong>Mods</strong> tab: <strong>YOUR MODS</strong> and <strong>WORKSHOP MODS</strong> on the left, with <strong>In this map</strong> and the visual <strong>Toybox items</strong> grid under <strong>Mod Details</strong>.</figcaption>
+  <figcaption>The <strong>Mods</strong> tab: <strong>Your mods</strong> and <strong>Workshop mods</strong> on the left, with <strong>In this map</strong> and the visual <strong>Toybox items</strong> grid under <strong>Mod Details</strong>.</figcaption>
 </figure>
 
-- **Left list & header actions:** The header carries the yellow **Needs attention** filter (shown whenever any mod has a warning or build error), **Workshop** (with its blue update dot), **Refresh** (rebuilds changed local folders and hot-reloads updates into the running editor), and **Install mods** (select one or multiple `.zip` archives or a mod folder's `mod.json` to copy and build into `mods\`). Below **Filter by name or folder...**, collapsible **YOUR MODS** groups sit above **WORKSHOP MODS**, and clicking the folder path at the bottom opens `mods\` in Explorer.
+- **Left list & header actions:** The header carries the yellow **Needs attention** filter (shown whenever any mod has a warning or build error), **Workshop** (with its blue update dot), **Refresh** (rebuilds changed local folders and hot-reloads updates into the running editor), and **Install mods** (select one or multiple `.zip` archives or a mod folder's `mod.json` to copy and build into `mods\`). Below **Filter by name or folder...**, collapsible **Your mods** entries sit above the **Workshop mods** section, and clicking the folder path at the bottom opens `mods\` in Explorer.
 - **Status glyphs:** A green check means ready, a map icon means active in the open map, a yellow warning triangle with dimmed italic text means the mod needs attention (hover for the plain-English reason), and a red icon marks a script that stopped during the last Play run.
-- **Right `Mod Details` pane:** Local mods offer **Open folder** and **Uninstall** (or **Remove folder**), while Workshop subscriptions offer **Open folder** and **Unsubscribe**, across three subtabs:
+- **Right `Mod Details` pane:** Local mods in **Your mods** offer **Open folder**, **Uninstall** (or **Remove folder**), and **Publish to the Workshop** — which turns into **Publish update** on mods you already published and disables itself automatically whenever your local files, name, description, tags, and screenshots already match the live release. Subscribed packs under **Workshop mods** offer **Open folder** and **Unsubscribe** directly, across three subtabs:
   1. **Overview:** Shows the live **In this map** card, a visual **Toybox items** thumbnail grid (select any tile for **Copy entity ID** or **View declaration**), and **Capabilities & technical details**.
   2. **Files:** Mirrors the mod folder with syntax-highlighted text previews, interactive Asset Workbench previews for models, textures, and sound banks, and an **Open in editor** button.
   3. **Console:** Appears on scripted mods, showing live script run status and the latest 1,000 log lines from Play.
@@ -620,7 +621,7 @@ Snapmap+ separates your editable local maps from published community maps so upd
 - **Your local maps follow your installed mods:** Opening or playing a map from **My Maps** (or loading a rawmap or prefab) uses the version currently installed on your PC. Items the mod author renamed follow their new name automatically, and retired items become selectable **Unknown** placeholders at their original coordinates so you can replace or delete them before saving.
 - **Published maps pin an immutable snapshot:** Publishing snapshots the exact mod units your map uses. Later Workshop updates never alter your published map until you open it and publish an update yourself.
 - **Missing or broken mods fail safely:** If you open a local map whose mod isn't on this PC, missing placements stay intact as labeled bounding-box stand-ins without damaging your save, and both **Mods** and **Map > Installed Mods** offer a one-click **Get `<Mod>` from the Workshop** button when the pack is available online. If a local mod fails to build while being edited, it serves nothing until fixed and never disrupts other mods.
-- **Unsubscribing vs. Uninstalling:** **Unsubscribe** removes a `WORKSHOP MODS` download, while **Uninstall** moves a `YOUR MODS` folder to the Windows Recycle Bin. Before changing anything, both show a full impact preview naming affected **My Maps** saves, rawmaps, and prefabs (and note if the open map's undo history must clear).
+- **Unsubscribing vs. Uninstalling:** **Unsubscribe** removes a **Workshop mods** download, while **Uninstall** moves a **Your mods** folder to the Windows Recycle Bin. Before changing anything, both show a full impact preview naming affected **My Maps** saves, rawmaps, and prefabs (and note if the open map's undo history must clear).
 
 ### Publishing & Sharing Modded Maps
 

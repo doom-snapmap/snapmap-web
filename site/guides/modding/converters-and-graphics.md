@@ -28,7 +28,7 @@ This reference covers every file format, declaration archetype, shader keyword, 
   <div class="guide-card">
     <span class="guide-level-pill is-lvl1">Toybox &amp; Inspector</span>
     <h4>Editor JSON Schemas</h4>
-    <p>Organize Toybox tabs and tiles, add enum variant switches to Object Properties, register Blocking Volume skyboxes, customize property sheets, and localize labels in 11 languages.</p>
+    <p>Organize Toybox tabs and tiles, add enum variant switches to Object Properties, register Blocking Volume skyboxes, customize property sheets, and author language-free string tables in <code>editor/strings.json</code>.</p>
   </div>
 </div>
 
@@ -44,7 +44,7 @@ Studio provides two built-in export surfaces: **Assets > Export** (supporting si
 
 | Studio Surface | Export Format | Scale & Contents | Typical Use |
 |---|---|---|---|
-| **Assets > Export** (3D Models, MD6, Animations, Modules, Clip Models) | `.glb` (glTF 2.0 binary) | Standard glTF meters (`1 DOOM unit = 0.01905 m`, or `52.4934383` DOOM units per meter). Carries surfaces, UVs, skeletons, 4-bone skin weights, attach tags, morph targets, and animation tracks. | Rigging, animation editing, and scale-accurate modeling in Blender or other glTF 2.0 editors. |
+| **Assets > Export** (3D Models, MD6, Animations, Modules, Clip Models) | `.glb` (glTF 2.0 binary) | Real-world glTF meters (`1 DOOM unit = 0.01905 m`, `52.4934` DOOM units per meter), tagged with `extras.doomUnits = "meters"` metadata so Blender round-trips stay 1:1. Carries surfaces, UVs, skeletons, 4-bone skin weights, attach tags, morph targets, and animation tracks. | Rigging, animation editing, and scale-accurate modeling in Blender or other glTF 2.0 editors. |
 | **Assets > Export** (3D Models & Modules) | `.obj` + `.mtl` | Native DOOM game units (`1.0`). Writes an `exported by SnapMap+ from DOOM (2016)` header, `usemtl` material paths, and companion texture files in a dedicated folder. | Static prop kitbashing, UV inspection, and direct round-trips into `bmodel.py`. |
 | **Assets > Export** (Images, Materials, Decals, Icons, Fonts, Lights) | `.png` or PBR channel folder | Decodes `.bimage` mip 0 to RGBA PNG, or exports a material's full PBR channel set in order (`albedo`, `normal`, `specular`, `smoothness`, `emissive`, `alpha`), including virtual-texture atlas decoding up to 16384 px. | Repainting textures, inspecting normal/specular packing, or building custom material sets. |
 | **Assets > Export** (Audio) | `.wav` (`wav` / `wav_all`) or raw `.wem` | Decodes Wwise sound event media variants to uncompressed 16-bit PCM `.wav` at their native sample rate and channel count, or saves raw `.wem` bytes. | Audio reference, remixing sound effects for `audio.play_wav`, or custom Wwise bank work. |
@@ -64,7 +64,7 @@ Install 64-bit Python 3.12, then install all model, animation, and image depende
 py -3.12 -m pip install numpy assimp-py==1.2.0 Pillow
 ```
 
-Extract the bundle (and the individual tool `.zip` you need), open PowerShell in that folder, and run `py -3.12 <tool>.py help` (or `--help`) to print its full option list and examples. Every converter writes to `out/` by default unless you pass a destination folder (such as `$mod`), and refuses to overwrite existing output files unless you add `--force`.
+Extract the bundle (and the individual tool `.zip` you need), open PowerShell in that folder, and run `py -3.12 <tool>.py -h`, `--help`, or `help` (or invoke the script with no arguments) to print its full option list, examples, and limits. Every converter writes to `out/` by default unless you pass a destination folder (such as `$mod`), and refuses to overwrite existing output files unless you add `--force`.
 
 ### Complete 14-Converter Reference
 
@@ -111,8 +111,8 @@ py -3.12 animation.py turret.glb $mod --name turret/fire --action "Fire" --rig a
 
 <div class="guide-callout is-tip">
   <p><strong>Blender scale, rigging, and mod-salt tips:</strong></p>
-  <p><strong>1. Scale auto-detection vs. <code>--scale 1</code>:</strong> Studio exports <code>.glb</code> in standard glTF meters (<code>1 meter = 52.4934383 DOOM units</code>, about <code>39.37 inches</code> at <code>19.05 mm</code> per unit). Model and animation converters apply <code>52.4934383</code> units per meter by default, apply Blender FBX centimeter <code>UnitScaleFactor</code> metadata automatically, and detect unmodified Studio <code>.obj</code> exports (and legacy game-unit GLBs) to keep <code>scale = 1.0</code>. Whenever you build or re-export a mesh directly in raw DOOM game units without Studio's header, pass <code>--scale 1</code> (the converter warns if a meter-scaled mesh spans over 1,000 units).</p>
-  <p><strong>2. Unique bone names and Blender <code>_end</code> bones:</strong> Give every bone in your armature a unique case-insensitive name (up to 248 joints including <code>origin</code>, and up to 4 weights per vertex or <code>--limit-weights</code>). <code>md6.py</code> builds the skeleton from weighted skin joints and their intermediate parents, automatically ignoring unweighted leaf helper bones such as Blender's <code>_end</code> tip bones, and uses glTF <code>skins[].joints</code> and FBX <code>LimbNode</code>/<code>Cluster</code> joint tables to disambiguate scene mesh nodes that share a bone's name. Disabling <strong>Add Leaf Bones</strong> in Blender's FBX exporter still keeps exported hierarchies cleaner.</p>
+  <p><strong>1. Real-world meter scale, <code>doomUnits</code> metadata &amp; <code>--scale</code>:</strong> Studio exports <code>.glb</code> models at real-world meter scale (<code>0.01905</code> meters per DOOM unit, or <code>52.4934</code> DOOM units per meter; exact <code>52.4934383</code>) and writes <code>extras.doomUnits = "meters"</code> on the exported nodes. Because <code>md6.py</code>, <code>bmodel.py</code>, and <code>animation.py</code> scale meters by <code>52.4934383</code> by default (and honor FBX centimeter <code>UnitScaleFactor</code> metadata automatically), the round-trip <strong>Studio <code>.glb</code> &rarr; Blender &rarr; <code>.glb</code> or <code>.fbx</code> &rarr; converter</strong> lands at exact <code>1:1</code> scale with no double-scaling. Older game-unit Studio GLBs (lacking <code>doomUnits: "meters"</code>) and unmodified Studio <code>.obj</code> exports auto-detect <code>1.0</code>; pass <code>--scale 1</code> whenever you import raw DOOM-unit meshes built or re-exported without Studio's metadata.</p>
+  <p><strong>2. Duplicate-joint handling &amp; Blender Armature exports:</strong> Every actual bone in your armature must have a unique case-insensitive name (up to 248 joints including <code>origin</code>, and up to 4 weights per vertex or <code>--limit-weights</code>). When a Blender export contains scene mesh objects or helpers that share a bone's name, <code>md6.py</code> and <code>animation.py</code> automatically disambiguate joints using glTF <code>skins[].joints</code> paths, FBX <code>LimbNode</code>/<code>Cluster</code> joint tables, non-mesh filtering, and target <code>--skeleton</code> parent matching, raising a duplicate-joint error only if two real armature joints collide. Unweighted leaf helper bones such as Blender's <code>_end</code> tip bones are skipped automatically (disabling <strong>Add Leaf Bones</strong> in Blender's FBX exporter still keeps hierarchies cleaner).</p>
   <p><strong>3. Mod salt and <code>.tga</code> vs. <code>.bimage</code> names:</strong> Always press <strong>Refresh</strong> in Studio's <strong>Mods</strong> tab once after creating <code>mod.json</code> so Snapmap+ writes <code>snapmap-plus.salt</code>, then pass <code>$mod</code> (or <code>--mod $mod</code> when staging to <code>out/</code>) so private <code>materials/...</code> references embed the matching <code>mods/&lt;salt&gt;/...</code> prefix. In material declarations, texture paths always end in <code>.tga</code> (for example <code>images/props/panel.tga</code>) while the cooked file on disk stays <code>images/props/panel.bimage</code>.</p>
 </div>
 
@@ -364,12 +364,12 @@ audio.play_wav("klaxon_short.wav", { position = physics.vec3(0, 0, 128), min_dis
   <div class="guide-card">
     <span class="guide-level-pill is-lvl2">Weapons &amp; Skins</span>
     <h4><code>type weapon</code> (<code>entities/*.decl</code>)</h4>
-    <p>Compiles a primary <code>idDeclWeapon</code> declaration, optional <code>mod &lt;id&gt; { ... }</code> attachment variants, and a complete pickup, spawner, and Toybox tile chain. See <a href="/guides/modding/weapons-and-skins">2. Custom Weapons, Projectiles &amp; Player Skins</a> for every weapon field and scripted SWEP hook.</p>
+    <p>Compiles a primary <code>idDeclWeapon</code> declaration (<code>base</code>, <code>viewmodel</code>, <code>worldmodel</code>, <code>pickup_model</code>, <code>subweb</code>, <code>ammo</code>, <code>fire_interval</code>, <code>slot</code>, <code>family</code>, <code>secondary</code>, <code>fx</code>, <code>fx_3rd</code>, <code>reticle</code>, <code>icon</code>, <code>edit { ... }</code>), optional <code>mod &lt;mod_id&gt; { ... }</code> child variant weapon decls, and (unless <code>toybox false</code>) a full pickup chain (<code>propItem</code>, static &amp; drop pickup <code>entityDef</code>s, <code>idSnapMapGameEntity_Spawner</code>, and Toybox tile). See <a href="/guides/modding/weapons-and-skins">2. Custom Weapons, Player Skins &amp; HUDs</a>.</p>
   </div>
   <div class="guide-card">
     <span class="guide-level-pill is-lvl2">Demons &amp; AI</span>
     <h4><code>type enemy</code> (<code>entities/*.decl</code>)</h4>
-    <p>Compiles a SnapMap-ready demon <code>entityDef</code> with DOOM 2016 burn-away death FX, stagger and Glory Kill defaults, chainsaw fuel tiers, and encounter conductor integration. See <a href="/guides/modding/demons">3. Custom Demons &amp; the Enemy SDK</a> for full actor fields and combat brains.</p>
+    <p>Compiles a SnapMap-ready demon <code>entityDef</code> injecting DOOM 2016 conventions automatically: <code>FX_START_DEATH_2</code> corpse burn-away, stagger and Glory Kill defaults, SnapMap chassis fields, and tiered chainsaw fuel defaults. See <a href="/guides/modding/demons">3. Custom Demons &amp; the Enemy SDK</a> for full actor fields and combat parents.</p>
   </div>
 </div>
 
@@ -378,6 +378,22 @@ audio.play_wav("klaxon_short.wav", { position = physics.vec3(0, 0, 128), min_dis
 ## Graphics SDK Reference (Materials, Effects, Environments & Wounds)
 
 The Graphics SDK lets you author materials (`materials/*.decl`), multi-item effects and simulated particles (`effects/*.decl`), post-process environments (`environments/*.decl`), and demon gore wounds (`decls/gorewounds/*.decl`) in plain keywords without manually wiring render programs, register slots, or Vulkan/OpenGL shaders. Put `type <kind>` as the very first key in the file; paths starting with one of your mod folders resolve to your mod, while stock DOOM names that start with `effects/` or `particles/` use `native:effects/...` (or `native("...")`).
+
+### Character Skinning (`skinvmtr` / Virtual Textures) vs. Static Props (`outsidenonvmtr`)
+
+DOOM (2016) splits lit surface materials into two distinct rendering paths, so picking the right program for a static mesh versus a rigged character matters:
+
+| Surface Category | Program & Texture Layout | What It Provides |
+|---|---|---|
+| **Static world props & rigid pickups** (`.bmodel` from `material.py`) | `outsidenonvmtr` (plus `shadownonvmtr` / `prezdraw`) reading four loose 2D `.bimage` maps (`sparediffusemap`, `sparebumpmap`, `sparespecularmap`, `sparepowermap`) | Fast rigid-prop PBR lighting with `surftype_metal` (or custom `--surface`) and alpha cutout `< 0.3`. Built for static world geometry — it does not drive organic subsurface shading, living wounds, stagger pulses, or corpse burn-away. |
+| **Animated characters, custom demons & `player_skins` (`fp_hands` / `tp_body`)** | Virtual-textured character skinning: `skinvmtr` (bodies) and `skinvmtrwounds` (wounds and gibs), or Graphics SDK `type layered` / `type recolourable` compiling directly onto `skinvmtr` / `skinvmtrwounds` / `skinvmtr_custom` over a private virtual-texture board (`virtual-textures/<family>`, e.g. `_SkinBoard`) | Full skeletal character rendering with `surftype_flesh` subsurface scattering, per-texel specular gloss, dynamic gore wounds, Glory Kill stagger highlights, and native `deathfadeopacity` corpse burn-away dissolve. |
+
+Keep four character-material rules in mind when shading demons, first-person `fp_hands`, and third-person `tp_body` player skins:
+
+- **Subsurface scattering (`surftype_flesh`):** `skinvmtr` and `skinvmtrwounds` enable DOOM's `USE_SSS_LOOKUP` skin shader (`sssmaskscale`, `sssblurradius`, `sssblurscale`, `ssscattering`) alongside `surftype_flesh`, giving exposed hands, skin, and demon flesh soft light scatter instead of rigid metallic shading.
+- **Per-texel specular gloss & tangent-space normal Y convention:** Virtual-texture character pages pack albedo + normal X (plane 0), specular/SSS + normal Y (plane 1, with `packedspec 1` on `skinvmtr` or unpacked `packedspec 0` on `type layered`), and per-texel smoothness/power (plane 2), reconstructing normal Z in the shader. DOOM expects tangent-space normal green (Y) pointing along increasing image V (DirectX convention); flip the green channel (pass `--flip-green` in `material.py` or invert G in your texture baker) when converting positive-up OpenGL, Blender, or Studio OBJ normal maps.
+- **Native `deathfadeopacity` corpse burn-away & Glory Kill pulse:** Demon bodies and wounds on `skinvmtr` / `skinvmtrwounds` read `deathfadeopacity` directly so DOOM's `FX_START_DEATH_2` burn-away dissolves corpses cleanly, and respond to stagger highlight parms (`pulsefreq`, `pulseinfo`, `pulseparms`, `pulsecolor`) without custom scripts. For hair cards on demons, use Snapmap+'s `snapmapplus/hair/hairprez`, `hairshadow`, and `hairblending` variants so hair dissolves in lockstep with `deathfadeopacity`.
+- **Standalone static props stay on `outsidenonvmtr`:** Use `material.py` for non-skinned `.bmodel` props and rigid pickups where loose `.bimage` maps are simpler and no virtual-texture board is needed.
 
 ### Declarative Material Types (`materials/*.decl`)
 
@@ -905,22 +921,11 @@ end)
   <p><strong>Deterministic multi-mod merging:</strong> Multiple installed mods can customize different fields of the same stock tile or sheet simultaneously. If two mods edit the exact same local <code>editor/</code> field, the mod with the alphabetically earlier <code>snapmap-plus.salt</code> wins, and uninstalling it reveals the other mod's value cleanly. For map-active gameplay conflicts in <code>native/</code>, cvars, or exclusive hooks, pick the winner per map in <strong>Map &gt; Installed Mods &gt; Choices between mods</strong>.</p>
 </div>
 
-### Multilingual String Catalogs (`editor/strings.json` & `editor/strings/<lang>.json`)
+### String Catalogs (`editor/strings.json`)
 
-Put your mod's default visible text in `editor/strings.json` as a flat JSON object mapping keys to strings. Keys work identically with or without a `#str_` prefix (`"panel_name"` and `"#str_panel_name"` refer to the same entry; define each key once per file). You can also reference your mod's strings inside SnapMap HUD messages, objectives, and subtitles as `#str_<key>` whenever the map uses your mod, or override stock game keys (`#str_...`, `#swf_...`, `#dlc_...`) while the mod is active.
+Put your mod's visible text in `editor/strings.json` as one flat JSON object mapping keys to strings (if your mod has no `editor/` folder, you can place the same flat object under `"strings"` in `mod.json`). Snapmap+ serves these strings across every game language automatically without needing per-language files.
 
-To localize titles, descriptions, sheet captions, and settings per language, add `editor/strings/<lang>.json` files for any of DOOM's 11 supported language codes:
-
-| Code | Language | Code | Language |
-|---|---|---|---|
-| `en` | English | `ja` | Japanese |
-| `de` | German | `pl` | Polish |
-| `es` | Spanish (Spain) | `pt` | Portuguese (Brazil) |
-| `es-419` | Spanish (Latin America) | `ru` | Russian |
-| `fr` | French | `zh-Hant` | Traditional Chinese |
-| `it` | Italian | | |
-
-You can translate one key at a time: any key omitted from a player's active `<lang>.json` catalog falls back automatically to `editor/strings.json` (and `editor/strings/en.json`).
+Keys work identically with or without a `#str_` prefix (`"panel_name"` and `"#str_panel_name"` refer to the same entry; define each key once per file). You can also reference your mod's strings inside SnapMap HUD messages, objectives, and subtitles as `#str_<key>` whenever the map uses your mod, or override stock game keys (`#str_...`, `#swf_...`, `#dlc_...`) while the mod is active. Legacy mods that keep per-language files under `editor/strings/<lang>.json` continue to load automatically, with entries in `editor/strings.json` taking precedence.
 
 ```json
 {

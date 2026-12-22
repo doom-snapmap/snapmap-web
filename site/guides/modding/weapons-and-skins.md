@@ -2,7 +2,7 @@
 layout: guide
 current: modding-guide
 title: Custom Weapons, Player Skins & HUDs
-description: Building decoupled Player Skins, declarative type weapon families, additive first-person hands subwebs, scripted weapon mechanics, and custom source-game HUDs in Snapmap+.
+description: Building decoupled Player Skins, declarative type weapon families, magazine-fed Player Loadouts, critical headshots, gravity-gun physics capture, and custom source-game HUDs in Snapmap+.
 ---
 
 # Custom Weapons, Player Skins & HUDs
@@ -64,12 +64,13 @@ A Player Skin swaps the visual first-person arms and third-person body of one pl
 | `third_person` | At least one side | Mod-relative `entityDef` inheriting `player_tp_body_mp`, or a compatible third-person `md6Def` path. |
 | `fallback` | Optional | Stock rig used for an omitted side: `"default"` (default multiplayer armor), `"bare_hands"`, or `"praetor"`. |
 
-### Skeleton & Mesh Requirements
+### Skeleton, Mesh & Character Material Requirements
 
-First-person and third-person player rigs use distinct skeletons in DOOM 2016 so close-up weapon handling and full-body world animations both deform cleanly. Your skin's two assets follow the stock joint layouts so every weapon and sync interaction works out of the box:
+First-person and third-person player rigs use distinct skeletons in DOOM 2016 so close-up weapon handling and full-body world animations both deform cleanly. Your skin's meshes and materials follow DOOM's character pipeline so every weapon, sync kill, and lighting environment looks right out of the box:
 
 - **First-person (`first_person`):** Point this field at an `md6Def` (such as `meshes/skins/doom3_marine/fp_hands.md6.decl`) weighted to DOOM 2016's first-person hands skeleton (`player/fp_hands.md6`). Because the finger, wrist, forearm-roll, and `righthandattach` joints match the stock rig, both stock DOOM 2016 weapon subwebs and modded `hands_subwebs` drive the new hands directly.
-- **Third-person (`third_person`):** Point this field at an `entityDef` inheriting `player_tp_body_mp` (or a compatible `md6Def`) rigged to DOOM's 91-joint multiplayer sync skeleton. Include both the head and torso meshes so third-person cameras, co-op teammates, and Glory Kills render full armor; Snapmap+ adapts the same mesh to the movement skeleton and automatically hides the local player's own head and visor during first-person sync kills so the camera never clips inside the helmet.
+- **Third-person (`third_person`):** Point this field at an `entityDef` inheriting `player_tp_body_mp` (or a compatible `md6Def`) rigged to DOOM's 91-joint multiplayer sync skeleton. Include both the head and torso meshes so third-person cameras, co-op teammates, and Glory Kills render full armor; Snapmap+ adapts the same mesh to the movement skeleton, automatically hides the local player's own head and visor during first-person sync kills so the camera never clips inside the helmet, and rebinds the player's wound FX animator across skin swaps so active gore tags stay attached.
+- **Character skin materials (`skinvmtr`):** Give `fp_hands` and `tp_body` surfaces virtual-textured character materials (`ambientprogram "skinvmtr"` or `"snapmapplus/emissive/skinvmtr"`, or Graphics SDK `type layered` / `type recolourable` materials compiled onto `skinvmtr`) backed by a `virtual-textures/` page atlas rather than static-prop `outsidenonvmtr`. Set `surftype_flesh` with subsurface scattering (`sss`) and calibrated specular gloss on exposed skin (and `surftype_metal` on armor plates) so close-up hands and third-person armor match DOOM 2016's character lighting and specular response.
 
 ```decl
 // entities/skins/doom3_marine/tp_body.decl
@@ -90,7 +91,12 @@ First-person and third-person player rigs use distinct skeletons in DOOM 2016 so
 
 ### Selecting Skins in Maps & Bundling with Weapon Packs
 
-Map authors apply skins without scripts by placing a **Player Skin** node from the **`*Custom`** Toybox tab, picking the skin under **Skin**, and either enabling **Apply On Spawn** or wiring logic into **Apply**, **Apply to All Players**, or **Reset to Default** (see the [Player Guide](/guides/player) for co-op wiring patterns). Choosing `mods/<salt>/player_skins/doom3_marine` on that node automatically slices only that skin's meshes, materials, and textures into the map without turning on **Use in this map**.
+Map authors apply skins without scripts by placing a **Player Skin** logic node (`custom/player_skin`) from the **`*Custom`** Toybox tab and selecting the outfit under **Skin**. In 4-player co-op, each input follows strict activator rules:
+
+- **Per-player inputs (`Apply`, `Reset to Default`):** Affect only the activating player and ignore signals without a player activator (such as timers or props). **On Applied** forwards that original activator to downstream logic only when the input succeeds.
+- **Lobby-wide application:** Use **Apply to All Players** (works from Map Start or timers), drive **Apply** through a **For Each Player** iterator, or enable **Apply On Spawn** to dress every player on initial spawn and respawn (if multiple nodes enable **Apply On Spawn**, the last one in map order wins).
+
+Choosing `mods/<salt>/player_skins/doom3_marine` on a **Player Skin** node stores `edit.sh_props.sh_player_skin` and automatically slices only that skin's meshes, materials, and textures into the map without turning on **Use in this map** (see the [Player Guide](/guides/player) for full co-op wiring examples).
 
 <figure class="guide-shot">
   <img src="/images/player-skin-ingame.jpg" alt="Selecting a Player Skin on the *Custom > Player Skin logic node in DOOM" loading="lazy">
@@ -108,7 +114,7 @@ Map authors apply skins without scripts by placing a **Player Skin** node from t
 
 ### Inspecting & Switching Skins in Lua
 
-Server-side scripts share the exact per-player skin selection used by the **Player Skin** logic node and replicate changes to co-op peers automatically. Call `player.skins()` to enumerate every stock and modded skin available in the active map, `ply:skin()` to read a player's active canonical key, `ply:set_skin(key)` to switch outfits, and `ply:reset_skin()` to restore stock Default Armor.
+Server-side scripts share the exact per-player skin selection used by the **Player Skin** logic node and replicate changes to co-op peers automatically. Call `player.skins()` to enumerate every stock and modded skin available in the active map, `ply:skin()` to read a player's active canonical key (or `nil` if gone), `ply:set_skin(key)` to switch outfits (accepting `"default"`, `"bare_hands"`, `"praetor"`, a full `"mods/<salt>/player_skins/<id>"`, or your own mod's `"<id>"` / `"player_skins/<id>"`), and `ply:reset_skin()` to restore stock Default Armor.
 
 ```lua
 api = 1
@@ -256,6 +262,39 @@ Custom weapons from external games bring their own viewmodels, mount offsets, an
 - **`"hands_subwebs"`:** Lists fragment files stored under `decls/hands_subweb/<name>.decl`. Inside each fragment, `modelIndex = 0` refers to the player's hands and `modelIndex = 1..K` refer to the weapon models declared in `modelInfos`. At serve time, Snapmap+ composes every active mod's fragments onto `player/fp_hands_mp` (and `fp_hands_mp_d1`), remaps model indices without collisions, generates all `bringdown` to `bringup` and `bringup_intro` weapon-switch edges across the web, and links each weapon decl naming that `subweb` so map slicing carries only the fragments and `.bmd6anim` clips of placed weapons.
 - **`"attachment_tags"`:** Lists carrier `md6Def` names in your mod (`mods/<salt>/<path>.md6`) that start with `init { inherit "player/fp_hands.md6" }` (for first-person hands) or the third-person player `md6Def` and supply a `props { prop "mods/<salt>/meshes/weapons/heavy_rifle/view.md6" { tag "right_hand" { trans ( x y z ) rot ( x y z w ) parent "righthandattach" } } }` block. DOOM reads those mount tags to attach your viewmodel and worldmodel cleanly, while muzzle and brass ejection tags (`tag_flash`, `tag_brass`) stay directly on the weapon's own `view.md6.decl` and `world.md6.decl`.
 - **`"animation_events"`:** Lists carrier `md6Def` names in your mod that inherit the target player or weapon model and declare `events { anim "md6/mods/<salt>/animations/<clip>.md6anim" { event ... } }` blocks. Frame-accurate notifies such as `ae_fireWeaponRight` and `ae_soundWeapon` fire on your mod's retargeted clips without editing stock `fp_hands.md6`.
+
+### Magazine Reserve Ammo, Player Loadouts & Critical Headshots
+
+Custom weapons with removable magazines and source-game precision damage work natively across SnapMap pickups, **Player Loadout** nodes, and both hitscan and physical projectile firing paths without per-map workaround scripts:
+
+- **Magazine reserve ammo & `Player Loadout`:** Set `noAmmoCache = false`, `infiniteAmmo = false`, `initialAmmoDecl`, and `validAmmoClips` (`validAmmoDecl`, `clipType`, `clipSize`) on your weapon declaration. Whether a player collects a placed pickup, receives the gun from `ply:give_weapon(...)`, or spawns through a SnapMap **Player Loadout** (`Give Loadout`) node, Snapmap+ checks the weapon decl's own `infiniteAmmo` flag and automatically grants the starting reserve `idAmmoItem` stack alongside the loaded magazine clip, replicates the magazine state to co-op owners, registers the ammo decl with SnapMap's universal ammo refill pools, populates the Weapon Wheel and gamepad QuickFlip, and wires native <kbd>R</kbd> reload plus empty-clip auto-reload. Assigning a unique `family` integer (`1..16383`) keeps the weapon distinct inside **Player Loadout** slot pickers.
+- **2x critical headshots (hitscan & physical projectiles):** Set `headshotAddDamageScale = 1` inside `edit.damageParms` on direct-hit damage declarations, and keep `headshotAddDamageScale = 0` on splash or AOE damage declarations so blasts never multiply off a head sphere. When paired with an enemy's `head` `hitTestGroup` (`damageScale = 2`), head hits deal exact `2.0x` damage and pop yellow critical damage numbers. In stock DOOM 2016, convex physical `idProjectile` sweeps stop against `CONTENTS_AI` before reaching skeletal hit-test spheres; Snapmap+ automatically upgrades direct `idProjectile` hits (and scripted `damage_hit` calls carrying `point` or `from`) at impact via a centerline `CONTENTS_SHOTCLIP` point trace so rockets, plasma bolts, and slow rounds resolve head and weakpoint spheres just like hitscan bullets.
+
+```decl
+// decls/damage/heavy_rifle_direct.decl (direct hit: 2.0x yellow crit on head)
+{
+    inherit = "damage/player/coop/loadout/heavy_assault_rifle_mp";
+    edit = {
+        damageParms = {
+            minDamage = 28;
+            maxDamage = 28;
+            headshotAddDamageScale = 1;
+        }
+    }
+}
+
+// decls/damage/heavy_rifle_splash.decl (AOE blast: never head-multiplied)
+{
+    inherit = "damage/player/coop/loadout/rocket_launcher_mp_splash";
+    edit = {
+        damageParms = {
+            minDamage = 45;
+            maxDamage = 90;
+            headshotAddDamageScale = 0;
+        }
+    }
+}
+```
 
 ### Looping Fire Aiming, Pickup Properties & AI Weapon Tags
 
@@ -405,6 +444,131 @@ weapon.register("heavy_rifle", {
 
 `weapon.register` stores cooldowns, active mod indices, button edges, heat, overheat lockouts, and charge fractions in a weak-keyed per-player table so four co-op players wielding the same rifle never share state. Submesh visibility changes made by `ply:weapon_set_submesh` are tracked per player and restored automatically when the map unloads.
 
+### Recipe C: Gravity-Gun & Physics Capture (`weapon.tractor_beam`)
+
+Build tractor-beam and gravity-gun weapons (such as DOOM 3: Resurrection of Evil's Ionized Plasma Levitator / Grabber) on the server with `weapon.tractor_beam(options)`. One controller serves every co-op player wielding the weapon while tracking claimed targets internally so two players cannot pull the same object at once.
+
+| Method / Option | Purpose & Built-In Guarantees |
+|---|---|
+| `beam:find(owner, eye, forward)` | Scans `physics.entities_near`, prioritizes incoming projectiles over physical bodies, and widens projectile acquisition with `projectile_padding` (default `max(padding, 36)`) and `projectile_angle` (default `angle`) to absorb eye-to-chest aim offsets and trace through the firing demon's hull. |
+| `beam:catch(owner, target, now)` | Claims a target. Incoming shots matched by `round(proj)` are removed immediately (`e:remove()`) so the enemy's original fuse and attacker can never misfire while held. Props, barrels, and gore corpses wake physics (`e:wake_physics()`) and disable solid collision while held; opted-in light AI (`actor(ai)`) also enters `e:emp_stun(true, { fx = false })`. |
+| `beam:hold(grip, eye, forward, now)` | Sweeps the held bounding box with `physics.trace_box` up to `distance` units ahead of `eye`, smoothly pulling `grip.point` at rate `response` without clipping bodies into walls. Returns `nil` if the target dies or gets pinched against geometry. |
+| `beam:release(grip, direction)` | Releases the claim. Passing a normalized `direction` launches a caught shot as a fresh player-credited round via `owner:launch(decl, pos, direction * speed)` (without firing the equipped weapon or spending ammo), or restores solidity, clears `emp_stun`, wakes physics, and hurls physical bodies at `direction * speed`. Passing `nil` drops the object cleanly. |
+
+```lua
+-- scripts/grabber.lua
+api = 1
+owns("entities/grabber")
+
+local weapon = require("weapon")
+
+local grips, thrown = {}, {}
+
+local function is_grabbable_prop(e)
+  if e:is_pushable() then return true end
+  local cls = (e:class() or ""):lower()
+  local def = (e:definition() or ""):lower()
+  local is_dynamic = cls:find("^idprop") or cls:find("^idexplosive")
+    or cls:find("^idgoreentity") or def:find("barrel", 1, true)
+  return is_dynamic and e:physics_body() ~= nil and (e:mass() or 0) > 0
+end
+
+local function is_light_ai(ai)
+  local def = (ai:definition() or ""):lower()
+  return def:find("lostsoul", 1, true) ~= nil or def:find("trite", 1, true) ~= nil
+end
+
+local beam = weapon.tractor_beam({
+  range = 512,
+  distance = 96,
+  speed = 1350,
+  radius = 96,
+  padding = 6,
+  angle = 10,
+  projectile_padding = 40,
+  projectile_angle = 14,
+  prop = is_grabbable_prop,
+  actor = is_light_ai,
+  filter = function(e) return not thrown[e] end,
+  round = function(proj)
+    -- Map any caught enemy shot to a player-credited return projectile decl.
+    local def = (proj:definition() or ""):lower()
+    if def:find("rocket", 1, true) then return "bullets/grabber_return_rocket" end
+    return "bullets/grabber_return_fireball"
+  end,
+})
+
+local function player_eye(ply)
+  local angles = ply:view_angles()
+  local fwd = angles and physics.angle_vectors(angles)
+  if not fwd then return nil end
+  local _, hi = ply:bounds()
+  return ply:position() + physics.vec3(0, 0, hi and hi.z * 0.9 or 64), fwd
+end
+
+on.before_player_input("grabber_control", function(ply, cmd)
+  if net.is_client() then return end
+  local active = ply:active_weapon() or ""
+  local held = grips[ply]
+  if not active:find("grabber", 1, true) or not ply:alive() then
+    if held then
+      beam:release(held, nil)
+      grips[ply] = nil
+    end
+    return
+  end
+
+  local eye, fwd = player_eye(ply)
+  if not eye then return end
+  local t = now()
+  local down = cmd:held("PRIMARY") and not cmd.inhibited
+  cmd:clear_button("PRIMARY")
+
+  if down then
+    if not held then
+      local target = beam:find(ply, eye, fwd)
+      if target then grips[ply] = beam:catch(ply, target, t) end
+    elseif not beam:hold(held, eye, fwd, t) then
+      beam:release(held, nil)
+      grips[ply] = nil
+    end
+  elseif held then
+    grips[ply] = nil
+    local launched = beam:release(held, fwd)
+    -- Returned projectiles own their collision/damage; track thrown physical bodies for impact credit.
+    if launched and not held.round then
+      thrown[held.entity] = { owner = ply, kind = held.kind, dir = fwd, expires = t + 2.5 }
+    end
+  end
+end)
+
+on.collide("grabber_impact", function(e, _, hit)
+  local rec = thrown[e]
+  if not rec then return end
+  if now() > rec.expires then
+    thrown[e] = nil
+    return
+  end
+  local victim = hit.victim or hit.entity
+  if victim == rec.owner or victim == e then return end
+  thrown[e] = nil
+  if not rec.owner:exists() or not rec.owner:alive() then return end
+  if victim and victim:exists() then
+    victim:damage_hit({
+      amount = 140,
+      attacker = rec.owner,
+      from = hit.point,
+      dir = rec.dir,
+      impulse = 1350,
+      falter = true,
+    })
+  end
+  if e:exists() and rec.kind == "actor" then
+    e:damage_hit({ amount = math.max(140, e:health() or 0), attacker = rec.owner, dir = rec.dir })
+  end
+end)
+```
+
 ### Weapon Audio: Wwise Sound Banks vs. Plain `.wav` Files
 
 Snapmap+ supports two isolated audio pipelines for weapon fire, mechanical foley, reload clicks, and distant third-person echoes. Choose Wwise sound banks when porting multi-layered sound shaders, or drop plain `.wav` files into your folder when you want instant spatial playback without building banks:
@@ -441,7 +605,7 @@ If your `type weapon` inherits a stock DOOM `base` weapon whose native fire soun
 
 ## Custom Weapon & Player HUDs (`require("hud")`)
 
-Tying a HUD controller to your weapon with `hud.weapon_hud` is the recommended pattern for every weapon pack. Equipping the firearm activates its magazine counter, reload state, custom weapon icon, and source-game crosshair regardless of which Player Skin the player wears, suppresses DOOM 2016's stock `weaponinfo` and `reticle` widgets while the player is alive and holding that weapon, and restores DOOM's native HUD the instant the player switches back to a stock weapon. For whole-map survival overlays or custom health and armor bars, pair or use `hud.player_hud`.
+Tying a HUD controller to your weapon with `hud.weapon_hud` is the recommended pattern for every weapon pack. Equipping the firearm activates its magazine counter, reload state, custom weapon icon, and source-game crosshair regardless of which Player Skin the player wears. Behind the scenes, `hud.weapon_hud` uses reference-counted per-mod widget suppression (`hud.suppress`) to keep DOOM 2016's stock `weaponinfo` and `reticle` hidden cleanly throughout SnapMap Play while the player is alive and holding a matching weapon, and restores DOOM's native HUD the instant the player switches to a stock weapon, dies, or leaves Play. For whole-map survival overlays or custom health and armor bars, pair or use `hud.player_hud` (which also exposes `ctx.health`, `ctx.max_health`, `ctx.armor`, `ctx.max_armor`, and custom `bindings`).
 
 <figure class="guide-shot">
   <img src="/images/modding-weapons-doom3-hud.jpg" alt="Firing the DOOM 3 Plasma Gun at DOOM 3 demons in a Grid Room with the weapon's 49 digital screen matching the custom bottom-right 49 | 50 Plasma Gun HUD card" loading="lazy">
@@ -556,7 +720,7 @@ Call `c:anchor(point, dx, dy)` using any of the nine anchor names (`top_left`, `
 | `c:circle(cx, cy, radius, opts)` | Draws a stroked ring or solid disc (`filled`, `thickness`, `color`, `segments`). |
 | `c:arc(cx, cy, radius, start_deg, end_deg, opts)` | Draws a circular heat, charge, or cooldown arc from `start_deg` to `end_deg`. |
 
-When building custom HUD primitives outside `weapon_hud` or `player_hud`, claim stock widget suppression through `hud.suppress(owner_key, { "weaponinfo", "reticle" })` and release it with `hud.unsuppress(owner_key)`. Avoid mixing raw `ui.hide_widget` calls with kit suppression claims on the same widget so multiple active controllers share visibility reference counts cleanly.
+When building custom HUD primitives outside `weapon_hud` or `player_hud`, claim stock widget suppression through `hud.suppress(owner_key, { "weaponinfo", "reticle" })` (aliases `"ammo"`, `"crosshair"`, and `"all"` are also accepted), query active kit claims with `hud.is_suppressed(name)`, and release them with `hud.unsuppress(owner_key)` (omitting the widget list releases every claim for that owner). Each mod holds its own suppression mask, Snapmap+ enforces active claims across native HUD updates throughout SnapMap Play, and map end (`on.map_end`) releases every claim automatically. Avoid mixing raw `ui.hide_widget` calls with kit suppression claims on the same widget so multiple controllers share visibility reference counts cleanly.
 
 ### Co-op HUD Replication
 
