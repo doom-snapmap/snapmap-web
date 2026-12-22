@@ -941,12 +941,12 @@ Keys work identically with or without a `#str_` prefix (`"panel_name"` and `"#st
 ```
 
 <nav class="guide-pager" aria-label="Modding Guide pagination">
-  <a class="is-prev" href="/guides/modding/demons">
+  <a class="is-prev" href="/guides/modding/modules-and-worlds">
     <span class="pager-dir">Previous Page</span>
-    <span class="pager-title">3. Custom Demons &amp; the Enemy SDK</span>
+    <span class="pager-title">4. Custom Modules &amp; World Creation</span>
   </a>
   <a class="is-next" href="/guides/modding/api">
     <span class="pager-dir">Next Page</span>
-    <span class="pager-title">5. Lua Engine API &amp; Domain Kits Reference</span>
+    <span class="pager-title">6. Lua Engine API &amp; Domain Kits Reference</span>
   </a>
 </nav>

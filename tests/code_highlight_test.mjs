@@ -125,6 +125,7 @@ test('built guide pages theme every code block, leave zero untagged flat text co
     'guides/modding.html',
     'guides/modding/weapons-and-skins.html',
     'guides/modding/demons.html',
+    'guides/modding/modules-and-worlds.html',
     'guides/modding/converters-and-graphics.html',
     'guides/modding/api.html',
   ]) {

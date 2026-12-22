@@ -103,6 +103,7 @@ test('the global header, clean routes, 301 redirects and cached dropdowns work o
         '/guides/modding',
         '/guides/modding/weapons-and-skins',
         '/guides/modding/demons',
+        '/guides/modding/modules-and-worlds',
         '/guides/modding/converters-and-graphics',
         '/guides/modding/api',
         '/privacy',
@@ -122,6 +123,7 @@ test('the global header, clean routes, 301 redirects and cached dropdowns work o
         ['/guides/modding.html', '/guides/modding'],
         ['/guides/modding/weapons-and-skins.html', '/guides/modding/weapons-and-skins'],
         ['/guides/modding/demons.html', '/guides/modding/demons'],
+        ['/guides/modding/modules-and-worlds.html', '/guides/modding/modules-and-worlds'],
         ['/guides/modding/converters-and-graphics.html', '/guides/modding/converters-and-graphics'],
         ['/guides/modding/api.html', '/guides/modding/api'],
         ['/community?category=general', '/discussions?category=general'],
@@ -263,7 +265,7 @@ test('the global header, clean routes, 301 redirects and cached dropdowns work o
         assert.deepEqual(m.texts, ['Home', 'Changelog', 'Modding Guide', 'Discussions']);
         assert.deepEqual(m.current, ['Modding Guide']);
         assert.equal(await page.evaluate(() => localStorage.getItem('sp_nav_guides')), 'modding-guide');
-        assert.equal(await page.locator('.guide-hub-nav .guide-hub-list a').count(), 5, 'modding guide renders 5-page sidebar switcher');
+        assert.equal(await page.locator('.guide-hub-nav .guide-hub-list a').count(), 6, 'modding guide renders 6-page sidebar switcher');
         assert.match(await page.locator('.guide-doc h1').textContent(), /Making Mods for Snapmap\+/);
 
         // Navigating to Home and Changelog preserves both cached last-picked labels in the navbar.

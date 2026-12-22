@@ -67,7 +67,7 @@ py animation.py dark_knight.glb $mod --action "Slash" --name dark_knight/slash -
 py animation.py dark_knight.glb $mod --action "Leap"  --name dark_knight/leap  --rig dark_knight --skeleton "$mod\meshes\dark_knight.bmd6skl"
 ```
 
-These commands write `meshes/dark_knight.bmd6model`, `meshes/dark_knight.bmd6skl`, `meshes/dark_knight.md6.decl`, and `animations/dark_knight/*.bmd6anim` with Z-up orientation and `52.4934` DOOM units per meter. See [Page 4: Asset Converters, Archetypes & Graphics SDK](/guides/modding/converters-and-graphics) for full converter flags, multi-slot `--slot` material assignment, custom collision hulls, and virtual-texture skinning.
+These commands write `meshes/dark_knight.bmd6model`, `meshes/dark_knight.bmd6skl`, `meshes/dark_knight.md6.decl`, and `animations/dark_knight/*.bmd6anim` with Z-up orientation and `52.4934` DOOM units per meter. See [Page 5: Asset Converters, Archetypes & Graphics SDK](/guides/modding/converters-and-graphics) for full converter flags, multi-slot `--slot` material assignment, custom collision hulls, and virtual-texture skinning.
 
 ### Writing `entities/dark_knight.decl` (`type enemy`)
 
@@ -735,7 +735,7 @@ Pair your wound meshes with a Graphics SDK `type layered` body material in `mate
 }
 ```
 
-See [Page 4: Asset Converters, Archetypes & Graphics SDK](/guides/modding/converters-and-graphics) for every `type layered` and `type wound` field. For destructible weak points (such as disabling a shoulder cannon once its wound opens), pair declarative wounds with runtime helpers like `actor:wound_hides(wound, meshes)`, `actor:wound_effect(wound, condition)`, and `actor:wound_disables_hit_group(wound, group)` in [Page 5: Lua Engine API & Domain Kits](/guides/modding/api).
+See [Page 5: Asset Converters, Archetypes & Graphics SDK](/guides/modding/converters-and-graphics) for every `type layered` and `type wound` field. For destructible weak points (such as disabling a shoulder cannon once its wound opens), pair declarative wounds with runtime helpers like `actor:wound_hides(wound, meshes)`, `actor:wound_effect(wound, condition)`, and `actor:wound_disables_hit_group(wound, group)` in [Page 6: Lua Engine API & Domain Kits](/guides/modding/api).
 
 ### Co-op Authority & Client Presentation Rules
 
@@ -756,15 +756,15 @@ SummonerLord:extend({
 }):bind("summoner_lord")
 ```
 
-See [Page 2: Custom Weapons, Player Skins & HUDs](/guides/modding/weapons-and-skins) for `require("hud")` canvas bars and world markers. Full `net` co-op message channels, replicated variables, and realm availability tables are covered in [Page 5: Lua Engine API & Domain Kits](/guides/modding/api).
+See [Page 2: Custom Weapons, Player Skins & HUDs](/guides/modding/weapons-and-skins) for `require("hud")` canvas bars and world markers. Full `net` co-op message channels, replicated variables, and realm availability tables are covered in [Page 6: Lua Engine API & Domain Kits](/guides/modding/api).
 
 <nav class="guide-pager" aria-label="Modding Guide pagination">
   <a class="is-prev" href="/guides/modding/weapons-and-skins">
     <span class="pager-dir">Previous Page</span>
     <span class="pager-title">2. Custom Weapons, Player Skins &amp; HUDs</span>
   </a>
-  <a class="is-next" href="/guides/modding/converters-and-graphics">
+  <a class="is-next" href="/guides/modding/modules-and-worlds">
     <span class="pager-dir">Next Page</span>
-    <span class="pager-title">4. Asset Converters, Archetypes &amp; Graphics SDK</span>
+    <span class="pager-title">4. Custom Modules &amp; World Creation</span>
   </a>
 </nav>

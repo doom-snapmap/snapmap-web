@@ -602,14 +602,14 @@ The **Mods** tab manages both local folders you added yourself and packs you sub
   2. **Files:** Mirrors the mod folder with syntax-highlighted text previews, interactive Asset Workbench previews for models, textures, and sound banks, and an **Open in editor** button.
   3. **Console:** Appears on scripted mods, showing live script run status and the latest 1,000 log lines from Play.
 
-To create your own mod folders, write Lua scripts, or publish a mod to the Workshop, follow the [Modding Guide](/guides/modding).
+To create your own mod folders, build custom Blueprint modules and standalone worlds, write Lua scripts, or publish a mod to the Workshop, follow the [Modding Guide](/guides/modding) and [Custom Modules & World Creation](/guides/modding/modules-and-worlds).
 
 ### Using Mods in a Map & `Map > Installed Mods`
 
 <div class="guide-cards">
   <div class="guide-card">
-    <h4>Placeable Toybox Mods</h4>
-    <p>Drop any demon, weapon, prop, skin, or module from the mod's Toybox rows into your map. Saving records that mod automatically; deleting the last placed item removes the mod from the map.</p>
+    <h4>Placeable Toybox &amp; Blueprint Mods</h4>
+    <p>Drop any demon, weapon, prop, or skin from Object Mode's Toybox, or place custom rooms and 0-portal worlds from Blueprint Add Mode (under <strong><code>*Custom</code></strong>, custom tabs, or Studio's <strong>Place in Blueprint</strong>; enable <strong>Unlock Map Bounds</strong> first for oversized full-map worlds). Saving records only the placed items or rooms automatically.</p>
   </div>
   <div class="guide-card">
     <h4>Whole-Map Mods (<code>Use in this map</code>)</h4>

@@ -15,6 +15,7 @@ const pages = [
   ['guides/modding.html', 'modding-guide', '/guides/modding'],
   ['guides/modding/weapons-and-skins.html', 'modding-guide', '/guides/modding/weapons-and-skins'],
   ['guides/modding/demons.html', 'modding-guide', '/guides/modding/demons'],
+  ['guides/modding/modules-and-worlds.html', 'modding-guide', '/guides/modding/modules-and-worlds'],
   ['guides/modding/converters-and-graphics.html', 'modding-guide', '/guides/modding/converters-and-graphics'],
   ['guides/modding/api.html', 'modding-guide', '/guides/modding/api'],
   ['privacy.html', '', '/privacy'],

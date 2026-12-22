@@ -76,7 +76,7 @@ When a map author publishes a map, Snapmap+ slices only the files and scripts th
 | Directive / Call | Purpose |
 |---|---|
 | `api = 1` | Required header at the top of every `scripts/*.lua` entry file. Selects version 1 of the Engine API. |
-| `owns("entities/<name>")` | Binds this entry script to a placeable entity or weapon pickup so it only travels with maps that place that object. Unowned entry scripts travel as shared map-wide support. |
+| `owns("entities/<name>")` / `owns("map-modules/<name>")` | Binds this entry script to a placeable entity, weapon pickup, or Blueprint room module so it only travels with maps that place that object or room. Unowned entry scripts travel as shared map-wide support. |
 | `uses("<folder>/<prefix>")` | Declares that the script builds mod asset paths dynamically at runtime (such as `"effects/boss_" .. phase`). Publishing a map that carries this script automatically packs every mod file under that prefix. No-op at runtime. |
 | `decl("<kind>", "<name>")` | Opens a declaration handle (`entitydef`, `damage`, `weapon`, etc.) for `decl:get` / `decl:set` reflection. Literal mod paths passed to `decl(...)` and other asset calls are traced automatically into the map's slice. |
 | `native("<doom_path>")` | Wraps a stock DOOM 2016 declaration name as a `game_name` so API calls resolve DOOM's shipped asset even when its path starts with `effects/` or `particles/`. |
@@ -165,9 +165,17 @@ Snapmap+ compiles **15 Domain Kits** straight into the runtime DLL (6 top-level 
   <p><strong>Avoid shadowing Engine API globals:</strong> Scripts with <code>api = 1</code> already have global tables named <code>player</code>, <code>weapon</code>, and <code>hud</code> (inside <code>on.hud_paint</code>). Bind same-named kits to a distinct local variable such as <code>local player_kit = require("player")</code>, <code>local weapon_kit = require("weapon")</code>, or <code>local hud_kit = require("hud")</code> when using both in the same file.</p>
 </div>
 
-### `require("world")`: Volumes, Lights, Physics & Slow Motion
+### `require("world")`: Placed Rooms, Mechanisms, Volumes, Lights & Slow Motion
 
-High-level world interaction wrappers over synchronous KD-tree spatial queries, dynamic lights, movers, triggers, and simulation time:
+High-level world interaction and placed-module controllers over per-instance Blueprint room frames (`0..7` rotations including mirrors), network-replicated solid movers, synchronous KD-tree spatial queries, dynamic lights, triggers, and simulation time. For complete Blueprint module and world-scripting walkthroughs, see [Custom Modules & World Creation](/guides/modding/modules-and-worlds).
+
+- **Placed Blueprint room controllers & local coordinate transforms:**
+  - `world.register_module(name, spec)`: Instantiates an independent `room` controller for every placed copy of `name` (`"arena"`, `"map-modules/arena"`, or full `maps/modules/...decl`) across `on.modules_ready` and `on.modules_end`. Supports `on_ready(room)`, `on_enter(room, actor)`, `on_first_enter(room, ply)`, `on_exit(room, actor, reason)`, `on_empty(room)`, `on_tick(room, dt)` (with optional fixed `interval`), `on_lockdown(room, locked, reason)`, `on_present(room, state)` on co-op clients, `on_remove(room, reason)`, and optional local `cells` or named `zones`. Returns a registration handle with `:remove()` / `:unregister()`.
+  - `world.modules([name])`: Lists active placements in build order (`index` zero-based, `name`, `origin`, `rotation` `0..7`, `yaw`, `mirrored`, `basis`, `local_min`, `local_max`, `world_min`, `world_max`, `generation`).
+  - `room` methods: `room:point(local_pos)`, `room:local_point(world_pos)`, `room:dir(local_vec)`, `room:angles(local_ang)` (reflecting handedness automatically on mirrored rotations `4..7`), `room:box(lo, hi)`, `room:contains(world_pos [, zone])`, `room:entities([filter])`, `room:entity(id_or_name)`, and `room:lockdown(locked [, reason])`.
+- **Co-op-replicated room mechanisms, volumes & ambience (`(room, spec)` for room-local coordinates or `(nil, spec)` for world space):**
+  - **Solid movers:** `world.mover(room, spec)` (multi-stop `stops` / `path` with `speed` or `duration`, `accel`, `decel`, `loop`, `ping_pong`, `blocked = "stop" | "reverse"`, `:go(i)`, `:start()`, `:stop()`, `:reverse()`), `world.elevator(room, spec)` (queued floor calls up to `queue_limit`, `:go(i)`, `:next()`, `:current_stop()`), `world.door(room, spec)` (single entity or paired `leaves`, `open_offset` / `open_angles`, `auto_open_radius`, `hold_time`, `portal_sound_door`, `:open()`, `:close()`, `:toggle()`, `:set_locked(bool)`), and `world.rotator(room, spec)` (continuous or bounded `axis` + `deg_per_sec` / `angles` spin across 360-degree boundaries).
+  - **Travel, hazards, Use & ambience:** `world.hazard_volume(room, spec)` (`damage`, `interval`, `grace`, `actors`, `knockback`, `fx`, `sound`), `world.jump_pad(room, spec)` (trajectory-swept `target` + `flight_time` or `velocity` launch), `world.teleporter(room, spec)` (hull-checked `physics.try_travel` to a world point, callback, or `{ module = "...", instance = i, anchor = {...}, yaw = ... }` across disconnected 0-portal rooms with frame-rotated momentum and arrival re-entry guards), `world.interactable(room, spec)` (authoritative host `USE` check with `reach`, `los`, `hold_time`, `cooldown`, `prompt`, `signal`, `on_use`), and `world.ambience(room, spec)` (room-scoped `environment_area`, `lights` fade/flicker, and sound-BSP `reverb` bus with automatic teardown restore).
 
 - **Event-driven spatial volumes & queries:**
   - `world.volume_watcher(center_or_trigger, half_extents, callbacks)`: Watches either a placed trigger entity (via touch/untouch) or an arbitrary coordinate AABB (via spawn and physics-move checks, including entities already inside at startup). Options in `callbacks`: `on_enter(ent, watcher)`, `on_stay(ent, dt, watcher)`, `on_exit(ent, watcher)`, `filter(ent)`, `interval` (stay tick in seconds, default `0.05`), `content_mask`, `ignore`, `max_results`, `active`, and `exit_on_remove`. Returns a handle with `:is_active()`, `:contains(ent)`, `:inside()`, `:step()`, `:set_bounds(center, half)`, `:pause()`, `:resume()`, and `:remove()`.
@@ -285,7 +293,7 @@ Complete server-authoritative demon brain lifecycle, declarative combat parents,
 
 ## Complete Engine API Module Reference (All 13 Modules)
 
-Every call, handle method, and hook in Snapmap+ (`api = 1`) is listed below across all **13 Engine API modules** (**688** calls and **88** hooks — **776** entries across **47** parts). Arguments in `[square brackets]` are optional. Calls written `handle:<name>` work on any handle (unless noted `Not on ...`); calls written `e:`, `ply:`, `ai:`, `w:`, or another prefix from the [handle kinds table](#typed-entity-engine-handles-27-handle-kinds) require a handle of that kind (or a subtype). Rows marked `server` (client-callable) also run on remote 4-player co-op clients.
+Every call, handle method, and hook in Snapmap+ (`api = 1`) is listed below across all **13 Engine API modules** (**693** calls and **90** hooks — **783** entries across **49** parts). Arguments in `[square brackets]` are optional. Calls written `handle:<name>` work on any handle (unless noted `Not on ...`); calls written `e:`, `ply:`, `ai:`, `w:`, or another prefix from the [handle kinds table](#typed-entity-engine-handles-27-handle-kinds) require a handle of that kind (or a subtype). Rows marked `server` (client-callable) also run on remote 4-player co-op clients.
 
 <div class="guide-cards">
   <div class="guide-card">
@@ -313,8 +321,8 @@ Every call, handle method, and hook in Snapmap+ (`api = 1`) is listed below acro
     <p>Skeletal animation layers, joint queries, surface visibility, damage skins, ragdolls, and shared pose programs. Parts: <code>body</code>, <code>channel</code>, <code>combat</code>, <code>model</code>, <code>pose</code>.</p>
   </div>
   <div class="guide-card">
-    <h4><a href="#module-physics"><code>physics</code></a> (89 calls, 2 hooks)</h4>
-    <p>Entity attachments, rigid/articulated bodies, ray/box/capsule traces, KD-tree overlaps, masks, and vector math. Parts: <code>bind</code>, <code>body</code>, <code>clip</code>, <code>math</code>, <code>world</code>.</p>
+    <h4><a href="#module-physics"><code>physics</code></a> (91 calls, 2 hooks)</h4>
+    <p>Entity attachments, rigid/articulated bodies, ray/box/capsule traces, KD-tree overlaps, safe actor travel, mover pushers, masks, and vector math. Parts: <code>bind</code>, <code>body</code>, <code>clip</code>, <code>math</code>, <code>world</code>.</p>
   </div>
   <div class="guide-card">
     <h4><a href="#module-render"><code>render</code></a> (54 calls, 1 hook)</h4>
@@ -325,12 +333,12 @@ Every call, handle method, and hook in Snapmap+ (`api = 1`) is listed below acro
     <p>Immediate 2D HUD painting, Player HUD configs, native 3D Praetor visor control, HUD snapshots/events, stock widget masks, software cursor, key queries, ActionScript SWF movies, and rumble. Parts: <code>hud</code>, <code>input</code>, <code>movie</code>, <code>player</code>.</p>
   </div>
   <div class="guide-card">
-    <h4><a href="#module-audio"><code>audio</code></a> (52 calls, 1 hook)</h4>
-    <p>Wwise events, RTPCs, switches, spatial sound handles, sound portals, and 32-voice software PCM / baked speech. Parts: <code>audio</code>.</p>
+    <h4><a href="#module-audio"><code>audio</code></a> (53 calls, 1 hook)</h4>
+    <p>Wwise events, RTPCs, switches, spatial sound handles, sound BSP areas and portals, and 32-voice software PCM / baked speech. Parts: <code>audio</code>, <code>world</code>.</p>
   </div>
   <div class="guide-card">
-    <h4><a href="#module-snapmap"><code>snapmap</code></a> (16 calls, 6 hooks)</h4>
-    <p>Custom logic node pins and properties, map variables, Custom Events, Timelines, signals, and restore points. Parts: <code>node</code>, <code>snapmap</code>.</p>
+    <h4><a href="#module-snapmap"><code>snapmap</code></a> (18 calls, 8 hooks)</h4>
+    <p>Custom logic node pins and properties, map variables, Custom Events, Timelines, signals, placed Blueprint modules, and restore points. Parts: <code>node</code>, <code>snapmap</code>, <code>world</code>.</p>
   </div>
   <div class="guide-card">
     <h4><a href="#module-game"><code>game</code></a> (31 calls, 4 hooks)</h4>
@@ -1021,7 +1029,7 @@ Sharing one demon's skeletal pose and cloth with extra render entities.
 
 ### Module: physics
 
-Entity attachments, rigid/articulated bodies, ray/box/capsule traces, KD-tree overlaps, masks, and vector math. (5 parts: `physics/bind`, `physics/body`, `physics/clip`, `physics/math`, `physics/world`; **89** calls, **2** hooks).
+Entity attachments, rigid/articulated bodies, ray/box/capsule traces, KD-tree overlaps, safe actor travel, mover pushers, masks, and vector math. (5 parts: `physics/bind`, `physics/body`, `physics/clip`, `physics/math`, `physics/world`; **91** calls, **2** hooks).
 
 #### physics/bind
 
@@ -1153,6 +1161,8 @@ Queries of the world around the script: nearby entities, line traces, the ground
 | `physics.noting()` | `boolean` | `shared` | `none` | Tells whether a development tool is listening for notes. |
 | `physics.note(text)` |  | `shared` | `none` | Hands one line of text to the development tool listening for notes, and does nothing when none listens. |
 | `physics.mask(name)` | `integer` | `shared` | `none` | Resolves a name from enum("contentMask_t") or enum("contentsFlags_t"), MASK_ALL, MASK_DEMON or a 32-bit integer. |
+| `physics.try_travel(actor, pos [, opts])` | `boolean, string\|nil` | `server` | `entity` | Sweeps the destination hull and relinks the actor with optional facing and velocity in one call. Options: `angles` (table) Pitch, yaw and roll in degrees; `yaw` (number) Heading in degrees instead of angles; `velocity` (vec3) World velocity after travel. |
+| `physics.mover_info(entity)` | `table\|nil` | `server` | `none` | Reads a native mover's live pusher, motion and pose. |
 
 ---
 
@@ -1375,7 +1385,7 @@ Local HUD elements, layout, notifications and rumble.
 
 ### Module: audio
 
-Wwise events, RTPCs, switches, spatial sound handles, sound portals, and 32-voice software PCM / baked speech. (1 part: `audio/audio`; **52** calls, **1** hook).
+Wwise events, RTPCs, switches, spatial sound handles, sound BSP areas and portals, and 32-voice software PCM / baked speech. (2 parts: `audio/audio`, `audio/world`; **53** calls, **1** hook).
 
 #### audio/audio
 
@@ -1442,11 +1452,19 @@ Controls sound events, spatial playback and the software mixer for the current m
 |---|---|---|---|---|
 | `on.before_entity_sound(key, fn(entity, shader, channel) [, opts])` | `boolean\|string\|game_name\|decl\|nil` | `filter` | `client` | Return false to silence an entity or return a sound name or decl to replace its shader before playback. |
 
+#### audio/world
+
+Sound area queries.
+
+| Call | Returns | Realm | Leaves | What it does |
+|---|---|---|---|---|
+| `audio.sound_area(position)` | `integer\|nil, integer\|nil` | `client` | `none` | Walks the current sound BSP independently of render areas and sound doors. |
+
 ---
 
 ### Module: snapmap
 
-Custom logic node pins and properties, map variables, Custom Events, Timelines, signals, and restore points. (2 parts: `snapmap/node`, `snapmap/snapmap`; **16** calls, **6** hooks).
+Custom logic node pins and properties, map variables, Custom Events, Timelines, signals, placed Blueprint modules, and restore points. (3 parts: `snapmap/node`, `snapmap/snapmap`, `snapmap/world`; **18** calls, **8** hooks).
 
 #### snapmap/node
 
@@ -1495,6 +1513,20 @@ SnapMap's own logic: intercepting action nodes, controlling Timelines and linkin
 | `on.wire(key, fn(listener, activator) [, opts])` |  | `notify` | `server` | Observes each listener before it forwards an activation, optionally filtering by class or entityDef. |
 | `on.save(key, fn(player) [, opts])` |  | `notify` | `server` | Runs after SnapMap saves a player's restore point. |
 | `on.restore(key, fn(player) [, opts])` |  | `notify` | `server` | Runs after SnapMap applies a player's restore point. |
+
+#### snapmap/world
+
+Placed module frames and lifetime.
+
+| Call | Returns | Realm | Leaves | What it does |
+|---|---|---|---|---|
+| `snapmap.modules([decl_name])` | `table[]` | `shared` | `none` | Lists active placements in this Play map, empty until modules_ready. |
+| `snapmap.module_entities(index [, filter])` | `entity[]\|nil, string\|nil` | `server` | `none` | Finds entities emitted by one placement and still alive under their original spawn handles. |
+
+| Hook | Handler returns | Combines | Realm | What it does |
+|---|---|---|---|---|
+| `on.modules_ready(key, fn(modules) [, opts])` |  | `notify` | `shared` | Runs once after the first Play entity sweep binds the module snapshot. |
+| `on.modules_end(key, fn() [, opts])` |  | `notify` | `shared` | Runs once before normal teardown of a ready Play map or script reload. |
 
 ---
 
@@ -1633,7 +1665,7 @@ The session's people as peer handles, their players, and the player slots every 
 <nav class="guide-pager" aria-label="Modding Guide pagination">
   <a class="is-prev" href="/guides/modding/converters-and-graphics">
     <span class="pager-dir">Previous Page</span>
-    <span class="pager-title">4. Asset Converters, Archetypes &amp; Graphics SDK</span>
+    <span class="pager-title">5. Asset Converters, Archetypes &amp; Graphics SDK</span>
   </a>
   <a class="is-next" href="/guides/player">
     <span class="pager-dir">Companion Guide</span>

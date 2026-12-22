@@ -31,6 +31,11 @@
     <priority>0.7</priority>
   </url>
   <url>
+    <loc>https://www.snapmapplus.com/guides/modding/modules-and-worlds</loc>
+    <changefreq>weekly</changefreq>
+    <priority>0.7</priority>
+  </url>
+  <url>
     <loc>https://www.snapmapplus.com/guides/modding/converters-and-graphics</loc>
     <changefreq>weekly</changefreq>
     <priority>0.7</priority>
