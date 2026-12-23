@@ -24,14 +24,14 @@ const LANG_ALIASES = {
 };
 
 const THEME_META = {
-  decl: { theme: 'is-decl', badge: 'Decl Editor' },
-  lua: { theme: 'is-lua', badge: 'Lua' },
-  json: { theme: 'is-json', badge: 'JSON' },
-  powershell: { theme: 'is-shell', badge: 'PowerShell' },
-  shell: { theme: 'is-shell', badge: 'Shell' },
-  console: { theme: 'is-shell', badge: 'DOOM Console' },
-  tree: { theme: 'is-tree', badge: 'Mod Folder' },
-  text: { theme: 'is-plain', badge: 'Code' },
+  decl: { theme: 'is-decl', fallbackTitle: 'entity.decl' },
+  lua: { theme: 'is-lua', fallbackTitle: 'script.lua' },
+  json: { theme: 'is-json', fallbackTitle: 'mod.json' },
+  powershell: { theme: 'is-shell', fallbackTitle: 'PowerShell' },
+  shell: { theme: 'is-shell', fallbackTitle: 'Shell' },
+  console: { theme: 'is-shell', fallbackTitle: 'DOOM Console' },
+  tree: { theme: 'is-tree', fallbackTitle: 'mods/' },
+  text: { theme: 'is-plain', fallbackTitle: 'snippet.txt' },
 };
 
 export function normalizeLang(raw) {
@@ -645,20 +645,27 @@ export function highlightCode(source, rawLang) {
 }
 
 export function detectCodeFileHint(source, rawLang) {
+  const info = String(rawLang ?? '').trim();
+  const spaceIdx = info.search(/\s/);
+  if (spaceIdx > 0) {
+    const explicit = info.slice(spaceIdx).trim();
+    if (explicit) return explicit;
+  }
   const lang = normalizeLang(rawLang);
   const firstLine = String(source ?? '').trimStart().split(/\r?\n/, 1)[0] || '';
   if (lang === 'decl') {
-    const m = /^\/\/\s*([A-Za-z0-9_./\\-]+\.decl)\b/.exec(firstLine);
-    if (m) return m[1];
-    const tm = /\btype\s+(weapon|enemy|prop|light|volume|trigger|pickup|fx_emitter|door|hazard|entity|logic_node|speech|layered|particle|distortion|ribbon|softsurface|recolourable|sky|effect|environment|wound)\b/.exec(
-      source
-    );
-    if (tm) return 'type ' + tm[1];
+    const m = /^\/\/.*?\b([A-Za-z0-9_./\\-]+\.decl)\b/.exec(firstLine);
+    if (m) return m[1].replace(/\\/g, '/');
     return '';
   }
   if (lang === 'lua') {
-    const m = /^--\s*([A-Za-z0-9_./\\-]+\.lua)\b/.exec(firstLine);
-    if (m) return m[1];
+    const m = /^--.*?\b([A-Za-z0-9_./\\-]+\.lua)\b/.exec(firstLine);
+    if (m) return m[1].replace(/\\/g, '/');
+    const own = /\bowns\(\s*["']([^"']+)["']\s*\)/.exec(source);
+    if (own) {
+      const stem = own[1].replace(/\\/g, '/').split('/').pop();
+      if (stem) return 'scripts/' + stem + '.lua';
+    }
     return '';
   }
   if (lang === 'json') {
@@ -672,6 +679,12 @@ export function detectCodeFileHint(source, rawLang) {
     if (/^\s*\{\s*"[a-z0-9_]+_(?:tab|name|desc|description|label|help)"\s*:/i.test(source)) {
       return 'editor/strings.json';
     }
+    return '';
+  }
+  if (lang === 'tree') {
+    const rootLine = firstLine.trim().replace(/[\\/]+$/, '');
+    const leaf = rootLine.split(/[\\/]/).pop();
+    if (leaf) return leaf + '/';
   }
   return '';
 }
@@ -686,7 +699,7 @@ export function renderStudioCodeBlock(source, rawLang) {
   const code = String(source ?? '').replace(/\r\n?/g, '\n').replace(/\n$/, '');
   const lang = normalizeLang(rawLang) || 'text';
   const meta = THEME_META[lang] || THEME_META.text;
-  const fileHint = detectCodeFileHint(code, lang);
+  const headerTitle = detectCodeFileHint(code, rawLang) || meta.fallbackTitle;
   const highlighted = highlightCode(code, lang);
   const langAttr = escapeCodeHtml(lang);
 
@@ -697,10 +710,9 @@ export function renderStudioCodeBlock(source, rawLang) {
     langAttr +
     '">' +
     '<div class="code-head">' +
-    '<span class="code-badge"><span class="code-dot" aria-hidden="true"></span>' +
-    escapeCodeHtml(meta.badge) +
+    '<span class="code-file">' +
+    escapeCodeHtml(headerTitle) +
     '</span>' +
-    (fileHint ? '<span class="code-file">' + escapeCodeHtml(fileHint) + '</span>' : '') +
     COPY_BUTTON_HTML +
     '</div>' +
     '<pre><code class="language-' +

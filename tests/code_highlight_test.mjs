@@ -55,9 +55,12 @@ test('highlightCode round-trips exact textContent and escapes HTML safely across
 
   const blockHtml = renderStudioCodeBlock(samples.decl, 'decl');
   assert.ok(blockHtml.includes('class="code-block is-decl"'));
-  assert.ok(blockHtml.includes('Decl Editor'));
-  assert.ok(blockHtml.includes('entities/heavy_rifle.decl'));
+  assert.ok(!blockHtml.includes('code-badge') && !blockHtml.includes('code-dot'), 'dot language badge must be omitted');
+  assert.ok(blockHtml.includes('<span class="code-file">entities/heavy_rifle.decl</span>'));
   assert.ok(blockHtml.includes('class="code-copy"'));
+
+  const explicitHtml = renderStudioCodeBlock('{\n  type prop\n}', 'decl entities/glowing_crate.decl');
+  assert.ok(explicitHtml.includes('<span class="code-file">entities/glowing_crate.decl</span>'));
 
   const communityLua = renderMarkdown('```lua\napi = 1\nlocal w = require("weapon")\n```');
   assert.ok(communityLua.includes('<pre data-lang="lua"><code class="language-lua">'));
@@ -132,6 +135,15 @@ test('built guide pages theme every code block, leave zero untagged flat text co
     const html = await readFile(path.join(dest, rel), 'utf8');
     assert.ok(html.includes('class="code-block '), `${rel} should render Studio code blocks`);
     assert.ok(!html.includes('class="code-block is-plain"'), `${rel} should have no unthemed plain code blocks`);
+    assert.ok(!html.includes('code-badge') && !html.includes('code-dot'), `${rel} should have no dot language badges`);
+    for (const bm of html.matchAll(/<div class="code-block [^"]+" data-lang="([^"]+)">([\s\S]*?)<\/div>/g)) {
+      const [, lang, inner] = bm;
+      const fm = /<span class="code-file">([^<]+)<\/span>/.exec(inner);
+      assert.ok(fm && fm[1].trim().length > 0, `${rel} ${lang} code block must render a header title`);
+      if (lang === 'decl' || lang === 'lua' || lang === 'json') {
+        assert.match(fm[1], /\.(?:decl|lua|json)$/i, `${rel} ${lang} code block header (${fm[1]}) must be a filename with extension`);
+      }
+    }
     for (const m of html.matchAll(/<img\s+[^>]*src="(\/images\/[^"]+)"/g)) {
       const imgBuf = await readFile(path.join(dest, m[1].slice(1)));
       assert.ok(imgBuf.length > 1024, `${rel} image ${m[1]} should exist and be non-trivial`);

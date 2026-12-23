@@ -206,7 +206,7 @@ Snapmap+'s Level 1 Archetype Compiler lets you write a 7-to-10-line file in `ent
 
 2. Add a reskinned, ember-emitting crate at `entities/glowing_crate.decl`:
 
-```decl
+```decl entities/glowing_crate.decl
 {
     type prop
     name "Glowing Crate"
@@ -221,7 +221,7 @@ Snapmap+'s Level 1 Archetype Compiler lets you write a 7-to-10-line file in `ent
 
 3. Add a shadow-casting dynamic point light at `entities/torch_light.decl`:
 
-```decl
+```decl entities/torch_light.decl
 {
     type light
     name "Torch Light"
@@ -235,7 +235,7 @@ Snapmap+'s Level 1 Archetype Compiler lets you write a 7-to-10-line file in `ent
 
 4. Add a swimmable low-gravity liquid pool at `entities/acid_pool.decl`:
 
-```decl
+```decl entities/acid_pool.decl
 {
     type volume
     name "Acid Pool"
@@ -288,7 +288,7 @@ py icon.py panel_icon.png $mod --name panel
 
 3. Create `entities/panel.decl` pointing to `meshes/panel.bmodel` with automatic collision:
 
-```decl
+```decl entities/panel.decl
 {
     class = "idProp_Coop";
     edit = {

@@ -73,7 +73,7 @@ These commands write `meshes/dark_knight.bmd6model`, `meshes/dark_knight.bmd6skl
 
 Save an archetype file in `entities/dark_knight.decl` whose first statement is `type enemy`. At build time, Snapmap+'s C archetype compiler expands these 18 human-readable fields into a complete DOOM 2016 co-op `entityDef` and registers its companion AI behavior, threat table, teleport-in FX, and corpse burn-away declarations automatically:
 
-```decl
+```decl entities/dark_knight.decl
 {
     type            enemy
     name            "Dark Knight"
@@ -171,7 +171,7 @@ DOOM transitions a killed demon into either an Articulated Figure (AF) ragdoll (
 
 Give every node in your `hands_combat` and locomotion subwebs direct, zero-delay edges into the `death` (`death`, `death_flying`, `falling_loop`), `falter` (`pain`), and `electrocute` (`idle`) subwebs without `sourceEndRelative`:
 
-```decl
+```decl decls/animweb/dark_knight.decl
 // Direct any-frame interrupt edge inside a combat or locomotion animWeb node
 edge {
     toState         "death"
@@ -227,7 +227,7 @@ To wire `entities/dark_knight.decl` into every SnapMap encounter surface, add th
 
 1. **Single-demon encounter (`decls/snapaiencounter/dark_knight.decl`):** Pick a unique authoring number for each demon in your mod starting at `524288` (`1 << 19`, above DOOM's stock spawn bits), such as `524288`, `1048576`, `2097152`:
 
-   ```decl
+   ```decl decls/snapaiencounter/dark_knight.decl
    {
        edit = {
            memberList = {
@@ -246,7 +246,7 @@ To wire `entities/dark_knight.decl` into every SnapMap encounter surface, add th
 
 2. **Placeable encounter entity (`entities/placeable_dark_knight.decl`):** Point an `idPlaceableSnapAIEncounter` at that single-demon encounter:
 
-   ```decl
+   ```decl entities/placeable_dark_knight.decl
    {
        class = "idPlaceableSnapAIEncounter";
        editorVars {
@@ -260,7 +260,7 @@ To wire `entities/dark_knight.decl` into every SnapMap encounter surface, add th
 
 3. **Encounter conductor row (`native/generated/decls/entitydef/ai/conductor/coop/snapmap_default.decl`):** Copy DOOM's full stock `snapmap_default.decl` from Studio's **Assets** tab into your mod under `native/generated/decls/entitydef/ai/conductor/coop/snapmap_default.decl` and append one `aiTypeList` row pairing your `standin`'s `SPAWN_AI_TYPE_*` flag with your demon's unique number (plus an optional `globalAIMods` row with `aiType = "524288";` so map-wide Health and Damage Modifiers apply):
 
-   ```decl
+   ```decl native/generated/decls/entitydef/ai/conductor/coop/snapmap_default.decl
    item[18] = {
        aiType = "SPAWN_AI_TYPE_HELL_KNIGHT 524288";
        entityDef = "entities/dark_knight";
@@ -700,7 +700,7 @@ During combat, the target controller holds its current opponent until a sensed h
 
 Shootable living wounds, carved hit spheres, exposed ribcage or mech wound kits, DOOM 2016 blood sprays and floor pools, physical flying gibs, and glowing ember wound edges require zero Lua. Define each shootable location in `decls/gorewounds/<name>.decl` with `type wound` and reference those wounds from your demon's `decls/gore/<demon>.decl` gore graph:
 
-```decl
+```decl decls/gorewounds/chest_wound.decl
 {
     type        wound
     kind        big
@@ -719,7 +719,7 @@ Shootable living wounds, carved hit spheres, exposed ribcage or mech wound kits,
 
 Pair your wound meshes with a Graphics SDK `type layered` body material in `materials/dark_knight/body.decl`. Setting `wounds yes` activates DOOM 2016's wound blood-mask look on the surface, while `burn` and `burnheat` char bleeding wound rims with flickering embers:
 
-```decl
+```decl materials/dark_knight/body.decl
 {
     type            layered
     wounds          yes
@@ -743,7 +743,7 @@ In 4-player SnapMap co-op, all AI combat brains execute authoritatively on the m
 
 If your demon adds local presentation that must run on every player's screen, place those listeners inside a `client` subtable on the class spec. Client callbacks use ordinary presentation hooks (`client.bind`, `spawn`, `think`, `damage`, `death`, `frame`) without requesting server movement authority:
 
-```lua
+```lua scripts/summoner_lord.lua
 SummonerLord:extend({
   client = {
     bind = function(def)

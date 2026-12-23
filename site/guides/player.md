@@ -476,7 +476,7 @@ When editing raw text on the **Declaration** subtab, keep three engine rules in 
 2. **Balanced braces inside `edit`:** Nested groups use `{ ... }` inside the outer `edit { ... }` block (`scale = { x = 2; y = 2; z = 2; }`). Unbalanced braces prevent the map from loading, and duplicate keys keep only the last copy.
 3. **Accurate `num` counts on lists:** Array blocks list `num` alongside `item[0]` through `item[num - 1]`. Always update `num` when adding or removing items so extra entries aren't dropped and missing entries don't crash Play:
 
-```decl
+```decl entities/monster_skull.decl
 renderModelInfo = {
     model = "models/snapmaps/props/hell/monster_skull_01.lwo";
     customMaterial = "textures/snapmaps/hotspots/ind_panels_steel";

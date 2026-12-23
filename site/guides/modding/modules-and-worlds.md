@@ -140,7 +140,7 @@ Place a plain-text declaration at `map-modules/<name>.decl` whose first statemen
 
 `source room` generates a clean, horizontally centered room `.bmodel` from `size { width, depth, height }` (with floor at `z = 0`), cuts exact `512 x 256` doorway openings into the perimeter walls, applies your chosen wall/floor `finish` material and optional Graphics SDK `type sky` ceiling material, and bakes collision, Sound BSP, 3-hull monster navmeshes, and ambient indirect lighting in milliseconds:
 
-```decl
+```decl map-modules/modern.decl
 {
     type module
     title "Modern Transfer Hall"
@@ -179,7 +179,7 @@ Place a plain-text declaration at `map-modules/<name>.decl` whose first statemen
 
 When you want doorways only on specific walls instead of all four sides, set `portals explicit` and add one `portal { ... }` block per doorway at the bottom-center point of an `east` (`+X`), `north` (`+Y`), `west` (`-X`), or `south` (`-Y`) boundary wall. Each opening reserves `512` units of wall width and `256` units of headroom:
 
-```decl
+```decl map-modules/connector.decl
 {
     type module
     title "East-West Connector"
@@ -203,7 +203,7 @@ When you want doorways only on specific walls instead of all four sides, set `po
 
 `source scene` builds a Blueprint module around any cooked `.bmodel` mesh—whether modeled from scratch in Blender and cooked via `bmodel.py`, cut from a Campaign level, or ported from another game. Point `model` (or `scene`) at `meshes/<name>.bmodel` (or place the palette mesh directly at `map-modules/palettes/mega_blessed/<name>.bmodel`). If your mesh connects to other rooms, cut the `512 x 256` doorway openings into the mesh geometry before exporting and declare matching `portal` blocks; for a standalone arena, set `portals none`:
 
-```decl
+```decl map-modules/foundry_arena.decl
 {
     type module
     title "Foundry Arena"
@@ -231,7 +231,7 @@ When you want doorways only on specific walls instead of all four sides, set `po
 
 `source stock` turns an entire installed DOOM 2016 Single-Player (`maps/game/sp/...`) or Multiplayer (`maps/game/mp/...`) map into a placeable SnapMap Blueprint module **without copying or uploading a single byte of retail geometry or textures**. Pass the map stem without an extension under `map` and set `portals none`:
 
-```decl
+```decl map-modules/basin.decl
 {
     type module
     title "Basin"
@@ -354,7 +354,7 @@ The embedded **World SDK** (`local world = require("world")`) solves this comple
 
 Start every module script in `scripts/<name>.lua` with `api = 1` and `owns("map-modules/<name>")`. That `owns(...)` directive binds the script directly to `map-modules/<name>.decl` so it runs (and uploads with published maps) **only** when a map actually places that room—even when `require("world")` registers `on.tick` and `on.modules_ready` listeners under the hood:
 
-```lua
+```lua scripts/modern.lua
 api = 1
 owns("map-modules/modern")
 

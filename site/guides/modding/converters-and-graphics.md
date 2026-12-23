@@ -311,7 +311,7 @@ Inside `properties { <prop_id> { ... } }`, both `[ ... ]` and `{ ... }` are acce
 
 Handle the node's pins in `scripts/arena_gate.lua` using `on.node_input` (where the node type matches its path under `entities/` without `.decl`):
 
-```lua
+```lua scripts/arena_gate.lua
 api = 1
 
 on.node_input("arena_gate", "check", function(node, activator, props)
@@ -353,7 +353,7 @@ Place a `.decl` file starting with `type speech` inside `audio/` or `sounds/` (f
 
 Play baked speech or any loose `.wav` file placed in `audio/` or `sounds/` through the client software PCM mixer in 2D or 3D space (see [Lua Engine API & Domain Kits](/guides/modding/api) for full `audio.*` options):
 
-```lua
+```lua scripts/announcer.lua
 audio.play_speech("announcer/gate_open", { volume = 1.0 })
 audio.play_wav("klaxon_short.wav", { position = physics.vec3(0, 0, 128), min_dist = 120, max_dist = 1400 })
 ```
@@ -558,7 +558,7 @@ Adds independent runtime color zones to a skinned virtual-texture model so one m
 }
 ```
 
-```lua
+```lua scripts/guard_armour.lua
 -- Recolour, tint, or pulse glow on any spawned entity handle at zero per-frame script cost:
 guard:recolour({ primary = { 0.8, 0.1, 0.1 }, secondary = { 0.15, 0.15, 0.18 }, seconds = 0.4 })
 guard:glow(0, 0.65, 1.0, 0.3, 0.25)
@@ -908,7 +908,7 @@ Click **Show property IDs** on any item under **Assets > Gameplay & Logic > Edit
 }
 ```
 
-```lua
+```lua scripts/hazard_settings.lua
 api = 1
 
 on.map_start(function()

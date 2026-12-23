@@ -1568,34 +1568,14 @@ body > main { flex: 1 0 auto; }
   font-size: 12px;
   line-height: 1.2;
 }
-.guide-doc .code-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-weight: 650;
-  letter-spacing: 0.02em;
-  color: var(--cb-accent);
-  white-space: nowrap;
-}
-.guide-doc .code-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--cb-accent);
-  flex: none;
-}
 .guide-doc .code-file {
-  color: var(--s-muted);
+  color: color-mix(in srgb, var(--s-text) 84%, var(--s-muted));
   font-family: var(--mono);
-  font-size: 11.5px;
+  font-size: 12px;
+  font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.guide-doc .code-file::before {
-  content: "\00b7";
-  margin-right: 8px;
-  opacity: 0.65;
 }
 .guide-doc .code-copy {
   margin-left: auto;

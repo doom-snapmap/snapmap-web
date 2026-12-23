@@ -14,7 +14,7 @@ Snapmap+ embeds a sandboxed **Lua 5.4** runtime directly inside DOOM (2016) on b
 - **`scripts/*.lua` (entry scripts):** Loaded in alphabetical order on the first Play tick before `on.map_start` fires. Every entry script begins with `api = 1`.
 - **`scripts/lib/*.lua` (shared helper libraries):** Loaded on demand via `require("name")` and cached once per mod VM. `require("name")` resolves both your mod's `scripts/lib/<name>.lua` files and the [15 embedded Domain Kits](#embedded-lua-domain-kits-require) compiled into Snapmap+.
 
-```lua
+```lua scripts/spark_crate.lua
 api = 1
 owns("entities/spark_crate")
 
@@ -184,7 +184,7 @@ High-level world interaction and placed-module controllers over per-instance Blu
 - **Physics, movers & event filters:** `world.impulse(ent, vec [, point])` (routes players to `ply:add_impulse` and rigid bodies to `e:apply_impulse`), `world.set_velocity(ent, vec)`, `world.set_angular_velocity(ent, vec)`, `world.ragdoll(ent)`, `world.activate(ent [, activator])`, `world.trigger(ent [, activator])`, `world.open(ent [, user])`, `world.close(ent [, user])`, `world.move_to(ent, pos [, duration_s, accel_s, decel_s])`, `world.set_visible(ent, visible)`, `world.on_activate(target, fn)`, and `world.on_touch(target, fn)`.
 - **Time, FX & environments:** `world.time_scale([scale])`, `world.slow_mo(scale [, duration_s [, opts]])` (returns a handle with `:stop([immediate])` and auto-restores after `duration_s`), `world.reset_time()`, `world.play_fx(target, where, ...)`, `world.stop_fx(target [, condition])`, `world.set_environment(name [, opts])`, `world.clear_environment()`, and `world.environment_area(name, corner_a, corner_b)`.
 
-```lua
+```lua scripts/heal_zone.lua
 api = 1
 local world = require("world")
 local heal_zone

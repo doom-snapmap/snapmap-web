@@ -116,7 +116,7 @@ Choosing `mods/<salt>/player_skins/doom3_marine` on a **Player Skin** node store
 
 Server-side scripts share the exact per-player skin selection used by the **Player Skin** logic node and replicate changes to co-op peers automatically. Call `player.skins()` to enumerate every stock and modded skin available in the active map, `ply:skin()` to read a player's active canonical key (or `nil` if gone), `ply:set_skin(key)` to switch outfits (accepting `"default"`, `"bare_hands"`, `"praetor"`, a full `"mods/<salt>/player_skins/<id>"`, or your own mod's `"<id>"` / `"player_skins/<id>"`), and `ply:reset_skin()` to restore stock Default Armor.
 
-```lua
+```lua scripts/suit_check.lua
 api = 1
 
 on.player_spawn("suit_check", function(ply)
@@ -584,7 +584,7 @@ Snapmap+ supports two isolated audio pipelines for weapon fire, mechanical foley
   </div>
 </div>
 
-```lua
+```lua scripts/heavy_rifle_audio.lua
 -- 1. Wwise event or sound shader decl (entity-attached or world-positioned):
 audio.post_event("play_heavy_rifle_bolt", ply)
 local handle = audio.play_at("heavy_rifle_bolt", muzzle_pos, { min_distance = 120, max_distance = 2400 })
@@ -791,7 +791,7 @@ Two additional registration calls let gameplay mods extend **every** active HUD 
 - **`hud.register_ability(id, provider)`:** Registers a local gadget or movement ability provider (`provider(ply, s)` returning `{ label, slot, progress, ready, active, icon, mode }` or `nil` while unavailable). Registered abilities appear automatically inside Default Praetor gadget cells and inside custom themes' `abilities` slot.
 - **`hud.register_overlay(id, { layer = "world" | "reticle", draw = fn(c, s, tokens) })`:** Draws additive indicators in either `"world"` (painted before theme slots, ideal for 3D markers using `c:world_to_screen`) or `"reticle"` (painted after the active crosshair, ideal for center-screen mechanic arcs). Both `Minimal` and `No HUD` omit overlays cleanly.
 
-```lua
+```lua scripts/dash_hud.lua
 local hud = require("hud")
 
 -- Shared across Default Praetor gadget cells and every custom Player HUD theme:
