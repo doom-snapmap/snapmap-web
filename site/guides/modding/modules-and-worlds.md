@@ -7,9 +7,13 @@ description: Building custom SnapMap Blueprint modules, zero-copy Campaign and M
 
 # Custom Modules & World Creation
 
-Every SnapMap level starts in Blueprint Mode as a layout of room modules. With Snapmap+, a mod can add brand-new rooms and entire standalone worlds directly to DOOM's Blueprint Toybox—ranging from 4-way modular corridors and custom Blender arenas to zero-copy DOOM 2016 Single-Player and Multiplayer levels and cross-game ports such as DOOM 3 deathmatch maps.
+Choose a connected room when players need to walk through a doorway into the next module. Choose a standalone world when a whole arena should move as one piece. Both appear in Blueprint, and both can have a script for each placed copy.
 
-Custom modules run through the exact same native `DynamicSnapMap` world pipeline as id Software's stock rooms. Snapmap+ compiles or validates the room's static collision (`BCM8`), floor snap hull, `'SND'` v11 Sound BSP, monster navigation meshes (`.baas_monster48`, `96`, and `128`), spherical-harmonics indirect lighting (`.ambientsh`), `BC6H` reflection probes, virtual textures, and `type sky` openings, while the Lua World SDK (`require("world")`) drives doors, elevators, rotating machinery, hazards, jump pads, and cross-world teleporters across every placed copy and orientation.
+| Starting point | What you save | How you check it |
+|---|---|---|
+| Dimensions, a scene model or a supported installed level | [A `type module` source](#authoring-modules-with-type-module) at `map-modules/<id>.decl` | Run **Refresh** in Studio to build it. |
+| Geometry you want to cook outside Studio | [A converted module](#building-a-room-with-modulepy) with a raw declaration, Blueprint card and companion files | Run `module.py --validate` on that pair, then **Refresh**. |
+| A stock reconstruction recipe from a world exporter | [The original `.source.json` record](#keeping-a-stock-room-recipe) beside its declaration | Keep both files with the source folder. |
 
 <div class="guide-cards">
   <div class="guide-card">
@@ -52,7 +56,7 @@ SnapMap modules fall into two architectural shapes depending on how players move
 
 ### Vanilla Maps Stay Vanilla & Per-Module Unit Slicing
 
-Installing a module pack never contaminates vanilla maps and never bundles unused worlds into a published level:
+Enable the pack in **Mods** to browse its rooms. The map acquires a dependency when you place a room.
 
 - **Zero map dependencies while browsing:** Opening Blueprint Add Mode, scrolling through **`*Custom`** or custom module tabs, and hovering 3D module previews leaves your map's dependency list untouched. A map records a dependency on a module only when you confirm placement onto the Blueprint grid, and removing the last placed copy removes that dependency automatically on save.
 - **Per-module unit slicing:** Multi-world Workshop packs (such as a showcase mod bundling four separate levels) slice each `map-modules/<key>.decl` into its own independent publishable unit—carrying only that module's `.bmodel`, `.bcm` collision, `.sbsp`, `.baas_monster*` navmeshes, `.ambientsh`, lightprobes, virtual-texture `.mega2` square, Wwise `.bnk`, and `owns("map-modules/<key>")` script. A map that places one arena never forces players to download the other three worlds in the pack.
@@ -71,9 +75,9 @@ Full-scale Campaign and Multiplayer levels with deep below-horizon vistas or tal
 
 ## Grouping & Placing Modules in the Editor
 
-Every valid module under `map-modules/` appears automatically in Blueprint Add Mode under the **`*Custom`** group at the end of the stock category bar. To organize your rooms into named Blueprint tabs with explicit sort order and titles, add a `"modules"` block beside `"tabs"` in `editor/toybox.json` using each module's extensionless `map-modules/<name>` path:
+After **Refresh**, rooms from an enabled pack appear under `*Custom` in Blueprint Add Mode unless assigned to another tab. To organize them, use their extensionless paths in the `modules` table in `editor/toybox.json`.
 
-```json
+```json editor/toybox.json
 {
   "tabs": {
     "custom_worlds": {
@@ -107,7 +111,7 @@ Every valid module under `map-modules/` appears automatically in Blueprint Add M
 
 Pair those keys with human-readable titles and descriptions in `editor/strings.json`:
 
-```json
+```json editor/strings.json
 {
   "worlds_tab": "Custom Worlds",
   "room_modern": "Modern",
@@ -132,9 +136,9 @@ You can also inspect and place custom modules straight from Snapmap+ Studio. Exp
 
 ## Authoring Modules with `type module`
 
-Place a plain-text declaration at `map-modules/<name>.decl` whose first statement is `type module`, then press **Refresh** in Studio's **Mods** tab. Snapmap+'s built-in C module compiler lowers your concise source into `idDeclSnapModule`, generates `idDeclSnapModuleInfo` and Blueprint schematic outlines (`_walls_floor.bmodel`, `_single_surface_walls.bmodel`, and `_wall_0..3.bmodel`), and compiles every omitted Play companion binary under `.build/`.
+Save the room you want to edit as `map-modules/<name>.decl`. The first field is `type module`. Run **Refresh** to compile the room, create its Blueprint card and outlines, and build missing companions under `.build/`. Keep editing the original declaration. You can rebuild the generated copies at any time.
 
-`type module` supports three geometry sources—`source room`, `source scene`, and `source stock`—depending on where your architecture comes from.
+Pick one source per room ID. A typed source awaiting its first **Refresh** has no cooked room and card for `module.py --validate` to check. If a converter already wrote a raw room for that ID, give the new source a different name.
 
 ### 1. Procedural Box Rooms (`source room`)
 
@@ -250,6 +254,14 @@ On **Refresh**, Snapmap+ resolves the level's `_combo/_world.bmodel`, `_combo/wo
   <figcaption><strong>Basin</strong> (<code>mp_basin</code>) running inside SnapMap Play via <code>source stock</code>: loose <code>.pages</code> virtual textures, ocean vista, lighting probes, and Wwise ambience resolved in place from DOOM's archives.</figcaption>
 </figure>
 
+### Keeping a stock room recipe
+
+A stock world exporter may save `map-modules/basin.source.json` beside `map-modules/basin.decl`. Keep the pair together. The declaration is the room you open in Blueprint. The sidecar tells the exporter how to reconstruct the room from the original level and verify the result. A simple handwritten `source stock` file needs no invented recipe.
+
+The sidecar contains one record with `source`, `recipe`, `resources` and `files`, including the expected file digests. If you have an older folder, keep its inline recipe or move the value of `module_sources.modules.basin` into the sidecar unchanged. Remove the old entry for that ID after moving it. Defining it twice causes a build error naming both files. Keep listing information in `mod.json`.
+
+**Refresh** tracks recipe changes and folder installs preserve the source. The game never loads the JSON as a room asset. Keep the recipe in backups even when clearing `.build/`.
+
 ### `type module` Fields Reference
 
 | Field / Block | Source Modes | Default | What It Controls |
@@ -275,9 +287,23 @@ On **Refresh**, Snapmap+ resolves the level's `_combo/_world.bmodel`, `_combo/wo
 
 ---
 
+## Building a room with `module.py`
+
+Use the [room converter](/guides/modding/converters-and-graphics#building-a-room-from-scene-geometry) when you want to assemble a complete room outside Studio. Here `room.obj` is already Z-up and measured in DOOM units. Keep it outside the mod. For a source measured in meters, use the appropriate import scale instead of `--scale 1`.
+
+```powershell
+$mod = "$env:LOCALAPPDATA\snapmap-plus\mods\outpost-kit"
+py module.py room.obj $mod --name hall --z-up --scale 1
+py module.py --validate $mod --name hall
+```
+
+This writes a raw `map-modules/hall.decl` paired with `decls/snapmoduleinfo/hall.decl`, the render model at `map-modules/palettes/mega_blessed/hall.bmodel` and the room files under `map-modules/hall/`. The validator reads the cooked pair. Keep those files with the mod when you move it. Never replace the raw declaration with a `type module` block under the same name.
+
+Click **Refresh**, check **Enabled**, then place the room in Blueprint. Walk the floor and walls, listen across a doorway and check that monsters can reach you. The converter's default has no portals. For a connected room, use its portal options and test each join.
+
 ## Compiled Engine Companions & Full-Fidelity Cross-Game Worlds
 
-Under the hood, DOOM 2016 requires both a **5-file Blueprint admission set** in the editor and a **Play-time world companion set** when `DynamicSnapMap` merges placed rooms into a playable level. You can let `type module` compile every companion automatically under `.build/`, or pre-bake rich multi-room binaries (such as full-level Sound BSPs with acoustic door portals, multi-sample `.ambientsh` light fields, `BC6H` reflection cubemaps, and `virtual-textures/*.mega2` boards) alongside `map-modules/<key>.decl`:
+The following example shows a larger, pre-cooked mod built around `d3dm1`. A typed box room needs only its source declaration. Additional files here illustrate options for imported worlds.
 
 ```tree
 %LOCALAPPDATA%\snapmap-plus\mods\custom-worlds\
@@ -289,7 +315,7 @@ Under the hood, DOOM 2016 requires both a **5-file Blueprint admission set** in 
     snapmoduleinfo\
       d3dm1.decl                         (Blueprint card, bounds, floors, walls, portal defaults)
   map-modules\
-    d3dm1.decl                           (type module source or compiled idDeclSnapModule)
+    d3dm1.decl                           (raw idDeclSnapModule)
     palettes\
       mega_blessed\
         d3dm1.bmodel                     (Static world render geometry)
@@ -348,11 +374,11 @@ Under the hood, DOOM 2016 requires both a **5-file Blueprint admission set** in 
 
 A mapper can place **multiple copies** of your custom room in the same Blueprint layout, rotate any copy by `0`, `90`, `180`, or `270` degrees, and **mirror** it with <kbd>F</kbd> (orientations `0..7`). Hard-coding global `{ x, y, z }` coordinates in a map-wide script would break as soon as a room is moved, rotated, mirrored, or placed twice.
 
-The embedded **World SDK** (`local world = require("world")`) solves this completely. You author every coordinate, offset, rotation axis, bounding box, and entity name **once in the module's own local space**, bind a room controller with `world.register_module`, and Snapmap+ instantiates an isolated, orientation-aware, 4-player co-op-replicated controller for every placed copy of that module automatically.
+Define positions in the room's local coordinates. `world.register_module` creates a controller for each copy. Use `room.state` for each lift, door or timer so one copy cannot operate the other.
 
 ### Per-Module Script Ownership (`owns`) & Room Lifecycle
 
-Start every module script in `scripts/<name>.lua` with `api = 1` and `owns("map-modules/<name>")`. That `owns(...)` directive binds the script directly to `map-modules/<name>.decl` so it runs (and uploads with published maps) **only** when a map actually places that room—even when `require("world")` registers `on.tick` and `on.modules_ready` listeners under the hood:
+Put `api = 1` and `owns("map-modules/modern")` at the start of `scripts/modern.lua`. The owner selects the entry for that room. The separate `world.register_module("modern", ...)` call installs callbacks for each placement at runtime. Keep the literal owner even if you later move registration into a helper.
 
 ```lua scripts/modern.lua
 api = 1
@@ -428,6 +454,8 @@ world.register_module("modern", {
   end,
 })
 ```
+
+Test two copies, with the second rotated or mirrored. Enter the first room and verify that only its lift moves. Repeat in the other copy. End Play and start again to check that the lifts reset and each trigger fires once. Remove the last copy, review **Map > Installed Mods**, and confirm that this room's script is gone.
 
 ### Room Frame Transforms, Entity Lookup & Lockdown Methods
 

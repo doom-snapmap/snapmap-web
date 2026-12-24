@@ -7,37 +7,19 @@ description: Understanding stock Campaign assets vs. mods, the Level 1-3 Snapmap
 
 # Making Mods for Snapmap+
 
-A Snapmap+ mod is a plain folder inside `%LOCALAPPDATA%\snapmap-plus\mods\` containing a short `mod.json` descriptor and subfolders named after the content you add. You write readable text declarations, drop in converted models or sounds, and click **Refresh** in Snapmap+ Studio to hot-reload your changes straight into DOOM's running SnapMap editor. Snapmap+ handles binary identity salts, Vulkan and OpenGL shader binding, dependency slicing, and map isolation automatically underneath.
+Start with a crate you can place in a test room. You'll need two files in `%LOCALAPPDATA%\snapmap-plus\mods\outpost-kit\`. One describes the pack and the other describes the crate. Snapmap+ builds the Toybox tile, uses the game's model and adds the crate to a map when you place it.
 
-The authoring surface scales across three clear levels so you only learn what your project actually needs. You can ship a pack of custom props, lights, water volumes, or Campaign level cutouts with zero scripting, then move up to converted 3D assets, custom weapons, player skins, and Lua AI demons whenever you are ready. Beginners never touch C++, memory addresses, or raw engine internals at any tier. If you just want to play modded community maps or subscribe to existing packs, start with the [Player Guide](/guides/player) and the [Mod Workshop](/workshop).
+[Build the example crate](#level-1-walkthrough-building-a-simple-props-mod) or use the table to find your next step.
 
 ## The 3-Level Mod Hierarchy
 
-Every Snapmap+ mod uses the same folder layout and Workshop pipeline, regardless of how simple or ambitious it is. Pick the level that matches what you want to build today, and add higher-level files to the same mod folder later as your ideas grow.
+You can mix all three levels in one folder. Add a script only when you need behavior beyond the declaration.
 
-<div class="guide-cards">
-  <div class="guide-card">
-    <span class="guide-level-pill is-lvl1">Level 1</span>
-    <h4>Zero-Lua World Tiles, Cutouts &amp; Editor Tweaks</h4>
-    <p>Build placeable props, dynamic lights, doors, hazards, triggers, water and gravity volumes, FX emitters, pickups, Blocking Volume skyboxes, <strong>3D World Explorer</strong> level cutouts (<strong>Create Toybox entry</strong>), and custom Toybox tabs or Inspector sheets. Zero Lua required.</p>
-  </div>
-  <div class="guide-card">
-    <span class="guide-level-pill is-lvl2">Level 2</span>
-    <h4>Custom Assets, Modules, Weapons, Skins, HUDs &amp; Graphics</h4>
-    <p>Import external 3D models, PBR materials, animations, Toybox icons, and audio via <code>snapmap-converters</code>; build custom Blueprint rooms and Campaign/Multiplayer map worlds with <code>type module</code>; or declare <code>type weapon</code> families, <code>"player_skins"</code>, <code>"player_huds"</code>, <code>"crosshairs"</code>, and <code>"fonts"</code> (<code>.ttf</code>, <code>.otf</code>, or bitmap <code>.json</code>) in <code>mod.json</code>, multi-pin <code>type logic_node</code> bricks, baked <code>type speech</code> lines, and Graphics SDK materials. Continue on <a href="/guides/modding/weapons-and-skins">Weapons, Skins &amp; HUDs</a>, <a href="/guides/modding/modules-and-worlds">Custom Modules &amp; Worlds</a>, and <a href="/guides/modding/converters-and-graphics">Converters &amp; Graphics</a>.</p>
-  </div>
-  <div class="guide-card">
-    <span class="guide-level-pill is-lvl3">Level 3</span>
-    <h4>Lua Gameplay, HUD Themes, Demons &amp; Interactive Worlds</h4>
-    <p>Write map-isolated Lua 5.4 scripts (<code>api = 1</code>) over <strong>783 Engine API calls across 13 modules</strong> and <strong>15 embedded Domain Kits</strong> to drive custom weapon reloads, <code>weapon.tractor_beam</code>, full HUD themes (<code>hud.register_theme</code>), universal weapon telemetry (<code>hud.publish_weapon</code>), <code>type enemy</code> combat parents with shootable gore and glory kills, per-room <code>world.register_module</code> movers, doors, lifts, jump pads, and teleporters, and 4-player co-op networking. Continue on <a href="/guides/modding/demons">Custom Demons &amp; AI</a>, <a href="/guides/modding/modules-and-worlds">Custom Modules &amp; Worlds</a>, and <a href="/guides/modding/api">Lua Engine API &amp; Kits</a>.</p>
-  </div>
-</div>
-
-| Level | Files You Write | What You Can Build | Where to Learn It |
-|---|---|---|---|
-| <span class="guide-level-pill is-lvl1">Level 1</span> | `mod.json`, `entities/*.decl` (`type prop` through `type hazard`), `editor/toybox.json`, `editor/strings.json`, and **3D World Explorer** cutouts | Placeable props, colored shadow-casting lights, locked doors, toggleable hazards, triggers, swimmable water and low-gravity volumes, FX emitters, item spawners, Blocking Volume skyboxes, Campaign geometry cutouts, and Toybox tabs or property sheets | Right here ([Level 1 Walkthrough](#level-1-walkthrough-building-a-simple-props-mod)) |
-| <span class="guide-level-pill is-lvl2">Level 2</span> | Converted `meshes/`, `collision/`, `animations/`, `materials/`, `images/`, `sounds/`, `audio/`, and `fonts/`; `map-modules/*.decl` (`type module`); `type weapon` and `type logic_node` decls; `"player_skins"`, `"player_huds"`, `"crosshairs"`, and `"fonts"` (`.ttf`, `.otf`, or bitmap `.json`) in `mod.json`; `type speech` decls; Graphics SDK `type layered`, `type particle`, `type sky`, `type effect`, `type environment`, and `type wound` decls | Custom Blender/OBJ/GLB props and skeletal rigs, custom Blueprint room modules and zero-copy Campaign/Multiplayer map worlds (`type module`), declarative `type weapon` families and pickups, first- and third-person `"player_skins"` outfits for **`*Custom` > `Player Skin`**, mod-supplied HUD themes, crosshairs, and compiled fonts for **`*Custom` > `Player HUD`**, custom SnapMap logic nodes with typed **Properties** editors, baked voice lines, PBR multilayer materials, custom skyboxes, particles, effects, and level environments | [Weapons, Skins & HUDs](/guides/modding/weapons-and-skins), [Custom Modules & Worlds](/guides/modding/modules-and-worlds), and [Converters & Graphics](/guides/modding/converters-and-graphics) |
-| <span class="guide-level-pill is-lvl3">Level 3</span> | `scripts/*.lua` and `scripts/lib/*.lua` (`api = 1`), `entities/*.decl` (`type enemy`), plus any Level 1 or Level 2 files | Scripted map mechanics over **783 Engine API calls across 13 modules** and **15 embedded Domain Kits**: custom weapons and gravity-gun capture (`require("weapon")`, `weapon.tractor_beam`), full HUD themes (`hud.register_theme`), universal weapon telemetry (`hud.publish_weapon`), custom ability cells (`hud.register_ability`), spatial/reticle overlays (`hud.register_overlay`), and scoped `hud.weapon_hud` cards (`require("hud")`), `type enemy` combat parents with melee, hitscan bullets, and ballistic arcs alongside shootable gore, glory kills, and boss phases (`require("enemy")`), orientation-aware placed-room mechanisms, doors, elevators, jump pads, and teleporters (`require("world")`), third-person actions (`require("player")`), spatial sweeps (`require("combat")`), and 4-player co-op (`server` / `client` / `shared` realms + `net.*`) | [Custom Demons & AI](/guides/modding/demons), [Custom Modules & Worlds](/guides/modding/modules-and-worlds), [Weapons, Skins & HUDs](/guides/modding/weapons-and-skins), and [Lua Engine API & Kits](/guides/modding/api) |
+| Level | What you want to make | Where to start |
+|---|---|---|
+| Level 1 | A prop, light, trigger, volume or door with stock assets | [A typed declaration in `entities/`](#level-1-walkthrough-building-a-simple-props-mod) |
+| Level 2 | An imported model, weapon, player outfit, HUD, room or world | [Converters & Graphics](/guides/modding/converters-and-graphics), [Weapons, Skins & HUDs](/guides/modding/weapons-and-skins) and [Modules & Worlds](/guides/modding/modules-and-worlds) |
+| Level 3 | A demon with a custom attack, a reload controller or a room that responds to players | [Custom Demons & AI](/guides/modding/demons) and [Lua Engine API & Kits](/guides/modding/api) cover Lua 5.4, 15 kits, 694 calls and 90 hooks across 13 modules. |
 
 ---
 
@@ -93,52 +75,61 @@ Create a dedicated mod folder under `%LOCALAPPDATA%\snapmap-plus\mods\<your-mod>
 
 ## Anatomy of a Mod Folder & How Slicing Works
 
-Every mod starts as a folder inside `%LOCALAPPDATA%\snapmap-plus\mods\` with a UTF-8 `mod.json` file at its root and only the subfolders your mod actually uses. You name files according to the subfolder they sit in, and reference them by those exact relative paths across declarations and scripts.
+Open **Mods**, select a local pack under **YOUR MODS** and choose **Open folder**. If you're starting from scratch, create a folder under `%LOCALAPPDATA%\snapmap-plus\mods\`. Start with `mod.json` and one declaration. This larger example shows where to put the pieces as your pack grows.
 
 ```tree
-%LOCALAPPDATA%\snapmap-plus\mods\uac-cargo-props\
+outpost-kit/
   mod.json
-  editor\
-    toybox.json
-    strings.json
-  entities\
-    glowing_crate.decl
-    panel.decl
-  meshes\
-    panel.bmodel
-  materials\
-    panel.decl
-    icons\
-      panel.decl
-  images\
-    panel.bimage
-    icons\
-      panel.bimage
-  .build\
-    manifest.json        (generated automatically on Refresh)
+  entities/
+    example_crate.decl
+    guard.decl
+    rifle.decl
+  player/
+    skins/marine.decl
+    huds/visor.decl
+    crosshairs/ring.decl
+  scripts/
+    guard.lua
+    huds/visor.lua
+    lib/helpers.lua
+  map-modules/
+    hall.decl
+    foundry.decl
+    foundry.source.json
+  meshes/
+  animations/
+  materials/
+  images/
+  gameplay/requirements.json
+  .build/                    (generated on Refresh)
 ```
 
-Your authored `mod.json` stays short and human-readable, carrying `"name"`, `"description"`, and `"author"` (plus optional `"player_skins"`, `"player_huds"`, `"crosshairs"`, `"fonts"`, or `"requirements"` blocks when a mod needs them). You can keep a folder name on disk like `uac-cargo-props` independent of the display title shown in Studio and on the Workshop:
+Use UTF-8 for the listing. Give your pack a name and add a description, author and tags when you're ready to share it.
 
-```json
+```json mod.json
 {
-  "name": "UAC Cargo Props",
-  "description": "Industrial crates, wall panels, and hazard fixtures.",
-  "author": "Your Name"
+  "name": "Outpost Kit",
+  "description": "Crates and lights for an abandoned outpost.",
+  "author": "Your Name",
+  "tags": ["props", "lights"]
 }
 ```
 
-<div class="guide-callout is-warn">
-  <p><strong>Never write a manual version number or salt ID in <code>mod.json</code>:</strong> The first time Snapmap+ scans your folder, it stamps <code>"snapmap-plus": { "format": 2, "salt": "..." }</code> into <code>mod.json</code> and generates <code>.build/manifest.json</code> automatically. Leave the <code>"snapmap-plus"</code> block intact so future updates keep the same permanent identity, and omit <code>.build/</code> from Git commits and shared <code>.zip</code> archives.</p>
-</div>
+Press **Refresh** to let Snapmap+ add the permanent `snapmap-plus` identity. Keep that block when editing an existing listing. Converters use its eight-character salt to keep your assets separate from other mods. Run them against the same folder. You never need to type the salt into a declaration.
+
+Back up your source files, including any `.source.json` room recipes. You can delete `.build/` and run **Refresh** to regenerate it. Older mods with inline catalogs and requirements still work. If you move a definition to its own file, remove the matching inline entry.
 
 ### Top-Level Mod Folders
 
-Place every asset inside the top-level folder reserved for its kind. Loose documentation files beside `mod.json` (such as `README.md`) and folders starting with `.` (`.build/`, `.git/`, `.archived-meshes/`) are ignored safely. Any file placed inside an unrecognized top-level folder such as `assets/` or `game/` stops the build immediately with an exact one-sentence fix telling you where to move or delete it.
+Create only the folders your mod needs. Keep Blender projects, source images and converter programs outside the mod. Put their game-ready output in the matching folder below.
 
 | Folder | What Goes Inside | Engine Type |
 |---|---|---|
 | `entities/` | Entity definitions (`.decl`), including Level 1-3 archetypes (`type prop`..`type hazard`, `type weapon`, `type logic_node`, `type enemy`) | `entityDef` |
+| `player/skins/` | One `type player_skin` file for each outfit | Player Skin selection |
+| `player/huds/` and `player/crosshairs/` | One `type hud` or `type crosshair` per choice, with an optional crosshair script or material | Player HUD selection |
+| `gameplay/requirements.json` | [Console settings and commands](/guides/modding/converters-and-graphics#gameplay-requirements) your mod needs when active | Gameplay requirements |
+| `gameplay/carriers.json` | For packs with prebuilt declarations, keep the original `hands_subwebs`, `attachment_tags`, `animation_events`, `fonts`, `companions` or `scenes` entries together in one JSON object. Keep the paths and order when moving them out of `mod.json`. | Explicit registrations |
 | `meshes/` | Static meshes (`.bmodel`), rigged models (`<name>.md6.decl`, `.bmd6model`, `.bmd6skl`), breakables (`.dmodel`), and particle meshes (`.pmodel`) | `md6Def`, `model` |
 | `collision/` | Collision hulls (`.bcm` and companion `.bmodel`) for articulated figures and extracted world cutouts | `model` |
 | `animations/` | Skeletal animation clips (`.bmd6anim`) | `anim` |
@@ -152,16 +143,16 @@ Place every asset inside the top-level folder reserved for its kind. Loose docum
 | `sounds/` | Sound declarations (`.decl`), Wwise banks (`.bnk` placed directly in `sounds/`), and plain `.wav` cues | `sound` |
 | `audio/` | Plain `.wav` files played by Lua scripts and `type speech` text-to-speech declarations baked to `.wav` on **Refresh** | Script audio |
 | `fonts/` | Custom HUD fonts: TrueType (`.ttf`) and OpenType (`.otf`) faces compiled into glyph atlases automatically on **Refresh**, plus pre-baked `.json` bitmap atlases | HUD font |
-| `scripts/` | Entry Lua 5.4 scripts (`scripts/*.lua`) and reusable modules (`scripts/lib/*.lua` loaded via `require`) | Lua runtime |
+| `scripts/` | Lua entries, `huds/` and `crosshairs/` scripts selected by catalog files, and `lib/` modules loaded with `require` | Lua runtime |
 | `movies/` | Cooked Flash/Scaleform UI movies (`.bswf`) and companion atlases | `swf` |
-| `map-modules/` | Custom SnapMap Blueprint modules and standalone worlds (`type module` sources or raw `snapModule` declarations, plus generated `.build/` collision, sound BSP, monster AAS navmeshes, and ambient lighting) | `snapModule` |
+| `map-modules/` | A `type module` room source or a converted room with its companions. Keep stock reconstruction records beside their declarations as `<id>.source.json`. | `snapModule` |
 | `editor/` | Toybox tabs and tiles (`toybox.json`), property sheets, editor/map settings, and localized text (`strings.json`) | SnapMap editor |
 | `decls/<kind>/` | Other engine declarations grouped by kind, such as `decls/damage/`, `decls/projectile/`, `decls/breakable/`, or `decls/propitem/` | Any `<kind>` decl |
 | `native/` | Modified copies of DOOM's own files stored at DOOM's exact path (such as `native/generated/decls/entitydef/player/coop.decl`) | Stock override |
 
 ### The One Naming Rule
 
-Every path across your entire mod follows one rule: **any name that begins with one of your mod's top-level folders belongs to your mod, and every other name belongs to DOOM.** You never type your mod's salt ID into declarations, JSON files, or Lua scripts, because Snapmap+ namespaces your mod's paths automatically at build time.
+Write your own asset references from the mod root, with forward slashes. The builder translates them into the game's names. Keep filenames stable after publishing. A mapping to `entities/guard` will no longer find a file moved to `entities/knights/guard.decl`.
 
 - **Declarations and JSON:** Omit `.decl` when referencing declarations (`entities/panel`, `materials/panel`, `effects/crate_sparks`, `decls/damage/shock`), keep `.bmodel` on static meshes (`meshes/panel.bmodel`), and write `.tga` when referencing a cooked `images/*.bimage` file inside a material (`images/panel.tga`). Stock DOOM paths like `models/monsters/imp/imp_skin` or `textures/snapmaps/hotspots/ind_panels_steel` resolve straight from the game.
 - **Disambiguating stock `effects/` and `particles/`:** Stock DOOM contains 452 `effects/` declarations and 1 `particles/` declaration that start with the same word as a mod folder. Prefix those stock names with `native:` in declarations (`native:effects/explosion`), or wrap stock asset paths with `native("...")` in Lua scripts (where mod-owned calls take short folderless names like `render.play_effect("crate_sparks", pos)`).
@@ -169,57 +160,53 @@ Every path across your entire mod follows one rule: **any name that begins with 
 
 ### How Maps Slice Your Mod Automatically
 
-Placing a single prop or demon from a large Workshop pack never forces players to download the entire pack. When a mapper saves, exports, or publishes a map, Snapmap+ walks the exact dependency graph of what the map uses and slices out minimal, content-addressed units.
+The **Enabled** switch in **YOUR MODS** and **WORKSHOP MODS** controls which packs are available in the editor. The switch is local to your PC. It leaves `mod.json` and Workshop files unchanged. Studio explains why it can't disable a pack that the open map or its undo history uses. Close that map before switching the pack off if you want to keep its contents intact.
 
-| What Your Mod Offers | How a Mapper Uses It | What Travels with the Published Map |
+An enabled pack can contain a hundred objects. A map that uses one gets that object, its dependencies and any required shared files. This group of files is called a unit.
+
+| What your mod offers | How a mapper uses it | What travels with the map |
 |---|---|---|
-| **Toybox tiles, room modules, or encounter demons** | Place an item from the Toybox, drop a room in Blueprint, or assign a mod asset in **Entity State**. | Only the placed objects or assets, every file they depend on (models, materials, virtual-texture squares, sound banks, bound scripts), and the mod's shared support. Removing the last placed item removes the mod from the map automatically. |
-| **Player skins (`"player_skins"` in `mod.json`)** | Choose the skin on a **`*Custom` > `Player Skin`** node, or call `ply:set_skin("<id>")` in Lua. | Only the chosen skin's first- and third-person models and their dependencies, without needing **Use in this map**. |
-| **Player HUD themes, crosshairs, and fonts (`"player_huds"`, `"crosshairs"`, `"fonts"` in `mod.json`)** | Choose a theme, crosshair, or font on a **`*Custom` > `Player HUD`** node. | Only that theme script, crosshair material, or compiled font atlas (and its dependencies), without needing **Use in this map**. |
-| **Whole-map gameplay mods (nothing to place)** | Click **Use in this map** on the mod's **Overview** pane (or run `sh_mods map add "<folder>"`). | All whole-map gameplay changes, scripts, CVars, and `native/` rule edits until **Remove from map** is clicked. |
-| **Editor-only tweaks (`editor/` palette or sheet changes)** | Leave the mod installed on your PC. | **Nothing.** The **Mods** tab labels it **Not used by maps**, and saved maps stay 100% vanilla. |
+| Prop, weapon, demon or logic node | Place the Toybox item. | Its declarations, models, sounds, bound scripts and other dependencies. |
+| Room or world | Place the module in Blueprint. | The selected room and its companion files. |
+| Player outfits | Choose a skin on a `*Custom` > **Player Skin** node. | The models and assets for that outfit. |
+| HUDs, crosshairs and fonts | Pick entries on a `*Custom` > **Player HUD** node. | The selected entries, scripts and assets. |
+| A gameplay rule with no placeable items | Choose **Apply to map** in **Overview**. | The rule and its required changes until you choose **Remove from map**. |
+| Local menu or property-sheet tweaks in `editor/` | Leave the pack enabled. | Nothing. Studio labels these **Not used by maps**. |
 
-Lua scripts and `native/` overrides follow the same per-map isolation rules. Keep two slicing principles in mind when adding code or stock declaration edits to a mod:
+For a script that belongs to this crate, put `owns("entities/example_crate")` below `api = 1`. Declare computed dependencies explicitly with `uses("audio/impact.wav")`. A script without a clear owner can run as shared behavior. See [script ownership](/guides/modding/api#script-ownership).
 
-- **Script ownership (`owns` and `uses`):** Snapmap+ automatically scans string literals and binding calls (such as `enemy.bind`) in `scripts/*.lua`. Add `owns("entities/crate")` or `owns("map-modules/arena")` at the top of an entry script so it travels only when a map places that object or Blueprint room (unowned scripts with map-wide hooks like `on.map_start` travel in shared support). If your script builds asset paths dynamically at runtime (for example `"effects/spark_" .. tier`), declare the prefix once with `uses("effects/spark_")` so every file under that prefix is sliced into the map.
-- **Support vs. Rule edits in `native/`:** When you place a modified DOOM declaration under `native/`, the builder diffs your file field-by-field against DOOM's stock file. Appending entries under your own mod's namespace (such as adding a custom demon's encounter row to `snapmap_default.decl`) acts as **Support** and travels automatically with placed objects, whereas modifying or deleting stock DOOM fields (such as changing `player/coop.decl` starting inventory) acts as a gameplay **Rule** that requires explicit **Use in this map** opt-in on whole-map mods. Always copy the **entire** stock `.decl` file into `native/` (via **Copy > Copy mod override** in **Assets**) and edit only your target fields; any field omitted from a partial copy is deleted from DOOM's declaration in maps using your mod!
+For an advanced stock override, use **Assets > Copy > Copy mod override** to start with the complete file under `native/`. An omitted field can delete a stock value. Additions supporting a placed item travel with that item. A pack that only changes a global rule, such as starting inventory, needs **Apply to map**.
 
 ---
 
 ## Level 1 Walkthrough: Building a Simple Props Mod
 
-Level 1 mods turn concise declarations and converted meshes into ready-to-place Toybox tiles without writing Lua. You can build your folder by hand in File Explorer, or press <kbd>~</kbd> in DOOM and run `sh_mods new "spark-crate"` to scaffold a working starter mod under `%LOCALAPPDATA%\snapmap-plus\mods\` complete with an example crate and an `on.damage` spark script.
+### Recipe A: A Crate, a Light and a Pool
 
-### Recipe A: Zero-Binary Prop, Light, or Water Volume
+Create `outpost-kit\mod.json` using the [listing above](#anatomy-of-a-mod-folder-how-slicing-works). In the same folder, save the following as `entities\example_crate.decl`. If you started with the example crate, open that file in **Mods > Files** and edit it in place.
 
-Snapmap+'s Level 1 Archetype Compiler lets you write a 7-to-10-line file in `entities/*.decl` that compiles into both a validated DOOM `entityDef` and a native SnapMap Toybox tile on **Refresh**. Because these examples reuse DOOM's shipped meshes, materials, and liquid physics, your mod needs zero binary files and zero `editor/toybox.json` boilerplate.
-
-1. Create `%LOCALAPPDATA%\snapmap-plus\mods\outpost-kit\mod.json`:
-
-```json
-{
-  "name": "Outpost Kit",
-  "description": "Zero-binary props, dynamic lights, and swimmable hazard pools.",
-  "author": "Your Name"
-}
-```
-
-2. Add a reskinned, ember-emitting crate at `entities/glowing_crate.decl`:
-
-```decl entities/glowing_crate.decl
+```decl entities/example_crate.decl
 {
     type prop
-    name "Glowing Crate"
-    description "Reinforced supply crate with steel panelling and ambient embers."
-    model "models/snapmaps/props/new/crate01.lwo"
-    material "textures/snapmaps/hotspots/ind_panels_steel"
-    scale { 1.25, 1.25, 1.25 }
+    name "Example crate"
+    description "A solid crate you can place in your map."
+    category "Examples"
+    model native("models/snapmaps/props/new/crate01.lwo")
+    icon native("textures/guis/snapmaps/entity_icons/prop/crate01")
     collision yes
-    fx "fx/snapmaps/fx/ambient_embers_fire"
+    edit {
+        dynamicObstacle = true;
+    }
 }
 ```
 
-3. Add a shadow-casting dynamic point light at `entities/torch_light.decl`:
+1. Click **Refresh**. Under **YOUR MODS**, check that **Outpost Kit** is **Enabled**. In **Overview**, find **Example crate** in the Toybox items.
+2. In a test room, enter Object Mode and choose **Create**. Place **Example crate** from **Examples**. In **Play**, walk into the crate to check its collision.
+3. In **Files**, open `entities/example_crate.decl` in your editor, change its display name and save. Click **Refresh** and look for the new label. Keep the filename so existing placements still refer to the same object.
+
+The game supplies both paths wrapped in `native(...)`. The compiler uses the name, description, category and icon to make the tile. The `edit` block sets an extra engine property. There's no separate tile file or Lua entry to maintain.
+
+Add a warm light to the same folder for a second tile.
 
 ```decl entities/torch_light.decl
 {
@@ -233,7 +220,7 @@ Snapmap+'s Level 1 Archetype Compiler lets you write a 7-to-10-line file in `ent
 }
 ```
 
-4. Add a swimmable low-gravity liquid pool at `entities/acid_pool.decl`:
+For a swimmable pool, add a third file.
 
 ```decl entities/acid_pool.decl
 {
@@ -246,9 +233,9 @@ Snapmap+'s Level 1 Archetype Compiler lets you write a 7-to-10-line file in `ent
 }
 ```
 
-5. Switch to Studio's **Mods** tab and click **Refresh**. Open DOOM's Object Mode **Create** menu to place **Glowing Crate**, **Torch Light**, and **Acid Pool** straight from the Toybox with live 3D previews.
+Press **Refresh** and place just the light beside the crate. In **Map > Installed Mods**, check that the map uses both objects and leaves **Acid Pool** out. Check the download size and **Who can play it** before publishing the map.
 
-All nine Level 1 archetypes share optional Toybox metadata fields (`name` or `label`, `description`, `category`, `icon`, and `toybox yes` or `toybox no`). You can also include an optional `edit { ... }` block inside any archetype file to deep-merge raw DOOM `entityDef` properties on top of the compiled fields:
+Use this table to choose a type for the next object. A typed object can provide its own Toybox information. Set `toybox no` for a helper you don't want people to place.
 
 | Archetype (`entities/*.decl`) | Compiled DOOM Class | Key Fields |
 |---|---|---|
@@ -268,7 +255,7 @@ When you want to bring your own UV-mapped `.obj` mesh, texture, and custom Toybo
 
 1. Create `%LOCALAPPDATA%\snapmap-plus\mods\wall-panel\mod.json`, then open Studio's **Mods** tab and click **Refresh** once. That initial **Refresh** writes `snapmap-plus.salt` into `mod.json` so the binary converters can embed your mod's permanent namespace inside `.bmodel` files:
 
-```json
+```json mod.json
 {
   "name": "Wall Panel Props",
   "description": "Custom architectural wall panels from Blender.",
@@ -286,25 +273,27 @@ py bmodel.py panel.obj $mod --material materials/panel
 py icon.py panel_icon.png $mod --name panel
 ```
 
-3. Create `entities/panel.decl` pointing to `meshes/panel.bmodel` with automatic collision:
+3. Give the panel its model, collision and icon.
 
 ```decl entities/panel.decl
 {
-    class = "idProp_Coop";
-    edit = {
-        renderModelInfo = {
-            model = "meshes/panel.bmodel";
-        }
-        clipModelInfo = {
-            type = "CLIPMODEL_AUTO";
-        }
-    }
+    type prop
+    name "Wall Panel"
+    description "A metal panel for corridor walls."
+    category "My Props"
+    model "meshes/panel.bmodel"
+    icon "materials/icons/panel"
+    collision yes
 }
 ```
 
-4. Save `editor/toybox.json` to place **Wall Panel** inside its own custom **My Props** Toybox tab with your cooked `materials/icons/panel` thumbnail:
+4. Click **Refresh**, place the panel, and test its scale, lighting and collision in Play.
 
-```json
+### Optional custom tab and translations
+
+A separate tab is useful if you have many related props. To try it, add `toybox no` to the panel above so you get just the hand-authored tile. Then define the tab and tile together.
+
+```json editor/toybox.json
 {
   "tabs": {
     "panel_props": { "title": "panel_tab" }
@@ -322,9 +311,9 @@ py icon.py panel_icon.png $mod --name panel
 }
 ```
 
-5. Save `editor/strings.json` with the matching display text keys referenced by `editor/toybox.json`:
+Give the three keys their display text.
 
-```json
+```json editor/strings.json
 {
   "panel_tab": "My Props",
   "panel_name": "Wall Panel",
@@ -332,7 +321,7 @@ py icon.py panel_icon.png $mod --name panel
 }
 ```
 
-6. Check that your folder holds `mod.json`, `editor/`, `entities/`, `meshes/`, `materials/`, and `images/`, then click **Refresh** in Studio's **Mods** tab. Open DOOM's Toybox, pick **My Props > Wall Panel**, and test scale, lighting, and collision in Object Mode and Play.
+Click **Refresh**. Open the Toybox and choose **My Props > Wall Panel**.
 
 <div class="guide-callout is-note">
   <p><strong>Adding Blocking Volume skyboxes or custom Inspector switches:</strong> Your <code>editor/toybox.json</code> file can declare <code>"blocking_materials"</code> to add custom materials or Graphics SDK <code>type sky</code> openings to DOOM's native Blocking Volume picker. You can also add <code>"entity_properties"</code> beside <code>"tiles"</code> to expose up to 16-option left/right enum switches on a tile's Object Properties sheet.</p>
@@ -344,14 +333,14 @@ py icon.py panel_icon.png $mod --name panel
 
 ### Fast Iteration, File Inspection & Build Diagnostics
 
-Studio's **Mods** tab compiles and validates your mod folders on a background worker so DOOM stays responsive while you iterate. Every time you press **Refresh** (or run `sh_mods rescan` in the <kbd>~</kbd> console), Snapmap+ parses every declaration just as the engine does, compiles Lua scripts, verifies referenced paths against your mod and DOOM's archives, and hot-reloads changed assets straight into the open editor without restarting DOOM. Only already-loaded Wwise `.bnk` sound banks require a game restart to hear updated audio bytes, and **Refresh** tells you in one sentence whenever that happens.
+After you save a source file, click **Refresh** in **Mods** or run `sh_mods rescan` in the console. Check the result in **Overview** before you place or test the object.
 
 <figure class="guide-shot">
   <img src="/images/mods-tab-dark.png" alt="Snapmap+ Studio Mods tab showing YOUR MODS, Refresh, Publish to the Workshop, In this map status, and Toybox item thumbnails" loading="lazy">
   <figcaption>Iterating in the <strong>Mods</strong> tab: <strong>Refresh</strong> hot-reloads local edits, while <strong>Overview</strong>, <strong>Files</strong>, and <strong>Console</strong> inspect every compiled piece.</figcaption>
 </figure>
 
-Studio exposes every build warning, dependency edge, and script print inside the companion window so you never have to hunt through external log files. Use the three subtabs on **Mod Details** together with **Map > Installed Mods** to verify your mod before sharing it:
+Use **Mod Details** to check the local build. Use **Map > Installed Mods** to check what the map actually needs.
 
 - **Plain build diagnostics (`Overview` & `Needs attention`):** If a file sits in the wrong folder, misses a closing brace, typos an archetype field, or names a missing asset, the mod shows a yellow warning triangle and stops serving until fixed so partial builds never corrupt your map. Hover the row or read the banner under the tabs for a single plain-English sentence naming the file, line, and exact fix.
 - **Inspecting assets & unused cutouts (`Files`):** Open **Mods > Files** to preview syntax-highlighted declarations (click the external-link icon for **Open in editor**), orbit 3D meshes (and copy **Model name** straight into `renderModelInfo.model`), scrub sound banks, and inspect **Why included** to confirm which Toybox tile or shared support pulls each file into a map. On World Explorer cutouts in `meshes/`, click **Check usage** to scan your mod, open map, local saves, rawmaps, and prefabs, then click **Archive mesh** to park unused meshes safely in `.archived-meshes/` (with one-click **Restore** anytime).
@@ -367,12 +356,14 @@ Studio exposes every build warning, dependency edge, and script print inside the
 
 Once your mod builds cleanly with a green check under **Your mods**, select it and click **Publish to the Workshop** in the **Mod Details** header. On mods you have already published, that same button reads **Publish update** and opens your existing listing for edits:
 
-1. **Review listing text:** Studio pre-fills **Name** (required, up to 100 characters) and **Description** (up to 500 characters) from `mod.json`, and saves any listing edits back into your local `mod.json` automatically before uploading.
+1. **Review the listing.** For a first publication, Studio reads `mod.json`. For an update, wait for Studio to load the current Workshop name, description, tags and screenshots, including edits made on the website. Check the name (required, up to 100 characters) and description (up to 500 characters). Studio saves listing edits to your local `mod.json` before uploading.
 2. **Pick tags:** Click category tag shortcuts or type custom tags (press <kbd>Enter</kbd> or <kbd>,</kbd> to add up to 12 normalized tags; <kbd>Backspace</kbd> on an empty input removes the last tag) so players can filter your pack on the [Mod Workshop](/workshop) and inside Studio's **Workshop > Browse** tab.
 3. **Add a 16:9 screenshot gallery:** Add up to **8 widescreen (16:9) screenshots**. The first slot serves as your Workshop cover thumbnail across search cards, and clicking any other thumbnail promotes it to the cover spot.
 4. **Upload:** Click **Publish to the Workshop** (or **Publish update**). Content-addressed transfer uploads only new or changed files, and **Publish update** disables itself automatically whenever your local build, listing text, tags, and screenshots already match your live release.
 
-Publishing an update delivers a blue update indicator to Workshop subscribers so they can click **Update** in **Workshop > Subscribed** whenever they are between matches (and local copies in `mods\` always take priority over Workshop downloads on your own PC). Updating your mod on the Workshop never breaks already-published community maps: every published SnapMap pins an immutable unit snapshot of the mod files it used at publish time, and keeps playing that exact snapshot until the map's author opens their map and publishes a map update.
+Subscribers can select **Update** in **Workshop > Subscribed**. A local folder with the same identity takes priority over a subscription.
+
+Publishing a pack lets other creators build with it. Publishing a map saves the exact units that map used. Open the published map from the browser and play it to check the download. Updating the pack later leaves that snapshot intact until you publish the map again.
 
 <div class="guide-callout is-warn">
   <p><strong>Back up your publishing key right away:</strong> Your first Workshop or modded-map publish creates a cryptographic ownership key under <code>%LOCALAPPDATA%\snapmap-plus\publishing\</code>. Open <strong>Settings &gt; Workshop &amp; Publishing &gt; Save backup...</strong> and store your passphrase-sealed <code>.snapmap-plus-key</code> file somewhere safe off-disk; without that key, a new PC or Windows reinstall cannot push updates to your existing Workshop listings.</p>

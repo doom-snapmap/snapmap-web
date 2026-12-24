@@ -9,34 +9,39 @@ description: Complete reference for Snapmap+ Lua 5.4 scripting, VS Code autocomp
 
 ## Lua 5.4 Runtime, Autocomplete & Map Isolation
 
-Snapmap+ embeds a sandboxed **Lua 5.4** runtime directly inside DOOM (2016) on both Vulkan and OpenGL. Scripts sit alongside your declarations in a mod folder and run only when a map that uses your mod enters Play:
+Snapmap+ runs Lua 5.4 on Vulkan and OpenGL. Put scripts in the mod folder alongside the declarations they control. Each mod runs in its own sandbox during Play.
 
-- **`scripts/*.lua` (entry scripts):** Loaded in alphabetical order on the first Play tick before `on.map_start` fires. Every entry script begins with `api = 1`.
-- **`scripts/lib/*.lua` (shared helper libraries):** Loaded on demand via `require("name")` and cached once per mod VM. `require("name")` resolves both your mod's `scripts/lib/<name>.lua` files and the [15 embedded Domain Kits](#embedded-lua-domain-kits-require) compiled into Snapmap+.
+| Path | How it loads |
+|---|---|
+| `scripts/<id>.lua` | An entry file starts with `api = 1`. Use a separate entry for each placeable object or independent behavior. |
+| `scripts/huds/<id>.lua` and `scripts/crosshairs/<id>.lua` | Start with `api = 1` and point the matching `player/huds/` or `player/crosshairs/` declaration's `script` field here. The selected **Player HUD** entry brings the script into the map. |
+| `scripts/lib/<id>.lua` | A helper loads on demand through `require("id")`. Use letters, digits, underscores or hyphens. A local library takes priority over a built-in kit with the same name. |
 
-```lua scripts/spark_crate.lua
+For example, give the [starter crate](/guides/modding#level-1-walkthrough-building-a-simple-props-mod) a brief orange glow when it takes damage. The hook uses the short ID from the declaration filename.
+
+```lua scripts/example_crate.lua
 api = 1
-owns("entities/spark_crate")
+owns("entities/example_crate")
 
-on.damage("spark_crate", function(crate, hit)
-  render.play_effect("crate_sparks", crate)
+on.damage("example_crate", function(crate, hit)
   crate:glow(1.0, 0.45, 0.1, 0.3)
 end)
 ```
 
 Inside the sandbox, scripts have the standard Lua 5.4 `base`, `string`, `table`, `math`, `utf8`, and `coroutine` libraries, `read_data(path)` for reading files packaged inside the mod, and `store.*` for saving persistent data under `%LOCALAPPDATA%\snapmap-plus\`. Filesystem, process, network-socket, and raw-bytecode primitives (`io`, `os`, `debug`, `package`, `dofile`, `loadfile`, `load`, `string.dump`) are omitted so downloaded community maps cannot touch files or processes outside the sandbox.
 
-<div class="guide-callout is-tip">
-  <p><strong>VS Code autocomplete and hover docs:</strong> Install the <strong>Lua</strong> extension (<a href="https://marketplace.visualstudio.com/items?itemName=sumneko.lua"><code>sumneko.lua</code></a>), download <a href="https://raw.githubusercontent.com/doom-snapmap/snapmap-plus/main/docs/snapmap-plus.d.lua"><code>snapmap-plus.d.lua</code></a> (direct raw file download) alongside the generated per-module stubs in <a href="https://github.com/doom-snapmap/snapmap-plus/tree/main/src/sdk/lua/types"><code>src/sdk/lua/types/</code></a>, and point <code>Lua.workspace.library</code> at them in a <code>.luarc.json</code> file at the root of your mod folder. You will get full Lua 5.4 type checking, enum completions, and hover documentation across every global, handle method, Enemy SDK class, and hook.</p>
-</div>
+### Autocomplete for Lua 5.4
 
-```json
+Install the [Lua extension for VS Code](https://marketplace.visualstudio.com/items?itemName=sumneko.lua). Copy [`src/sdk/lua/types/`](https://github.com/doom-snapmap/snapmap-plus/tree/main/src/sdk/lua/types) from the matching Snapmap+ version into a workspace folder such as `stubs/types`. Keep the `kits/` subfolder. Its `.d.lua` files describe all 15 modules loaded with `require`, including `weapon.class`. The files alongside it describe engine globals, handles and hooks.
+
+Here the workspace has two neighboring folders, `stubs` and your mod. Open the mod folder and save this configuration there. If you prefer a single file for the kits, replace only `kits/` with [`snapmap-plus.d.lua`](https://github.com/doom-snapmap/snapmap-plus/blob/main/docs/snapmap-plus.d.lua). Loading both copies gives duplicate definitions.
+
+```json .luarc.json
 {
   "$schema": "https://raw.githubusercontent.com/LuaLS/vscode-lua/master/setting/schema.json",
   "runtime.version": "Lua 5.4",
   "workspace.checkThirdParty": false,
   "workspace.library": [
-    "../stubs/snapmap-plus.d.lua",
     "../stubs/types"
   ]
 }
@@ -64,22 +69,30 @@ In solo play and on a 4-player co-op listen-host, DOOM runs world simulation and
 | `client` | Every machine with a local player (solo, listen-host, and remote co-op clients) | Local presentation: 2D HUD painting, custom cameras, screen fades, local input events, Wwise events, spatial sounds, and software-mixed PCM/speech voices. |
 | `shared` | Every machine identically | Pure math and vector utilities, game clocks, timers and coroutines, localization lookups, local data stores, and co-op networking primitives. |
 
-Guard host-only setup in shared hooks such as `on.map_start` or `on.tick` with `if net.is_client() then return end` (or `if net.is_host() then ... end`). To synchronize custom gameplay state between the host and remote co-op clients, use the [`net` module](#module-net):
+A `server` row marked **client-callable** has `client_callable = true` in the API definition. There are 213 such calls. A remote player can use those specific calls for operations such as reading replicated state. The host still decides damage, inventory and spawns. A server hook registered on a remote client has no effect.
+
+In shared callbacks such as `on.tick`, use `if net.is_client() then return end` before a host-only action. For state that other players need, use the [networking API](#module-net).
 
 - **Replicated map and entity variables:** Call `net.set_var(key, value)` or `e:set_net_var(key, value)` on the host; read them anywhere with `net.var(key)` / `e:net_var(key)` or react to updates on every peer (including late joiners) with `net.on_var(key, fn)` and `on.net_var(entity, key, fn)`.
 - **Typed, directed channels:** Send structured payloads over vanilla-safe wire byte `0x32` with `net.send(target, channel, ...)` and validate incoming argument types and sender direction (`from = "host"` or `from = "client"`) with `net.on(channel, fn, opts)`.
 
-### Slice & Closure Directives
+### Script ownership
 
-When a map author publishes a map, Snapmap+ slices only the files and scripts that the map's placed objects actually reach. Use these five directives and lookups to control script ownership and dynamic asset closure:
+Which file should travel when someone places just one item from your pack? Put that item's literal path in `owns`. The builder follows the original declaration and the objects it generates. For example, a weapon pickup can lead back to `entities/rifle.decl` even in a pack without skins.
 
-| Directive / Call | Purpose |
+| Directive or call | Purpose |
 |---|---|
-| `api = 1` | Required header at the top of every `scripts/*.lua` entry file. Selects version 1 of the Engine API. |
-| `owns("entities/<name>")` / `owns("map-modules/<name>")` | Binds this entry script to a placeable entity, weapon pickup, or Blueprint room module so it only travels with maps that place that object or room. Unowned entry scripts travel as shared map-wide support. |
-| `uses("<folder>/<prefix>")` | Declares that the script builds mod asset paths dynamically at runtime (such as `"effects/boss_" .. phase`). Publishing a map that carries this script automatically packs every mod file under that prefix. No-op at runtime. |
+| `api = 1` | Selects the scripting API at the start of every entry file. |
+| `owns("entities/rifle")` or `owns("map-modules/hall")` | Associates the entry with a source. Repeat for several owners. Check the file and line reported on **Refresh** if the name can't be resolved. |
+| `uses("audio/shot.wav")` | Keeps an asset the scanner might miss in a computed call. Use a literal prefix such as `uses("effects/boss_")` for a family of assets. It adds dependencies without choosing the script's owner. |
 | `decl("<kind>", "<name>")` | Opens a declaration handle (`entitydef`, `damage`, `weapon`, etc.) for `decl:get` / `decl:set` reflection. Literal mod paths passed to `decl(...)` and other asset calls are traced automatically into the map's slice. |
 | `native("<doom_path>")` | Wraps a stock DOOM 2016 declaration name as a `game_name` so API calls resolve DOOM's shipped asset even when its path starts with `effects/` or `particles/`. |
+
+**Binding behavior.** A kit's `:bind("guard")` installs callbacks at runtime. The builder can also infer ownership from a literal ID and a direct, unshadowed kit call. It recognizes `enemy.class` and the ground, flight, stationary, turret and boss class constructors followed by `:bind`, `weapon.class(...):bind("rifle")`, `weapon.register("rifle", spec)` and `world.register_module("hall", spec)`. A simple local such as `local weapon_kit = require("weapon")` works too.
+
+**Keeping the selection precise.** Prefer explicit `owns` when wrapping a constructor, computing an ID, rebinding a variable or using global hooks for one item. Literal owners take priority over inference. An entry with no clear owner can travel as shared support. A map-wide rule can intentionally use this behavior.
+
+**Checking a HUD pack.** Give the theme and crosshair separate scripts and point each catalog file at its own entry. Select only the theme on **Player HUD**, then check the map's file list. The theme and its helpers should be present. Switch to just the crosshair and check again. A listener for a particular rifle inside the theme does not make that rifle a map dependency. Each peer should use its own `ui.player_hud()` selection when painting.
 
 ### Hook Bus (`on.<hook>` & `on.unhook`)
 
@@ -162,7 +175,7 @@ Every row in the module tables below declares what state it leaves behind in the
 Snapmap+ compiles **15 Domain Kits** straight into the runtime DLL (6 top-level kits plus 9 Enemy SDK submodules, including the `enemy_placement` alias for `enemy_snapmap`). Load any kit with `require("<name>")`.
 
 <div class="guide-callout is-note">
-  <p><strong>Avoid shadowing Engine API globals:</strong> Scripts with <code>api = 1</code> already have global tables named <code>player</code>, <code>weapon</code>, and <code>hud</code> (inside <code>on.hud_paint</code>). Bind same-named kits to a distinct local variable such as <code>local player_kit = require("player")</code>, <code>local weapon_kit = require("weapon")</code>, or <code>local hud_kit = require("hud")</code> when using both in the same file.</p>
+  <p>Use names like <code>player_kit</code> and <code>weapon_kit</code> for required modules to keep the engine globals <code>player</code> and <code>weapon</code> visible. In a paint callback, <code>hud</code> usually names the drawing surface passed in by <code>on.hud_paint</code>.</p>
 </div>
 
 ### `require("world")`: Placed Rooms, Mechanisms, Volumes, Lights & Slow Motion
@@ -171,18 +184,20 @@ High-level world interaction and placed-module controllers over per-instance Blu
 
 - **Placed Blueprint room controllers & local coordinate transforms:**
   - `world.register_module(name, spec)`: Instantiates an independent `room` controller for every placed copy of `name` (`"arena"`, `"map-modules/arena"`, or full `maps/modules/...decl`) across `on.modules_ready` and `on.modules_end`. Supports `on_ready(room)`, `on_enter(room, actor)`, `on_first_enter(room, ply)`, `on_exit(room, actor, reason)`, `on_empty(room)`, `on_tick(room, dt)` (with optional fixed `interval`), `on_lockdown(room, locked, reason)`, `on_present(room, state)` on co-op clients, `on_remove(room, reason)`, and optional local `cells` or named `zones`. Returns a registration handle with `:remove()` / `:unregister()`.
-  - `world.modules([name])`: Lists active placements in build order (`index` zero-based, `name`, `origin`, `rotation` `0..7`, `yaw`, `mirrored`, `basis`, `local_min`, `local_max`, `world_min`, `world_max`, `generation`).
+  - `world.modules([name])`: Lists active placements in build order (`index` zero-based, `name`, `origin`, `rotation` `0..7`, `yaw`, `mirrored`, `basis`, `local_min`, `local_max`, `bounds_min`, `bounds_max`, `instance_id`, `generation`).
   - `room` methods: `room:point(local_pos)`, `room:local_point(world_pos)`, `room:dir(local_vec)`, `room:angles(local_ang)` (reflecting handedness automatically on mirrored rotations `4..7`), `room:box(lo, hi)`, `room:contains(world_pos [, zone])`, `room:entities([filter])`, `room:entity(id_or_name)`, and `room:lockdown(locked [, reason])`.
 - **Co-op-replicated room mechanisms, volumes & ambience (`(room, spec)` for room-local coordinates or `(nil, spec)` for world space):**
   - **Solid movers:** `world.mover(room, spec)` (multi-stop `stops` / `path` with `speed` or `duration`, `accel`, `decel`, `loop`, `ping_pong`, `blocked = "stop" | "reverse"`, `:go(i)`, `:start()`, `:stop()`, `:reverse()`), `world.elevator(room, spec)` (queued floor calls up to `queue_limit`, `:go(i)`, `:next()`, `:current_stop()`), `world.door(room, spec)` (single entity or paired `leaves`, `open_offset` / `open_angles`, `auto_open_radius`, `hold_time`, `portal_sound_door`, `:open()`, `:close()`, `:toggle()`, `:set_locked(bool)`), and `world.rotator(room, spec)` (continuous or bounded `axis` + `deg_per_sec` / `angles` spin across 360-degree boundaries).
   - **Travel, hazards, Use & ambience:** `world.hazard_volume(room, spec)` (`damage`, `interval`, `grace`, `actors`, `knockback`, `fx`, `sound`), `world.jump_pad(room, spec)` (trajectory-swept `target` + `flight_time` or `velocity` launch), `world.teleporter(room, spec)` (hull-checked `physics.try_travel` to a world point, callback, or `{ module = "...", instance = i, anchor = {...}, yaw = ... }` across disconnected 0-portal rooms with frame-rotated momentum and arrival re-entry guards), `world.interactable(room, spec)` (authoritative host `USE` check with `reach`, `los`, `hold_time`, `cooldown`, `prompt`, `signal`, `on_use`), and `world.ambience(room, spec)` (room-scoped `environment_area`, `lights` fade/flicker, and sound-BSP `reverb` bus with automatic teardown restore).
 
 - **Event-driven spatial volumes & queries:**
-  - `world.volume_watcher(center_or_trigger, half_extents, callbacks)`: Watches either a placed trigger entity (via touch/untouch) or an arbitrary coordinate AABB (via spawn and physics-move checks, including entities already inside at startup). Options in `callbacks`: `on_enter(ent, watcher)`, `on_stay(ent, dt, watcher)`, `on_exit(ent, watcher)`, `filter(ent)`, `interval` (stay tick in seconds, default `0.05`), `content_mask`, `ignore`, `max_results`, `active`, and `exit_on_remove`. Returns a handle with `:is_active()`, `:contains(ent)`, `:inside()`, `:step()`, `:set_bounds(center, half)`, `:pause()`, `:resume()`, and `:remove()`.
+  - `world.volume_watcher(center_or_trigger, half_extents, callbacks)`: Watches either a placed trigger entity (via touch/untouch) or an arbitrary coordinate AABB (via spawn and physics-move checks, including entities already inside at startup). Options in `callbacks`: `on_enter(ent, watcher)`, `on_stay(ent, dt, watcher)`, `on_exit(ent, watcher)`, `filter(ent)`, `interval` (stay tick in seconds, default `0.05`), `content_mask`, `ignore`, `max_results`, `active`, and `exit_on_remove`. Returns a handle with `:is_active()`, `:set_active(enabled)`, `:contains(ent)`, `:inside()`, `:step()`, `:set_bounds(center, half)`, `:pause()`, `:resume()`, and `:remove()`.
   - `world.entities_in_box(center, half_extents [, opts])` and `world.entities_in_sphere(center, radius [, opts])`: Synchronous overlap queries with optional `opts.filter(ent)`, `content_mask`, `ignore`, and `max_results`.
 - **Dynamic lights:** `world.set_light_color(ent, r, g, b)` (accepts three numbers or an RGB table), `world.set_light_intensity(ent, intensity)`, `world.set_light_radius(ent, rx [, ry, rz])`, `world.light_on(ent [, fade_time])`, `world.light_off(ent [, fade_time])`, and `world.light_toggle(ent [, fade_time])`.
 - **Physics, movers & event filters:** `world.impulse(ent, vec [, point])` (routes players to `ply:add_impulse` and rigid bodies to `e:apply_impulse`), `world.set_velocity(ent, vec)`, `world.set_angular_velocity(ent, vec)`, `world.ragdoll(ent)`, `world.activate(ent [, activator])`, `world.trigger(ent [, activator])`, `world.open(ent [, user])`, `world.close(ent [, user])`, `world.move_to(ent, pos [, duration_s, accel_s, decel_s])`, `world.set_visible(ent, visible)`, `world.on_activate(target, fn)`, and `world.on_touch(target, fn)`.
 - **Time, FX & environments:** `world.time_scale([scale])`, `world.slow_mo(scale [, duration_s [, opts]])` (returns a handle with `:stop([immediate])` and auto-restores after `duration_s`), `world.reset_time()`, `world.play_fx(target, where, ...)`, `world.stop_fx(target [, condition])`, `world.set_environment(name [, opts])`, `world.clear_environment()`, and `world.environment_area(name, corner_a, corner_b)`.
+
+This healing zone belongs to a whole-map gameplay pack. It uses fixed world coordinates, so the entry deliberately has no placement owner. Choose **Apply to map** in the pack's **Overview**. To rotate a zone with a Blueprint room, use a [room controller](/guides/modding/modules-and-worlds) instead.
 
 ```lua scripts/heal_zone.lua
 api = 1
@@ -212,14 +227,14 @@ Modular **Player HUD** themes, universal weapon/ability telemetry publishers, re
 
 - **HUD Modding Framework (themes, telemetry, abilities & overlays):**
   - `hud_kit.register_theme(id, spec)`: Registers a modular **Player HUD** theme matched against the local selection (`virtual_size`, `safe_frame_16_9`, `safe_insets`, `tokens`, `init(state)`, `on_event(ev, s, state)`, `update(dt, s, state)`, and `slots` for `vitals`, `weapon`, `abilities`, `objectives`, `poi`, `match`, `comms`, `crosshair`, and optional `weapon_wheel`). Automatically suppresses and releases stock widgets per implemented slot; returns a handle with `:remove()` / `:unregister()`.
-  - `hud_kit.publish_weapon(weapons, spec)`: Publishes universal weapon telemetry (`mode` of `"magazine"`, `"pool"`, `"heat"`, `"charge"`, or `"none"`, plus optional `aux`, `viewmodel(ctx)`, and `cursor(ctx, c, tokens)` / `exclusive_cursor`) over a stable `channel` (1-14 chars). Replicates changed packets to remote co-op owners (unless `sync = false`), resolves material names in the publisher's namespace, and automatically drives DOOM 2016's native 3D Praetor weapon visor (`ui.set_native_weapon_hud`) in the Default theme or any active custom theme. Returns a handle with `:is_enabled()`, `:set_enabled(v)`, `:remove()`, and `:unregister()`.
+  - `hud_kit.publish_weapon(weapons, spec)` supplies a channel of 1 to 14 characters and a `state(ply, active, entry)` callback that returns the weapon's display data. Use a mode of `"magazine"`, `"pool"`, `"heat"`, `"charge"` or `"none"`. Optional fields include `aux`, `viewmodel(ctx)` and `cursor(ctx, c, tokens)`. The publisher sends changes to the remote owner unless `sync = false`. The default full HUD drives the native Praetor visor. A custom theme draws its own weapon display. The returned handle supports `:is_enabled()`, `:set_enabled(v)`, `:remove()` and `:unregister()`.
   - `hud_kit.register_ability(id, provider)`: Registers a local ability/gadget provider (`provider(ply, s)` returning `{ label, slot, progress, ready, active, icon, mode }` or `nil`) shared with both Default Praetor gadget cells and custom themes; returns `:remove()` / `:unregister()`.
   - `hud_kit.register_overlay(id, spec)`: Registers a `"world"` (painted before theme slots) or `"reticle"` (painted after the active crosshair) overlay `{ layer = "world" | "reticle", draw = fn(c, s, tokens) }`; returns `:remove()` / `:unregister()`.
 - **Scoped retained controllers:**
   - `hud_kit.weapon_hud(spec)`: Activates automatically whenever the local player holds a matching weapon (`weapon`, `weapons`, or `resolve(ply, active)`), samples magazine/capacity/reserve/reload state plus optional `extra(ply, recipe, active)` data, replicates changes to remote co-op peers automatically (unless `sync = false`), suppresses stock `weaponinfo` (and `reticle` when drawing a sight), yields its weapon panel when a theme or `publish_weapon` supplies one, and calls `draw(ctx, canvas, h)` and `reticle` / `draw_reticle`. Returns a controller handle with `:enable()`, `:disable()`, `:set_enabled(v)`, `:is_enabled()`, and `:remove()`.
   - `hud_kit.player_hud(spec)`: Full-time local player HUD controller sampling `health`, `max_health`, `armor`, `max_armor`, active weapon state, and custom `bindings = { name = fn(ply, ctx) }`.
 - **Virtual canvas & anchors:**
-  - `hud_kit.canvas(h [, opts])`: Wraps the `on.hud_paint` surface in a virtual coordinate space (`virtual_size` default `{ 1280, 720 }`, `height` default `720`, `max_aspect` default `16/9`, `safe_frame_16_9`, `safe_insets`, `padding` default `0`) with resolution-scaled methods `:rect`, `:quad`, `:bar`, `:image`, `:image_rot`, `:outline`, `:line`, `:text`, `:measure`, `:circle`, `:arc`, and `:world_to_screen`.
+  - `hud_kit.canvas(h [, opts])`: Wraps the `on.hud_paint` surface in a virtual coordinate space (optional `virtual_size`, width follows the display aspect by default, `height` default `720`, `max_aspect` default `16/9`, `safe_frame_16_9`, `safe_insets`, `padding` default `0`) with resolution-scaled methods `:rect`, `:quad`, `:bar`, `:image`, `:image_rot`, `:outline`, `:line`, `:text`, `:measure`, `:circle`, `:arc`, and `:world_to_screen`.
   - `hud_kit.anchor(canvas, point [, dx, dy])` (also `canvas:anchor(...)`): Computes safe-frame coordinates for `top_left`, `top_center`, `top_right`, `center_left`, `center`, `center_right`, `bottom_left`, `bottom_center`, or `bottom_right`.
 - **Shared stock widget suppression:** `hud_kit.suppress(owner, widgets)`, `hud_kit.unsuppress(owner [, widgets])`, `hud_kit.is_suppressed(widgets)`, and `hud_kit.WIDGETS` provide owner-counted hiding of stock HUD widgets (`"reticle"` / `"crosshair"`, `"weaponinfo"` / `"ammo"`, `"health"`, `"objectives"`, `"all"`, etc.) so multiple HUD widgets or weapons never clobber each other's restore state.
 - **Retained HUD primitives & cursor hit-testing:**
@@ -245,22 +260,24 @@ Weapon-agnostic hit delivery and synchronous melee sweep helpers that trigger na
 
 Client/server player movement, camera, swimming, and third-person melee combat controllers (bind as `local player_kit = require("player")`):
 
-- `player_kit.third_person_camera([opts])`: Collision-traced over-the-shoulder camera over `on.camera` (`distance = 135`, `right = 24`, `up = 16`, `fov`, `wall_pad = 12`, `predicate(ply, view)`, `enabled = true`; enables `drawviewer = true`). Returns `:enable()`, `:disable()`, `:is_enabled()`, `:set(patch)`, and `:remove()`.
-- `player_kit.water_volume(spec)`: Axis-aligned 3D swimming and diving volume (`mins`, `maxs`, `surface_band = 1.6`, `on_enter`, `on_exit`) driving native `ply:set_water_level` transitions; returns `:is_inside([ply])` and `:remove()`.
-- `player_kit.dodge([spec])`: Quick directional impulse dodge (`impulse = 9.5`, `lift = 1.5`, `iframes = 0.35`, `cooldown = 0.8`) with `on.before_damage` invulnerability frames; returns `:trigger(ply [, dir_xy])`, `:in_iframes([ply])`, and `:remove()`.
+- `player_kit.third_person_camera([opts])`camera. Collision-traced over-the-shoulder camera over `on.camera` (`distance = 135`, `right = 24`, `up = 16`, `fov`, `wall_pad = 12`, `predicate(ply, view)`, `enabled = true`; enables `drawviewer = true`). Returns `camera.enable()`, `camera.disable()`, `camera.is_enabled()`, `camera.set(patch)`, and `camera.remove()`.
+- `player_kit.water_volume(spec)`volume. Axis-aligned 3D swimming and diving volume (`mins`, `maxs`, `surface_band = 1.6`, `on_enter`, `on_exit`) driving native `ply:set_water_level` transitions; returns `volume.is_inside([ply])` and `volume.remove()`.
+- `player_kit.dodge([spec])`dodge. Quick directional impulse dodge (`impulse = 9.5`, `lift = 1.5`, `iframes = 0.35`, `cooldown = 0.8`) with `on.before_damage` invulnerability frames; returns `dodge.trigger(ply [, dir_xy])`, `dodge.in_iframes([ply])`, and `dodge.remove()`.
 - `player_kit.omni_roll(ply [, dir_yaw [, opts]])` & `player_kit.input_dir_yaw(cam_yaw_deg, forward, right)`: Full 360-degree roll decoupling third-person body yaw (`ply:set_body_yaw`), playing an optional MD6 root-motion clip (`anim`, `root_motion`, `blend_in`, `blend_out`, `rate`) or smooth ease-out velocity curve fallback, enforcing `[iframe_start, iframe_end]` damage immunity, spending optional stamina, and locking fire/move inputs during recovery.
-- `player_kit.lock_on(ply [, opts])`: Target lock-on controller (`max_range = 700`, `break_range = 850`, `max_angle = 65`, `los`, `face_target = true`, `marker = true`) solving third-person target framing and HUD lock reticles; returns `:acquire()`, `:clear()`, `:toggle()`, `:switch(dir)` (`-1` left, `+1` right), `:target()`, `:is_locked()`, and `:remove()`.
-- `player_kit.parry_window(ply [, opts])`: Timed melee parry window (`startup`, `duration = 0.25`, `riposte_window = 1.2`, `max_range`, `half_angle`, `anim`, `stun_damage`, `stun_archetype`, `on_parry`, `on_miss`) that cancels an incoming hit, falters the attacker, and tracks riposte eligibility via `:can_riposte([target])` and `:riposte_target()`.
+- `player_kit.lock_on(ply [, opts])`lock. Target lock-on controller (`max_range = 700`, `break_range = 875`, `max_angle = 65`, `los`, `face_target = true`, `marker = true`) solving third-person target framing and HUD lock reticles; returns `lock.acquire()`, `lock.clear()`, `lock.toggle()`, `lock.switch(dir)` (`-1` left, `+1` right), `lock.target()`, `lock.is_locked()`, and `lock.remove()`.
+- `player_kit.parry_window(ply [, opts])`parry. Timed melee parry window (`startup`, `duration = 0.25`, `riposte_window = 1.2`, `max_range`, `half_angle`, `anim`, `stun_damage`, `stun_archetype`, `on_parry`, `on_miss`) that cancels an incoming hit, falters the attacker, and tracks riposte eligibility via `parry.can_riposte([target])` and `parry.riposte_target()`.
 - `player_kit.action_controller(ply [, spec])`: Finite-state `idle` / `roll` / `attack` / `parry` / `stagger` controller with input buffering (`buffer_window = 0.22`), cancel windows (`cancel_after`), and automatic stamina regeneration (`:request(name [, payload])`, `:force_stagger([duration])`, `:state()`, `:is_busy()`, `:stamina()`, `:spend_stamina(cost)`, `:remove()`).
 
 ### `require("weapon")`: Scripted Weapons (SWEP), Multi-Mod Switching & Tractor Beam
 
 Co-op-safe scripted weapon controller supporting single-mode custom weapons, multi-mod weapons with variant swaps, submesh toggles, heat/charge meters, custom reticles, and server-side gravity-gun capture (bind as `local weapon_kit = require("weapon")`). For end-to-end weapon declaration and viewmodel recipes, see [Weapons, Player Skins & Custom HUDs](/guides/modding/weapons-and-skins).
 
+- `weapon_kit.class(spec):bind("rifle")` returns a registration handle for one weapon. With `reload = true` a fresh **RELOAD** press requests the reload action. Put the magazine size and ammo in the [weapon declaration](/guides/modding/weapons-and-skins). Native code transfers rounds. The host receives `on_reload(ply, phase, mode, gun)` at `"start"` and `"finish"`. Returning `false` from `on_fire(ply, name, info, gun)` replaces the normal shot.
+- Both `class` and `register` supply HUD telemetry. Set `hud = false` if you provide a separate publisher. Call `:unregister()` to remove a registration.
 - `weapon_kit.register(def_name, spec)`: Binds deploy, holster, primary fire, secondary/alt-fire, mod-swap input, per-player heat/overheat and charge meters, and custom HUD reticle drawing for `def_name` (and any child `mods[i].decl` variants):
   - **Core callbacks & timing:** `cooldown`, `alt_cooldown`, `alt_button` (default `"ALTFIRE"`), `suppress_alt`, `on_deploy(ply, name, swep)`, `on_variant_deploy(ply, name, swep)`, `on_holster(ply, name, next_name, swep)`, `primary_fire(ply, name, info, swep)` (return `false` to replace the native shot), `alt_fire(ply, name, cmd, swep)` / `secondary_fire`, and `draw_hud(hud, ply, active, swep)`.
   - **Heat, charge, HUD telemetry & reticle:** `heat_per_shot`, `heat_decay`, `overheat_threshold`, `overheat_cooldown`, `overheat_recover`, `on_overheat(ply, swep)`, `charge_rate`, `charge_decay`, `hud` (publishes basic weapon telemetry automatically via `hud.publish_weapon`; pass `{ state = fn, title, icon, channel, viewmodel, cursor, exclusive_cursor }` to customize or `hud = false` to opt out), `reticle` (`true`, config table, or `fn(hud, ply, ctx, swep)`), and `hide_stock_reticle` (auto-enabled when a custom reticle is set).
-  - **Multi-mod `mods = { ... }` entries:** `mod_swap_button` (such as `"RELOAD"`), `mod_swap_cooldown`, `initial_mod`, and per-mod tables `{ name, label, decl, submeshes, hands_action, archetype, gore, cooldown, alt_cooldown, heat_per_shot, charge_rate, primary_fire, alt_fire, reticle, on_enter, on_exit }`.
+  - **Multi-mod `mods = { ... }` entries:** `mod_swap_button` (for example `"ZOOM"` on a weapon without zoom, leaving **RELOAD** free), `mod_swap_cooldown`, `initial_mod`, and per-mod tables `{ name, label, decl, submeshes, hands_action, archetype, gore, cooldown, alt_cooldown, heat_per_shot, charge_rate, primary_fire, alt_fire, reticle, on_enter, on_exit }`.
   - **Returned SWEP handle methods:** `:mod([ply])`, `:mod_index([ply])`, `:mod_name([ply])`, `:set_mod(ply, index_or_name)`, `:next_mod(ply)`, `:heat([ply])`, `:set_heat(v [, ply])`, `:add_heat(dv [, ply])`, `:is_overheated([ply])`, `:charge([ply])`, `:set_charge(v [, ply])`, `:add_charge(dv [, ply])`, `:update_meters(dt, charging [, ply])`, `:cooldown_fraction([ply])`, `:damage_hit(ply, target [, opts])`, `:hitscan(ply [, opts])`, and `:unregister()`.
 - `weapon_kit.tractor_beam([options])`: Server-side gravity-gun controller (one instance per weapon, shared across wielders) that catches pushable props, opted-in AI actors, and incoming projectiles. Options: `range` (`512`), `distance` (`96`), `speed` (`1200`), `angle` (`10`), `padding` (`4`), `projectile_angle`, `projectile_padding` (at least `36`), `radius` (`96`), `max_speed`, `response` (`18`), `round(entity)` (converts a caught projectile into a relaunchable projectile decl, consuming the original shot immediately), `actor(entity)` (opts in AI targets), `prop(entity)` (overrides `is_pushable()`), and `filter(entity, owner)`. Returns a controller with:
   - `:find(owner, eye, forward)`: Ranks candidate projectiles, props, and opted-in actors in the capture cone with line-of-sight verification.
@@ -286,14 +303,14 @@ Complete server-authoritative demon brain lifecycle, declarative combat parents,
 | `require("enemy_target")` | Native DOOM 2016 social-relation and team-aware targeting: `relations(adapter, actor, cond)`, `pick(list [, observer])`, `available(adapter, actor, cond)`, `holds(adapter, actor, target, cond)`, `hostile(actor, other)`, `is_ally(actor, other)`, `aimed_at(adapter, actor, target [, cone_deg])`, `aimed_duration(...)`, `weapon_tags(target)`, and `has_offensive_capabilities(target, require_str, exclude_str)` (reads stock weapons or custom `sh_props.offensive_capabilities`). |
 | `require("enemy_weapon")` | Engine fire-control wrapper: `equip(actor, item)`, `fire_mode(actor [, mode])` (`MODES`: `HOLDFIRE`, `WEAPON_EXPLICIT_RELEASE`, `WEAPON`, `FIREWHENREADY`, `SPRAYWHENREADY`), `pull(actor [, check])`, `release(actor)`, `trigger(actor, on [, check])`, `pulled(actor)`, `ready(actor)`, `on_target(actor [, test])`, `focus(actor, target [, aim_point])`, `hold(actor [, turn])`, `state(actor)`, `tick(actor, dt)`, `suspend(actor)`, and `clear(actor)`. |
 | `require("enemy_status")` | Shared interrupt, BFG tendril stun, and native pain/sync ownership bus: `of(actor)`, `native_control(adapter, actor)`, `native_reason(adapter, actor)`, `policy(actor [, attacker])`, `is_reserved_native(reaction)`, `on_pain(actor, reaction [, duration])`, `apply(actor, kind, duration)`, `cancel(actor, kind)`, `has(actor, kind)`, `active_list(actor)`, `set_cooldown` / `on_cooldown`, `interrupt_reason`, `is_interrupted`, and `can_attack(adapter, actor)`. |
-| `require("enemy_phase")` | Ordered per-spawn phase transitions gated on health `below`, open gore `wounds`, `condition(actor, state)`, and completed `sync` interactions: `begin(actor, steps)`, `of(actor)`, `peek(actor)`, `mark(actor, wound_name)`, `below(actor, fraction)`, `busy(actor)`, `update(actor)`, `nonlethal(actor)`, `cancel(actor)`, and `clear(actor)`. |
+| `require("enemy_phase")` | Ordered per-spawn phase transitions gated on health `below`, open gore `wounds`, `condition(actor, state)`, and completed `sync` interactions: `begin(actor, steps)`, `of(actor)`, `peek(actor)`, `mark(actor, wound_name)`, `below(actor, fraction)`, `busy(actor)`, `update(actor)`, `nonlethal(actor)`, `sync_start(actor, player, sync [, name])`, `sync_end(actor, player, sync [, cancelled])`, `cancel(actor)`, and `clear(actor)`. |
 | `require("enemy_probe")` | Structured telemetry wrapper logging pose, tag positions, fire-control state, shots, damage, pain, frame cues, and deaths: `wrap(brain [, opts])` (text `probe ...` lines), `wrap_json(brain [, opts])` (`PROBE_JSON {...}` records), `snapshot(actor)`, and `emit(out, kind, fields [, actor])`. |
 
 ---
 
 ## Complete Engine API Module Reference (All 13 Modules)
 
-Every call, handle method, and hook in Snapmap+ (`api = 1`) is listed below across all **13 Engine API modules** (**693** calls and **90** hooks — **783** entries across **49** parts). Arguments in `[square brackets]` are optional. Calls written `handle:<name>` work on any handle (unless noted `Not on ...`); calls written `e:`, `ply:`, `ai:`, `w:`, or another prefix from the [handle kinds table](#typed-entity-engine-handles-27-handle-kinds) require a handle of that kind (or a subtype). Rows marked `server` (client-callable) also run on remote 4-player co-op clients.
+Every call, handle method, and hook in Snapmap+ (`api = 1`) is listed below across all **13 Engine API modules** (**694** calls and **90** hooks — **784** entries across **49** parts). Arguments in `[square brackets]` are optional. Calls written `handle:<name>` work on any handle (unless noted `Not on ...`); calls written `e:`, `ply:`, `ai:`, `w:`, or another prefix from the [handle kinds table](#typed-entity-engine-handles-27-handle-kinds) require a handle of that kind (or a subtype). Rows marked `server` (client-callable) also run on remote 4-player co-op clients.
 
 <div class="guide-cards">
   <div class="guide-card">
@@ -317,7 +334,7 @@ Every call, handle method, and hook in Snapmap+ (`api = 1`) is listed below acro
     <p>Demon movement, pursuit, targeting, fire control, lasers, flight, gore wounds, bots, navmesh queries, and FSMs. Parts: <code>ai</code>, <code>body</code>, <code>bot</code>, <code>combat</code>, <code>fsm</code>, <code>nav</code>, <code>perception</code>, <code>summon</code>.</p>
   </div>
   <div class="guide-card">
-    <h4><a href="#module-anim"><code>anim</code></a> (27 calls, 0 hooks)</h4>
+    <h4><a href="#module-anim"><code>anim</code></a> (28 calls, 0 hooks)</h4>
     <p>Skeletal animation layers, joint queries, surface visibility, damage skins, ragdolls, and shared pose programs. Parts: <code>body</code>, <code>channel</code>, <code>combat</code>, <code>model</code>, <code>pose</code>.</p>
   </div>
   <div class="guide-card">
@@ -846,7 +863,7 @@ Calls that give a script control of a demon: movement orders, aim, weapons, anim
 | `e:monster_type()` | `string\|nil` | `server` (client-callable) | `none` | Returns the game's monster type of a demon, or nil for any other entity. |
 | `ai:pain_string([text])` | `boolean` | `server` | `entity` | Makes the demon pick its pain animations among those tagged with a pain graph string. |
 | `ai:block_pain(reaction, seconds)` | `boolean` | `server` | `entity` | Stops the game's damage table from choosing a pain reaction for the demon for a number of seconds. |
-| `ai:request_pain(reaction [, damage])` | `boolean, string\|nil` | `server` | `entity` | Asks the demon to play a pain reaction as if it had been hit, unless a stronger pain plays or the reaction is blocked. |
+| `ai:request_pain(reaction [, damage [, joint]])` | `boolean, string\|nil` | `server` | `entity` | Asks the demon to play a pain reaction as if it had been hit, unless a stronger pain plays or the reaction is blocked. The optional joint is the zero-based index from `joints()`. |
 | `ai:fire_mode([mode])` | `boolean, string\|nil, string\|nil` | `server` | `entity` | Sets how the demon's fire control decides to pull the trigger, or reads the fire modes in force when called with no argument. |
 | `ai:pull_trigger([check [, hand]])` | `boolean\|nil` | `server` | `entity` | Pulls a weapon's trigger through the demon's fire control. |
 | `ai:release_trigger([hand])` | `boolean` | `server` | `entity` | Releases the trigger of the weapon in a hand. |
@@ -959,7 +976,7 @@ Summoning a mod's demon from another demon on its side.
 
 ### Module: anim
 
-Skeletal animation layers, joint queries, surface visibility, damage skins, ragdolls, and shared pose programs. (5 parts: `anim/body`, `anim/channel`, `anim/combat`, `anim/model`, `anim/pose`; **27** calls, **0** hooks).
+Skeletal animation layers, joint queries, surface visibility, damage skins, ragdolls, and shared pose programs. (5 parts: `anim/body`, `anim/channel`, `anim/combat`, `anim/model`, `anim/pose`; **28** calls, **0** hooks).
 
 #### anim/body
 
@@ -987,10 +1004,11 @@ Playback, cycle position and root motion for loaded animation clips.
 
 #### anim/combat
 
-World transforms of model tags and joints.
+Model tag transforms and control of active wound effects.
 
 | Call | Returns | Realm | Leaves | What it does |
 |---|---|---|---|---|
+| `e:stop_gore_fx()` | `boolean` | `server` | `none` | Stops gore effects immediately. Open wounds and the body's death fade stay intact. |
 | `e:tag(name)` | `vec3\|nil, vec3\|nil` | `server` (client-callable) | `none` | Answers the world position and facing of a model tag or joint of this entity. |
 | `e:tag_frame(name)` | `vec3\|nil, vec3, vec3, vec3` | `server` (client-callable) | `none` | Answers the world position and the full forward, left and up axes of a demon's model tag. |
 

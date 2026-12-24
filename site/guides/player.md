@@ -43,7 +43,7 @@ Many edits you make with Snapmap+ write ordinary SnapMap entity data that works 
 | **Unlock Map Bounds** (`+/-32,671` units, `+/-52` floors) | **Requires Snapmap+ if any module sits past `+/-16,000`** (vanilla rejects out-of-bounds rooms on load) | Checked in **Map > Installed Mods** |
 | **AI Navigation on Blocking Boxes** | **Requires Snapmap+ for custom box routes** (unmodified local loads fall back to stock room floors) | **Yes** |
 | **Campaign-only stock assets** (`Campaign` badge in **Assets** or placed via `sh_target_any`) | **No (Requires Snapmap+ on PC)**; zero mod download because files read straight from each player's DOOM install | **Yes** |
-| **Installed Mods** (placed Toybox items or modules, **Use in this map**, or **World Explorer** pieces in `Extracted Assets`) | **No (Requires Snapmap+ on PC)**; downloaded automatically when players open the map | **Yes** |
+| **Maps using a mod** (a placed item, selected skin or HUD, custom room, applied gameplay rule, or World Explorer piece in `Extracted Assets`) | **No (Requires Snapmap+ on PC)**. Players download the map's content automatically. | **Yes** |
 
 <div class="guide-callout is-tip">
   <p><strong>Check your map anytime:</strong> Open <strong>Map &gt; Installed Mods</strong> in the Studio menu bar and look at the <strong>Who can play it</strong> card to see whether your open map still plays in vanilla SnapMap or requires Snapmap+.</p>
@@ -100,7 +100,7 @@ Published maps that require Snapmap+ carry the **`mods`** search tag in DOOM's b
 
 Press **Play** on any modded map and Snapmap+ downloads the exact files the map's author published automatically in the background. DOOM's loading line shows the progress (`Getting this map's mod content...`), and the match starts as soon as the files arrive. In a co-op lobby, everyone stays in the lobby while missing files download, and the host's match begins once all players have the content.
 
-Downloaded map content goes into `cache\content\` rather than your `mods\` or `workshop\` folders, so playing someone else's map never alters your own editor Toybox or overwrites mods you have installed.
+The map brings the version its author published. Snapmap+ keeps those files in `cache\content\`, separate from your editor library. Playing a map won't install its weapons in your Toybox. To build with those weapons, subscribe to the pack in the Workshop.
 
 <figure class="guide-shot">
   <img src="/images/mods-spider-mastermind.jpg" alt="Fighting a modded Spider Mastermind boss inside a SnapMap arena during Play" loading="lazy">
@@ -138,7 +138,9 @@ Inside the **Workshop** window, three tabs handle everything:
 - **Subscribed:** Snapmap+ checks for updates in the background and places a blue dot on the Workshop button when a new release is out. Click **Update** whenever you're ready to grab changed files (if you are currently in Play or a lobby, the swap waits safely until you return to the editor or menus). Open the **`...`** (**More**) menu on a row to **Make my own copy** or **Unsubscribe...**, and check **Your published maps** at the bottom to see if any map you published still pins an older release.
 - **This PC:** Click **Link this PC** to generate an 8-character code for [snapmapplus.com/link](/link). Linking connects your desktop install to your web account so browser subscriptions follow you automatically.
 
-If you also keep a folder for the same mod in `mods\`, Studio notes **Local copy in mods** and gives your local folder priority over the Workshop download. Want to build your own mod pack or publish one to the Workshop? Head over to the [Modding Guide](/guides/modding).
+If you also have a local folder for that pack, **Local copy in mods** tells you which copy takes priority. In **Mods**, select the pack under **YOUR MODS** or **WORKSHOP MODS** and check **Enabled**. That makes its content available while you build. You choose what goes into a map [by placing or selecting it](#building-sharing-maps-with-mods).
+
+To make your own pack, start with [a crate you can place](/guides/modding#level-1-walkthrough-building-a-simple-props-mod).
 
 ---
 
@@ -225,7 +227,7 @@ Open Object Mode's **Create** menu and you'll find a **`*Custom`** category firs
 
 Drop a **Player Skin** (`Set Player Cosmetics`) node from **`*Custom`** and open its properties in DOOM (or in Studio's **Entities > Properties** subtab):
 
-- **Skin:** Includes three stock outfits out of the box — **Default Armor**, **Bare Hands**, and the campaign **Praetor Suit** — alongside any mod-supplied outfits registered by installed packs. Picking a mod skin automatically slices just that skin into your map without needing **Use in this map**.
+- **Skin** includes **Default Armor**, **Bare Hands**, the campaign **Praetor Suit** and outfits from enabled packs. Choosing a mod outfit on this node adds that skin and its dependencies to the map. Other skins in the pack stay in your library.
 - **Apply On Spawn:** Applies the selected skin automatically when players spawn and on every respawn without wiring an input signal (if several nodes have **Apply On Spawn** enabled, the last node in map order wins). Leave **Apply On Spawn** off when you only want the skin to trigger from logic signals.
 
 Each skin swap updates first-person weapon hands and third-person bodies together across Glory Kills, chainsaw syncs, custom cameras, and co-op teammate views, while hiding the local player's own helmet during first-person sync animations so the camera never clips inside the visor.
@@ -271,7 +273,7 @@ Drop a **Player HUD** (`custom/player_hud`) node from **`*Custom`** and open its
 - **HUD Font:** Choose **Default**, any of DOOM 2016's **10 resident SnapMap fonts** (`TT Supermolot`, `TT Supermolot Bold`, `TT Supermolot Light`, `TT Supermolot Thin`, `TT Supermolot Thin Mono`, `Eurostile Condensed`, `Square 721 Condensed`, `Square 721 Extended`, `Pragmatica Book`, `Venacti`), or any custom font packaged by an installed mod.
 - **Apply On Spawn:** Applies the chosen theme, crosshair, and font automatically on spawn and every respawn without wiring an input signal.
 
-Selecting any mod-supplied HUD theme, crosshair, or font on a **Player HUD** node automatically slices only those HUD files into your map without needing **Use in this map**. 3D **World Text** placed in the level always stays untouched in 3D space regardless of the selected HUD theme.
+A **Player HUD** node brings the selected theme, crosshair and font into the map along with their scripts and assets. For example, picking a crosshair from a weapon pack leaves the pack's unused weapons out of the download. **World Text** stays in the level's 3D space when you switch HUDs.
 
 **Player HUD** exposes the same four co-op-aware pins as **Player Skin**: activator-scoped **`Apply`** and **`Reset to Default`**, map-wide **`Apply to All Players`**, and activator-forwarding **`On Applied`**. Use **`Apply to All Players`** (or **Apply On Spawn**) to style the whole lobby, or wire a trigger or terminal into **`Apply`** to switch a single player's visor mid-mission. To author your own HUD themes, crosshairs, or fonts, see [Weapons, Skins & HUDs](/guides/modding/weapons-and-skins).
 
@@ -588,7 +590,9 @@ Mods expand SnapMap's Toybox and runtime with ported campaign and cross-game dem
 
 ### The Mods Tab (`Your mods` & `Workshop mods`)
 
-The **Mods** tab manages both local folders you added yourself and packs you subscribed to on the Workshop.
+Select a local pack under **YOUR MODS** or a subscription under **WORKSHOP MODS**. Both have the same **Enabled** switch. Turn it off to take that pack out of your SnapMap Editor while keeping its files and subscription. The setting stays on this PC. It leaves `mod.json` alone and keeps a Workshop download marked as unchanged.
+
+If the open map or its undo history still uses the pack, Studio explains why it must stay enabled. To keep that map intact, close it and switch the pack off from a map that doesn't use it. To change the map itself, review **Map > Installed Mods** first. A disabled dependency can be enabled again when you reopen a map.
 
 <figure class="guide-shot">
   <img src="/images/mods-tab-dark.png" alt="Snapmap+ Studio Mods tab showing YOUR MODS and WORKSHOP MODS lists on the left and Mod Details Overview and Toybox items on the right" loading="lazy">
@@ -602,24 +606,19 @@ The **Mods** tab manages both local folders you added yourself and packs you sub
   2. **Files:** Mirrors the mod folder with syntax-highlighted text previews, interactive Asset Workbench previews for models, textures, and sound banks, and an **Open in editor** button.
   3. **Console:** Appears on scripted mods, showing live script run status and the latest 1,000 log lines from Play.
 
-To create your own mod folders, build custom Blueprint modules and standalone worlds, write Lua scripts, or publish a mod to the Workshop, follow the [Modding Guide](/guides/modding) and [Custom Modules & World Creation](/guides/modding/modules-and-worlds).
+To change a local mod, choose **Open folder** and follow the [folder guide](/guides/modding#anatomy-of-a-mod-folder-how-slicing-works). After saving, press **Refresh** and check **Overview** for a build message. For rooms and standalone worlds, see [Custom Modules & Worlds](/guides/modding/modules-and-worlds).
 
 ### Using Mods in a Map & `Map > Installed Mods`
 
-<div class="guide-cards">
-  <div class="guide-card">
-    <h4>Placeable Toybox &amp; Blueprint Mods</h4>
-    <p>Drop any demon, weapon, prop, or skin from Object Mode's Toybox, or place custom rooms and 0-portal worlds from Blueprint Add Mode (under <strong><code>*Custom</code></strong>, custom tabs, or Studio's <strong>Place in Blueprint</strong>; enable <strong>Unlock Map Bounds</strong> first for oversized full-map worlds). Saving records only the placed items or rooms automatically.</p>
-  </div>
-  <div class="guide-card">
-    <h4>Whole-Map Mods (<code>Use in this map</code>)</h4>
-    <p>Mods that change gameplay rules, HUD behavior, or Lua scripts without adding placeable tiles show a <strong>Use in this map</strong> button on their <strong>Overview</strong> tab (click <strong>Remove from map</strong> to take them back out).</p>
-  </div>
-  <div class="guide-card">
-    <h4>Strict Isolation &amp; Editor Tweaks</h4>
-    <p>Installed mods you don't use in the open map stay completely off during Play and never tag your map. Local <strong>editor-only</strong> tweak mods affect only your editor menus and never mark maps as modded.</p>
-  </div>
-</div>
+| What you want | What to do | What the map carries |
+|---|---|---|
+| A prop, demon, weapon or custom logic node | Place the item from the Toybox. | The placed item, its scripts, assets and required shared files. |
+| A custom room or world | In Blueprint Add Mode, choose the room under `*Custom` or its author's tab and place it. | The selected module and its dependencies. |
+| A player outfit or HUD | Place **Player Skin** or **Player HUD** under `*Custom`. Select the mod's outfit, theme, crosshair or font in the node properties. | The selected entries and the files each one needs. |
+| A gameplay rule with nothing to place | In the pack's **Overview**, choose **Apply to map**. Use **Remove from map** to take it out. | The whole-map rule and its support files. |
+| A local menu or property-sheet tweak | Leave the editor tweak enabled. | Nothing. An editor-only change leaves a vanilla map vanilla. |
+
+**Apply to map** appears only for gameplay packs without placeable content. If you enabled a pack of six demons and placed one, the map uses that demon. Check **In this map** before publishing to see which items you picked.
 
 Open **Map > Installed Mods (N)** from the top menu bar anytime to review everything the open map carries:
 
@@ -768,7 +767,7 @@ Snapmap+ unlocks developer console variables and `+<cvar>` launch options automa
 |---|---|
 | `sh_mods [status\|list\|rescan]` | Shows served mod state, lists folders in `mods\`, or rescans and hot-reloads changed local mods (`refresh`). |
 | `sh_mods install "<path>"` / `uninstall "<mod>" [--yes]` | Copies and builds a mod folder into `mods\`, or previews/runs Recycle Bin uninstall. |
-| `sh_mods map [add\|remove "<mod>" [--yes]]` | Prints the open map's mod usage, enables a whole-map mod (`add`), or previews/removes a mod (`remove`). |
+| `sh_mods map [add\|remove "<mod>" [--yes]]` | Prints the open map's mod usage, applies a whole-map gameplay rule (`add`), or previews/removes a mod (`remove`). |
 | `sh_mods choose "<file>/<path>" "<mod>"` | Picks which mod wins a conflict in the open map (same as **Choices between mods**). |
 | `sh_mods doctor [verify]` | Prints every mod's state, plain-English causes, file overrides, and conflicts (`verify` rechecks file hashes). |
 | `noClip` | Toggles no-collision flight during solo Play. |

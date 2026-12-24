@@ -7,57 +7,37 @@ description: Building decoupled Player Skins, declarative type weapon families, 
 
 # Custom Weapons, Player Skins & HUDs
 
-Snapmap+ separates player appearance, weapon packages, and heads-up displays into three independent layers so mods combine cleanly in any map. Large cross-game weapon packs such as DOOM 3 Weapons, DOOM Eternal Weapons, and Call of Duty: World at War Weapons rely on this boundary so mappers can pair any soldier or marine outfit with any firearm without replacing DOOM 2016's core player declaration. Review [Overview, Levels 1-3 & Simple Props](/guides/modding) first if you are setting up your first mod folder in `%LOCALAPPDATA%\snapmap-plus\mods\`.
+A player can wear one pack's armor, carry another pack's weapon and choose a third pack's HUD. You can also ship all three in one folder. Start with the piece you want to change.
 
-<div class="guide-cards">
-  <div class="guide-card">
-    <span class="guide-level-pill is-lvl2">Level 2</span>
-    <h4>Player Skins (<code>"player_skins"</code>)</h4>
-    <p>Own only the player's first-person weapon hands (<code>idHands</code> mesh) and third-person armor (<code>idPlayerBody</code> mesh). Any Player Skin works across stock DOOM 2016 weapons, modded weapons, Glory Kills, chainsaw syncs, and 4-player co-op.</p>
-  </div>
-  <div class="guide-card">
-    <div>
-      <span class="guide-level-pill is-lvl2">Level 2</span>
-      <span class="guide-level-pill is-lvl3">Level 3</span>
-    </div>
-    <h4>Custom Weapons (<code>type weapon</code> + <code>require("weapon")</code>)</h4>
-    <p>Own their weapon and pickup declarations, additive <code>hands_subwebs</code> animations, and firing, reload, or alt-fire mechanics. Declaring <code>owns(...)</code> in each weapon script ensures that placing one pickup carries only that firearm into the map slice.</p>
-  </div>
-  <div class="guide-card">
-    <span class="guide-level-pill is-lvl3">Level 3</span>
-    <h4>HUD Modding Framework (<code>require("hud")</code>)</h4>
-    <p>Decouples weapon telemetry (<code>hud.publish_weapon</code>), modular <strong>Player HUD</strong> themes (<code>hud.register_theme</code>), custom crosshairs, and <code>.ttf</code>/<code>.otf</code>/bitmap fonts from skins and firearms. Published weapons drive DOOM 2016's native 3D Praetor visor on the Default HUD or any active custom theme.</p>
-  </div>
-</div>
+| To change | Add | Test it with |
+|---|---|---|
+| Arms or armor | [`player/skins/doom3_marine.decl`](#packaging-player-skins) | **Player Skin** |
+| A weapon, pickup and animations | [`entities/heavy_rifle.decl`](#authoring-declarative-weapons-type-weapon) | Its Toybox pickup |
+| A reload button or weapon modes | [`scripts/heavy_rifle.lua`](#native-reload-with-weaponclass) | A partly empty magazine or a mode switch |
+| The HUD or aiming reticle | [`player/huds/doom3_visor.decl` and `player/crosshairs/doom3_combat.decl`](#hud-themes-crosshairs-and-fonts) | **Player HUD** |
 
-Stock DOOM 2016 firearms feed straight from bottomless ammo pools, so the stock SnapMap HUD has no `loaded / reserve` magazine counter or reload indicator. Publishing universal weapon telemetry with `hud.publish_weapon` (or automatically through `weapon.register`) lets magazine-fed, thermal, or charge-based weapons drive DOOM 2016's genuine 3D curved Praetor weapon visor in the Default HUD theme, or plug straight into any full **Player HUD** theme such as the DOOM 3 UAC Visor. Switching back to a stock Super Shotgun restores DOOM 2016's native ammo readout immediately, while the active Player Skin continues driving the hands and third-person body underneath both weapons.
+Keep `mod.json` for the pack's listing and identity. Pick a stable lowercase ID for each file. Keep the game-ready meshes, animations, materials, fonts and scripts in their own [asset folders](/guides/modding#top-level-mod-folders). With the pack **Enabled**, place or select one item and check **Map > Installed Mods**. The map carries that choice and the files it needs.
 
 ---
 
-## Packaging Player Skins (`"player_skins"`)
+## Packaging Player Skins
 
-A Player Skin swaps the visual first-person arms and third-person body of one player or the entire lobby without editing `native/generated/decls/entitydef/player/coop.decl`. Register one or more outfits in your mod's `mod.json` under the `"player_skins"` array, pointing each entry at the models your mod folder provides.
+This outfit has both first-person arms and a third-person body. You can supply just one side and choose a stock fallback for the other. The example expects `meshes/skins/doom3_marine/fp_hands.md6.decl` and the body declaration below.
 
-```json
+```decl player/skins/doom3_marine.decl
 {
-  "name": "DOOM 3 Weapons & Marine",
-  "description": "UAC Marine armor, tactical gloves, and Mars City firearms.",
-  "player_skins": [
-    {
-      "id": "doom3_marine",
-      "name": "DOOM 3 Marine",
-      "description": "Standard-issue Mars City armor and tactical gloves.",
-      "first_person": "meshes/skins/doom3_marine/fp_hands.md6",
-      "third_person": "entities/skins/doom3_marine/tp_body",
-      "fallback": "default"
-    }
-  ]
+    type player_skin
+    name "DOOM 3 Marine"
+    description "Mars City armor and tactical gloves."
+    first_person "meshes/skins/doom3_marine/fp_hands.md6"
+    third_person "entities/skins/doom3_marine/tp_body"
+    fallback default
 }
 ```
 
 | Field | Required | Accepted Values & Rules |
 |---|---|---|
-| `id` | **Yes** | Unique lowercase identifier using letters, digits, hyphens, or underscores (`a-z`, `0-9`, `_`, `-`). |
+| Filename | Required | `doom3_marine.decl` gives the skin its ID, `doom3_marine`. Use lowercase letters, digits, hyphens and underscores. |
 | `name` | **Yes** | Display label shown in the **Player Skin** node's **Skin** property picker inside DOOM and Studio. |
 | `description` | Optional | Short summary displayed in property help text and Workshop details. |
 | `first_person` | At least one side | Mod-relative `md6Def` path (without `.decl`) weighted to DOOM 2016's first-person hands skeleton. |
@@ -66,14 +46,13 @@ A Player Skin swaps the visual first-person arms and third-person body of one pl
 
 ### Skeleton, Mesh & Character Material Requirements
 
-First-person and third-person player rigs use distinct skeletons in DOOM 2016 so close-up weapon handling and full-body world animations both deform cleanly. Your skin's meshes and materials follow DOOM's character pipeline so every weapon, sync kill, and lighting environment looks right out of the box:
+Choose meshes that follow the stock skeletons. First-person arms need to line up with the weapon. The body must also work in co-op, third-person cameras and synchronized animations.
 
-- **First-person (`first_person`):** Point this field at an `md6Def` (such as `meshes/skins/doom3_marine/fp_hands.md6.decl`) weighted to DOOM 2016's first-person hands skeleton (`player/fp_hands.md6`). Because the finger, wrist, forearm-roll, and `righthandattach` joints match the stock rig, both stock DOOM 2016 weapon subwebs and modded `hands_subwebs` drive the new hands directly.
-- **Third-person (`third_person`):** Point this field at an `entityDef` inheriting `player_tp_body_mp` (or a compatible `md6Def`) rigged to DOOM's 91-joint multiplayer sync skeleton. Include both the head and torso meshes so third-person cameras, co-op teammates, and Glory Kills render full armor; Snapmap+ adapts the same mesh to the movement skeleton, automatically hides the local player's own head and visor during first-person sync kills so the camera never clips inside the helmet, and rebinds the player's wound FX animator across skin swaps so active gore tags stay attached.
-- **Character skin materials (`skinvmtr`):** Give `fp_hands` and `tp_body` surfaces virtual-textured character materials (`ambientprogram "skinvmtr"` or `"snapmapplus/emissive/skinvmtr"`, or Graphics SDK `type layered` / `type recolourable` materials compiled onto `skinvmtr`) backed by a `virtual-textures/` page atlas rather than static-prop `outsidenonvmtr`. Set `surftype_flesh` with subsurface scattering (`sss`) and calibrated specular gloss on exposed skin (and `surftype_metal` on armor plates) so close-up hands and third-person armor match DOOM 2016's character lighting and specular response.
+- **First person** (`first_person`) points to a model definition such as `meshes/skins/doom3_marine/fp_hands.md6`. Weight the mesh to the hands skeleton in `player/fp_hands.md6`. Check the finger, wrist, forearm and `righthandattach` joints with a stock weapon and a custom one.
+- **Third person** (`third_person`) can use an entity definition that inherits `player_tp_body_mp` or a compatible model. Include a head and torso rigged to the multiplayer sync skeleton. Try a Glory Kill and check the outfit from a teammate’s view.
+- **Character materials** use `skinvmtr` for hands and armor. Match the surface type to the part of the mesh, such as `surftype_metal` for armor. See [character materials](/guides/modding/converters-and-graphics) for virtual textures and recolouring.
 
-```decl
-// entities/skins/doom3_marine/tp_body.decl
+```decl entities/skins/doom3_marine/tp_body.decl
 {
     inherit = "player_tp_body_mp";
     edit = {
@@ -96,16 +75,14 @@ Map authors apply skins without scripts by placing a **Player Skin** logic node 
 - **Per-player inputs (`Apply`, `Reset to Default`):** Affect only the activating player and ignore signals without a player activator (such as timers or props). **On Applied** forwards that original activator to downstream logic only when the input succeeds.
 - **Lobby-wide application:** Use **Apply to All Players** (works from Map Start or timers), drive **Apply** through a **For Each Player** iterator, or enable **Apply On Spawn** to dress every player on initial spawn and respawn (if multiple nodes enable **Apply On Spawn**, the last one in map order wins).
 
-Choosing `mods/<salt>/player_skins/doom3_marine` on a **Player Skin** node stores `edit.sh_props.sh_player_skin` and automatically slices only that skin's meshes, materials, and textures into the map without turning on **Use in this map** (see the [Player Guide](/guides/player) for full co-op wiring examples).
+Choose **DOOM 3 Marine** and wire an event to **Apply**. The map records the selected outfit. You can change the display name without renaming the file.
 
 <figure class="guide-shot">
   <img src="/images/player-skin-ingame.jpg" alt="Selecting a Player Skin on the *Custom > Player Skin logic node in DOOM" loading="lazy">
   <figcaption>Selecting a modded outfit on the <strong>*Custom &gt; Player Skin</strong> logic node inside DOOM's SnapMap editor.</figcaption>
 </figure>
 
-<div class="guide-callout is-tip">
-  <p><strong>Bundling outfits inside a weapon pack:</strong> A single <code>mod.json</code> can ship both custom weapons and matching soldier skins, just as Call of Duty: World at War Weapons bundles US Marine, Red Army, and Marine Raider skins alongside 38 firearms. Scope each weapon script with <code>owns("entities/&lt;weapon&gt;")</code> so placing one rifle slices only that rifle, picking one skin on a <strong>Player Skin</strong> node slices only that outfit, and neither pulls unused assets from the rest of the pack into the map.</p>
-</div>
+**Check the pack one item at a time.** Place a weapon and leave the skin on its stock setting. Verify that the unused outfit stays out of the map. Then choose the custom skin and check your own hands in Play and the third-person body from another player's view.
 
 <figure class="guide-shot">
   <img src="/images/modding-weapons-waw-wonder.jpg" alt="Firing blue lightning arcs from the World at War Wunderwaffe DG-2 into a Cosmic Baron with Marine Raider hands and a custom 1 | 15 ammo card" loading="lazy">
@@ -114,17 +91,14 @@ Choosing `mods/<salt>/player_skins/doom3_marine` on a **Player Skin** node store
 
 ### Inspecting & Switching Skins in Lua
 
-Server-side scripts share the exact per-player skin selection used by the **Player Skin** logic node and replicate changes to co-op peers automatically. Call `player.skins()` to enumerate every stock and modded skin available in the active map, `ply:skin()` to read a player's active canonical key (or `nil` if gone), `ply:set_skin(key)` to switch outfits (accepting `"default"`, `"bare_hands"`, `"praetor"`, a full `"mods/<salt>/player_skins/<id>"`, or your own mod's `"<id>"` / `"player_skins/<id>"`), and `ply:reset_skin()` to restore stock Default Armor.
+Use a **Player Skin** node for a mapper's choice. The following alternative deliberately applies the outfit on every spawn. It is a shared entry in a pack intended to use this skin throughout the map. Omit this script when players should be able to use just the weapons.
 
 ```lua scripts/suit_check.lua
 api = 1
 
 on.player_spawn("suit_check", function(ply)
-  for _, entry in ipairs(player.skins()) do
-    -- entry contains { id = "...", name = "...", mod = "<salt>" (nil for stock skins) }
-  end
-
-  -- Inside the owning mod, "doom3_marine" resolves to "mods/<salt>/player_skins/doom3_marine".
+  -- The host applies the selected outfit to the spawning player.
+  -- Use the ID from this mod's skin filename.
   -- Stock keys "default", "bare_hands", and "praetor" are always available.
   if not ply:set_skin("doom3_marine") then
     ply:reset_skin()
@@ -138,72 +112,29 @@ If an unknown key is passed to `ply:set_skin`, the call returns `false` and keep
 
 ## Authoring Declarative Weapons (`type weapon`)
 
-A single `entities/<name>.decl` file starting with `type weapon` compiles a complete DOOM 2016 weapon family when you press **Refresh** in Studio's **Mods** tab. You write human-readable model, subweb, ammo, timing, and Toybox fields once, add optional `mod <variant_id> { ... }` blocks for weapon-mod variants, and use `edit { ... }` whenever you need direct `idDeclWeapon` overrides.
+Use one `type weapon` file for the weapon, its pickup and its tile. Omit `family` to get an independent family based on the mod identity and full declaration ID. Use a shared symbolic name such as `family "outpost_rifles"` to group related weapons. Low numeric values can select a stock weapon mask.
 
-```decl
-// entities/heavy_rifle.decl
+This example assumes a compatible parent weapon, your own `decls/ammo/rifle_rounds.decl` and two MD6 model definitions. The short `viewmodel` form is useful with an existing hands graph. For the example's custom firing and reload actions, replace that line with the [clip block](#viewmodel-clips-and-frame-cues) below.
+
+```decl entities/heavy_rifle.decl
 {
     type weapon
     name "Heavy Assault Carbine"
-    description "Scoped tactical carbine with micro-missile and precision-bolt attachments."
+    description "Thirty rounds per magazine."
     category "UAC Armory"
-    toybox true
-
-    base "weapon/player/heavy_assault_rifle_mp"
+    base "weapon/player/coop/loadout/heavy_assault_rifle_mp_base"
     viewmodel "meshes/weapons/heavy_rifle/view.md6"
     worldmodel "meshes/weapons/heavy_rifle/world.md6"
-    pickup_model "meshes/weapons/heavy_rifle/pickup.lwo"
-    subweb "heavy_rifle"
-
-    ammo "ammo/coop/bullets_large"
+    ammo "decls/ammo/rifle_rounds"
+    clip 30
     fire_interval 95
-    slot 3
-    family 120
-    secondary none
-
-    fx "effects/weapons/heavy_rifle_1p"
-    fx_3rd "effects/weapons/heavy_rifle_3p"
-    icon "materials/ui/heavy_rifle_icon"
-    play_pickup_animation false
     starting_ammo 90
-
-    edit {
-        hasLoopingShootState = true;
-        ironSightZoom = {
-            hasBlendedZoom = true;
-            zoomShootState = "";
-            zoomedHandsFOV = 52;
-            zoomedFOV = 60;
-        }
-        sh_props = {
-            offensive_capabilities = "RANGE_MEDIUM AUTOMATIC";
-        }
-    }
-
-    mod micro_missiles {
-        name "Heavy Carbine (Micro Missiles)"
-        fx "effects/weapons/heavy_rifle_mm_1p"
-        toybox false
-    }
-
-    mod precision_bolt {
-        name "Heavy Carbine (Precision Bolt)"
-        fx "effects/weapons/heavy_rifle_pb_1p"
-        toybox false
-        edit {
-            firingInterval = 420;
-        }
-    }
+    slot 3
+    secondary none
 }
 ```
 
-From that single file, the `type weapon` compiler emits five linked pieces under your mod's identity (`mods/<salt>/heavy_rifle`). Pressing **Refresh** builds all five declarations together without intermediate scripts or manual string tables:
-
-1. **Primary and variant `weapon` decls:** `generated/decls/weapon/mods/<salt>/heavy_rifle.decl` inheriting `base`, plus child variant `weapon` decls (`heavy_rifle_micro_missiles` and `heavy_rifle_precision_bolt`) that inherit the primary weapon decl and apply their overrides. Setting `toybox false` inside each `mod` block compiles the child `weapon` decl for runtime `ply:swap_weapon_variant(...)` switching while keeping a single clean weapon tile in the Toybox.
-2. **Inventory `propItem` decl:** Inherits `weapon/coop/base` with `inventoryDecl` pointing at the compiled weapon declaration.
-3. **Static and drop pickup `entityDef`s:** `heavy_rifle_pickup` (inheriting `coop/pickup/default` with `hideOnUse = false`) and `heavy_rifle_drop` (inheriting `coop/pickup/default_drop`) bound to the pickup model and `propItem`.
-4. **Placeable SnapMap spawner `entityDef`:** An `idSnapMapGameEntity_Spawner` at `generated/decls/entitydef/mods/<salt>/heavy_rifle.decl` wiring `spawnerEntityPair` (`entityStatic` and `entityPinata`), `useableComponentDecl`, `renderModelToUse`, `lootData`, and `sh_props`.
-5. **Toybox tile & `#str_` localization tags:** A `snapEditorEntityDef` row inheriting `weapons/weapon_base` with deterministic `#str_sh_wpn_<hex8>_*` display name, description, and category string keys.
+Press **Refresh** to build the primary weapon, inventory item, pickup and drop, placeable spawner, Toybox row and display strings. Optional child modes inherit the primary weapon's settings. Pick up the carbine in Play and check its initial ammo before adding Lua.
 
 <figure class="guide-shot">
   <img src="/images/modding-weapons-toybox.jpg" alt="DOOM SnapMap Weapons Toybox open with the Wunderwaffe DG-2 tile selected, showing custom weapon icons, description card, and live 3D pickup preview" loading="lazy">
@@ -221,14 +152,15 @@ Every keyword below is validated at build time when you press **Refresh**. An un
 | `category` | `categoryNameTag` | Toybox tab heading; defaults to `#str_snapentity_category_weapons` (**Weapons**) when omitted. |
 | `toybox` | Spawner + `snapEditorEntityDef` | `true`/`false` (or `yes`/`no`, default `true`). Controls whether a placeable Toybox pickup chain is generated; also usable per `mod <id>` block. |
 | `base` | `inherit` on `weapon` decl | Stock or mod `idDeclWeapon` parent declaration. |
-| `viewmodel` | `handsModelMD6` | First-person weapon `md6Def` path. |
+| `viewmodel` | `handsModelMD6` | First-person `.md6` reference or a block with a model, rig and clips. |
 | `worldmodel` | `thirdPersonMD6` | Third-person weapon `md6Def` path carried by the player body. |
 | `pickup_model` | `renderModelToUse` & pickup `model` | World mesh (`.lwo`, `.bmodel`, or `.md6`) displayed on pickups and Toybox previews; falls back to `worldmodel` when omitted. |
-| `subweb` | `subweb_normal` | First-person `fp_hands_mp` animation subweb name driving hands and weapon clips. |
+| `subweb` | `subweb_normal` | Name of a hand-authored graph when using the short `viewmodel` form. A structured rig generates its own. |
 | `ammo` | `initialAmmoDecl` & `validAmmoClips[0]` | Ammo declaration consumed by the weapon. |
+| `clip` | `validAmmoClips[0]` | Positive whole number of rounds per magazine. Requires `ammo`. One round per shot and a full magazine per reload. |
 | `fire_interval` | `firingInterval` | Positive shot interval in milliseconds (for example `95` for ~630 RPM). |
 | `slot` | `weaponSelectionGroup` | Integer `0` through `9`, emitted as `"WEAPONSELECTIONGROUP_<slot>"`. |
-| `family` | `snapWeaponFamily` | Non-negative integer or family name controlling SnapMap weapon-slot replacement and Player Loadout grouping. |
+| `family` | `snapWeaponFamily` | Omit for an independent family or supply a shared symbolic name. Older numeric values remain readable. |
 | `secondary` | `secondaryFireDecl` | Secondary fire `weapon` decl name, or `none` / `NULL` to clear an inherited stock alt-fire. |
 | `fx` / `fx_3rd` | `weaponFX` / `thirdPersonWeaponFX` | First-person and third-person muzzle, shell, and idle `fx` declarations (see [Converters & the Graphics SDK](/guides/modding/converters-and-graphics)). |
 | `reticle` | `reticle` | Native `weaponReticle` decl name (leave unset when drawing a scripted crosshair with `require("weapon")` or `require("hud")`). |
@@ -238,42 +170,56 @@ Every keyword below is validated at build time when you press **Refresh**. An un
 | `edit { ... }` | Merged into `weapon` `edit` | Arbitrary nested `idDeclWeapon` fields (`ironSightZoom`, `fireModeSingle`, `spread`, `kick`, `sh_props`), usable at top level and inside `mod <id>`. |
 | `mod <id> { ... }` | Child `<weapon>_<id>` decls | Compiles a child variant inheriting the primary weapon; accepts `name`/`label`, `description`, `secondary`, `fx`, `fx_3rd`, `reticle`, `icon`, `toybox`, `play_pickup_animation`/`play_intro`, `starting_ammo`, and `edit { ... }`. |
 
-### First-Person Rig Hooks in `mod.json`
+### Viewmodel clips and frame cues
 
-Custom weapons from external games bring their own viewmodels, mount offsets, animation clips, and frame notifies. Registering three arrays in `mod.json` lets Snapmap+ merge your weapon rigs onto DOOM 2016's hands and multiplayer body at serve time without touching stock files or colliding with other active weapon mods:
+Replace just the `viewmodel` line in the carbine declaration with this block. The file label shows where to put it. Keep the outer `type weapon` and its other fields. The example uses custom hand and body models, an animated bolt, a magazine submesh named `mag` and a sound named `decls/sound/rifle_shot`. Omit `hands` and `body` to use the default bases with compatible clips.
 
-```json
-{
-  "name": "UAC Heavy Armory",
-  "description": "Custom carbines and launchers with additive first-person subwebs.",
-  "hands_subwebs": [
-    "decls/hands_subweb/heavy_rifle.decl"
-  ],
-  "attachment_tags": [
-    "mods/k8m2p4rx/meshes/weapons/heavy_rifle/hands_carrier.md6",
-    "mods/k8m2p4rx/meshes/weapons/heavy_rifle/body_carrier.md6"
-  ],
-  "animation_events": [
-    "mods/k8m2p4rx/meshes/weapons/heavy_rifle/hands_carrier.md6"
-  ]
+```decl entities/heavy_rifle.decl
+viewmodel {
+    model "meshes/weapons/heavy_rifle/view.md6"
+    hands "meshes/weapons/heavy_rifle/hands_carrier.md6"
+    body "meshes/weapons/heavy_rifle/body.md6"
+    attach righthandattach
+    muzzle tag_flash
+    clip idle {
+        animation "animations/heavy_rifle/idle.md6anim"
+        loop yes
+    }
+    clip shoot {
+        animation "animations/heavy_rifle/fire.md6anim"
+        view_animation "animations/heavy_rifle/bolt.md6anim"
+        fps 30
+        at 1 sound "decls/sound/rifle_shot"
+        at 1 fire
+    }
+    clip reload {
+        animation "animations/heavy_rifle/reload.md6anim"
+        fps 30
+        loop no
+        at 3 hide mag
+        at 7 show mag
+        at 8 reload
+        at 9 event done
+    }
 }
 ```
 
-- **`"hands_subwebs"`:** Lists fragment files stored under `decls/hands_subweb/<name>.decl`. Inside each fragment, `modelIndex = 0` refers to the player's hands and `modelIndex = 1..K` refer to the weapon models declared in `modelInfos`. At serve time, Snapmap+ composes every active mod's fragments onto `player/fp_hands_mp` (and `fp_hands_mp_d1`), remaps model indices without collisions, generates all `bringdown` to `bringup` and `bringup_intro` weapon-switch edges across the web, and links each weapon decl naming that `subweb` so map slicing carries only the fragments and `.bmd6anim` clips of placed weapons.
-- **`"attachment_tags"`:** Lists carrier `md6Def` names in your mod (`mods/<salt>/<path>.md6`) that start with `init { inherit "player/fp_hands.md6" }` (for first-person hands) or the third-person player `md6Def` and supply a `props { prop "mods/<salt>/meshes/weapons/heavy_rifle/view.md6" { tag "right_hand" { trans ( x y z ) rot ( x y z w ) parent "righthandattach" } } }` block. DOOM reads those mount tags to attach your viewmodel and worldmodel cleanly, while muzzle and brass ejection tags (`tag_flash`, `tag_brass`) stay directly on the weapon's own `view.md6.decl` and `world.md6.decl`.
-- **`"animation_events"`:** Lists carrier `md6Def` names in your mod that inherit the target player or weapon model and declare `events { anim "md6/mods/<salt>/animations/<clip>.md6anim" { event ... } }` blocks. Frame-accurate notifies such as `ae_fireWeaponRight` and `ae_soundWeapon` fire on your mod's retargeted clips without editing stock `fp_hands.md6`.
+1. Use [`md6.py` and `animation.py`](/guides/modding/converters-and-graphics#common-cli-workflow-examples) to check the attachment joints, action names and clip lengths. The reference `animations/heavy_rifle/fire.md6anim` points to `animations/heavy_rifle/fire.bmd6anim` on disk.
+2. Count frames from **1**. At 30 fps, `at 8 reload` transfers ammo about 0.23 seconds into the action. The reload clip in this example needs at least nine frames. **Refresh** checks the clip, positive frame rate and available cooked frame bounds. The compiler converts frames to native indices.
+3. Put cues in playback order. `sound`, `fire`, `reload` and `event` run on the hands track. `hide` and `show` take a mesh name. For an effect, use a condition such as `at 2 fx FX_CINEMATIC_5`. If you provide a separate `view_animation` for a state, it receives the visual cues.
+4. Test the pickup alone. **Refresh** builds the hands graph, attachment tags and frame events for this weapon. It also finds local graph fragments and carrier models referenced by hand-authored weapons. Keep all three registration lists out of `mod.json` when building a new rig.
 
 ### Magazine Reserve Ammo, Player Loadouts & Critical Headshots
 
-Custom weapons with removable magazines and source-game precision damage work natively across SnapMap pickups, **Player Loadout** nodes, and both hitscan and physical projectile firing paths without per-map workaround scripts:
+Keep the ammo and weapon in the same mod for native magazine handling. In `decls/ammo/rifle_rounds.decl` start with ammo suitable for the weapon's projectile. Set `count` for the reserve grant, `maxCount` for its limit and `sharedAmmoPoolDecl = NULL` to give it a separate pool. Keep projectile, damage and low-ammo settings in the corresponding declarations.
 
-- **Magazine reserve ammo & `Player Loadout`:** Set `noAmmoCache = false`, `infiniteAmmo = false`, `initialAmmoDecl`, and `validAmmoClips` (`validAmmoDecl`, `clipType`, `clipSize`) on your weapon declaration. Whether a player collects a placed pickup, receives the gun from `ply:give_weapon(...)`, or spawns through a SnapMap **Player Loadout** (`Give Loadout`) node, Snapmap+ checks the weapon decl's own `infiniteAmmo` flag and automatically grants the starting reserve `idAmmoItem` stack alongside the loaded magazine clip, replicates the magazine state to co-op owners, registers the ammo decl with SnapMap's universal ammo refill pools, populates the Weapon Wheel and gamepad QuickFlip, and wires native <kbd>R</kbd> reload plus empty-clip auto-reload. Assigning a unique `family` integer (`1..16383`) keeps the weapon distinct inside **Player Loadout** slot pickers.
-- **2x critical headshots (hitscan & physical projectiles):** Set `headshotAddDamageScale = 1` inside `edit.damageParms` on direct-hit damage declarations, and keep `headshotAddDamageScale = 0` on splash or AOE damage declarations so blasts never multiply off a head sphere. When paired with an enemy's `head` `hitTestGroup` (`damageScale = 2`), head hits deal exact `2.0x` damage and pop yellow critical damage numbers. In stock DOOM 2016, convex physical `idProjectile` sweeps stop against `CONTENTS_AI` before reaching skeletal hit-test spheres; Snapmap+ automatically upgrades direct `idProjectile` hits (and scripted `damage_hit` calls carrying `point` or `from`) at impact via a centerline `CONTENTS_SHOTCLIP` point trace so rockets, plasma bolts, and slow rounds resolve head and weakpoint spheres just like hitscan bullets.
+The weapon's `clip 30` sets magazine capacity. `starting_ammo 90` sets the pickup grant. Neither is a timer. Test a pickup and a **Player Loadout** separately, then check an empty magazine and a partial reload with less than a full clip left in reserve.
 
-```decl
-// decls/damage/heavy_rifle_direct.decl (direct hit: 2.0x yellow crit on head)
+For different damage on direct and splash hits, keep their damage declarations separate. Connect each one to the appropriate damage path on your projectile. The following examples give the direct hit an additional headshot multiplier and leave splash damage unchanged.
+
+```decl decls/damage/heavy_rifle_direct.decl
 {
-    inherit = "damage/player/coop/loadout/heavy_assault_rifle_mp";
+    inherit = "damage/player/coop/loadout/heavy_assault_rifle_mp_base";
     edit = {
         damageParms = {
             minDamage = 28;
@@ -282,10 +228,11 @@ Custom weapons with removable magazines and source-game precision damage work na
         }
     }
 }
+```
 
-// decls/damage/heavy_rifle_splash.decl (AOE blast: never head-multiplied)
+```decl decls/damage/heavy_rifle_splash.decl
 {
-    inherit = "damage/player/coop/loadout/rocket_launcher_mp_splash";
+    inherit = "damage/player/coop/loadout/rocket_launcher_mp_base_splash";
     edit = {
         damageParms = {
             minDamage = 45;
@@ -306,14 +253,35 @@ Standard Toybox weapon tiles place an `idSnapMapGameEntity_Spawner` whose `rende
 
 ## Scripting Weapon Mechanics (`require("weapon")`, `combat`, & Audio)
 
-When a weapon needs custom projectiles, reload logic, melee bayonets, weapon-mod attachments, or heat and charge meters, add a script in `scripts/<weapon>.lua`. Declare `api = 1` at the top and mark ownership with `owns("entities/<weapon>")` so the script and every asset it names travel only with maps that place that weapon pickup. See [Lua Engine API & Domain Kits](/guides/modding/api) for the complete `weapon`, `combat`, `player`, and `audio` call tables.
+Choose one controller per weapon. Use `weapon.class` for a single weapon with a native magazine. Use `weapon.register` for custom modes, heat or charge meters. Both supply basic HUD data automatically.
 
-### Recipe A: Reloadable Projectile & Gore-Aware Weapon
+### Native reload with `weapon.class`
 
-This script binds to `entities/grenade_rifle.decl`, shapes launched grenades with `on.weapon_projectile`, inspects first-person `idHands` and muzzle transforms, and routes bayonet or blast hits through `require("combat").damage_hit`. Mapping hits to stock DOOM 2016 damage archetypes (`rifle`, `shotgun`, `super_shotgun`, `plasma`, `rocket`, `gauss`, `melee`, `heavy_melee`, `chainsaw`, `bfg`) drives authentic directional gore wounds, falters, Glory Kill staggers, weakpoint breaks, and gibs on every stock and modded demon without writing per-enemy damage declarations.
+The carbine already has a magazine and a reload clip. Add an entry to handle the input and observe the native reload.
 
-```lua
--- scripts/grenade_rifle.lua
+```lua scripts/heavy_rifle.lua
+api = 1
+owns("entities/heavy_rifle")
+
+local weapon = require("weapon")
+local rifle = weapon.class({
+  reload = true,
+  on_reload = function(ply, phase, mode, gun)
+    if phase == "finish" then
+      local loaded, capacity, reserve = ply:weapon_magazine()
+      if loaded then print("Carbine", loaded, capacity, reserve) end
+    end
+  end,
+}):bind("heavy_rifle")
+```
+
+`owns` keeps the entry with the placed weapon. `:bind` attaches the controller to its ID. Fire a few shots, press **RELOAD** once and check the magazine and reserve in the HUD. The kit requests the hands action and forwards input from a co-op client. The host receives `"start"` and `"finish"`. Native code moves the rounds on the reload cue. Leave inventory changes out of the callback.
+
+### A separate projectile weapon with a melee alt-fire
+
+This example uses `entities/grenade_rifle.decl`, a `bullets/rifle_grenade` projectile and a melee action. Its secondary action is a bayonet strike. Use the preceding class for the carbine's reload.
+
+```lua scripts/grenade_rifle.lua
 api = 1
 owns("entities/grenade_rifle")
 
@@ -343,23 +311,14 @@ weapon.register("grenade_rifle", {
   archetype = "rifle",
   gore = "default",
 
-  on_deploy = function(ply)
-    local hands = ply:hands()
-    if hands and hands:exists() then
-      -- hands is the player's live idHands handle; ply:hands_state() reads active animWeb node.
-      local st = ply:hands_state()
-      if st and st.node == "bringup_intro" then
-        audio.play_wav("grenade_rifle_safety.wav", { entity = ply, volume = 0.85 })
-      end
-    end
-  end,
-
-  -- Alt-fire performs a quick bayonet slash with authentic heavy-melee falter and gore.
+  -- Play the local animation. The host applies the hit.
   alt_fire = function(ply)
-    ply:hands_play_action("*/melee", { interrupt_path = 2, interrupt_blend = 1 })
-
-    -- Read 1P muzzle pose (or use body:tag_frame("tag_flash") on 3P animated entities).
+    if ply == player.local_player() then
+      ply:hands_play_action("*/melee", { interrupt_path = 2, interrupt_blend = 1 })
+    end
+    if net.is_client() then return end
     local _, fwd = ply:weapon_muzzle_pos()
+    if not fwd then return end
     combat.swing(ply, {
       dir = fwd,
       range = 108,
@@ -377,22 +336,37 @@ weapon.register("grenade_rifle", {
 
 <figure class="guide-shot">
   <img src="/images/modding-weapons-mid-reload-hud.jpg" alt="First-person World at War US Marine hands gripping a PPSh-41 drum magazine mid-reload with a 53 | 355 bottom-right HUD counter" loading="lazy">
-  <figcaption>Additive <code>hands_subwebs</code> driving a first-person <strong>PPSh-41</strong> drum reload over a World at War US Marine skin while the bottom-right card tracks <code>53 | 355</code>.</figcaption>
+  <figcaption>A custom hands graph drives a first-person <strong>PPSh-41</strong> drum reload over a World at War US Marine skin while the bottom-right card tracks <code>53 | 355</code>.</figcaption>
 </figure>
 
-### Recipe B: Multi-Mod Weapon with Alt-Fire & Submesh Attachments
+### Alternate modes and submeshes
 
-Passing a `mods = { ... }` table to `weapon.register` turns a `type weapon` family with `mod <variant_id>` blocks into a multi-mode firearm. Pressing the swap button (here <kbd>R</kbd> via `mod_swap_button = "RELOAD"`) switches the active child `weapon` declaration with `ply:swap_weapon_variant`, preserves ammo, plays the `"mod_swap"` first-person hands action, toggles physical scope or missile-rack submeshes on the viewmodel via `ply:weapon_set_submesh`, and swaps the active alt-fire and custom crosshair.
+For a carbine with two alternate firing modes, add these child declarations inside `entities/heavy_rifle.decl` before its closing brace. The example assumes a model with `mod_missiles` and `mod_scope` submeshes and a `mod_swap` action. Supply your own action or omit `hands_action` if the rig has no mode-switch clip.
 
-```lua
--- scripts/heavy_rifle.lua
+```decl entities/heavy_rifle.decl
+mod micro_missiles {
+    name "Carbine (Micro Missiles)"
+    toybox no
+}
+mod precision_bolt {
+    name "Carbine (Precision Bolt)"
+    toybox no
+    edit {
+        firingInterval = 420;
+    }
+}
+```
+
+Replace the single-mode script with the following controller. **ALTFIRE** uses the current mode. **ZOOM** cycles modes on a weapon with no separate zoom function. Choose a different free control if you use sights. Leave **RELOAD** free. This example handles mode changes and meters only. For custom manual reload handling, provide that input separately.
+
+```lua scripts/heavy_rifle.lua
 api = 1
 owns("entities/heavy_rifle")
 
 local weapon = require("weapon")
 
 weapon.register("heavy_rifle", {
-  mod_swap_button = "RELOAD",
+  mod_swap_button = "ZOOM",
   mod_swap_cooldown = 0.35,
   hide_stock_reticle = true,
   heat_decay = 0.40,
@@ -413,8 +387,8 @@ weapon.register("heavy_rifle", {
         local muzzle, fwd = ply:weapon_muzzle_pos()
         if not muzzle or not fwd then return end
         swep:add_heat(0.24, ply)
+        if net.is_client() then return end
         swep:hitscan(ply, { range = 3200, amount = 48 })
-        audio.post_event("play_heavy_rifle_missile", ply)
       end,
       reticle = { gap = 8, length = 10, arc_radius = 22, arc_source = "heat" },
     },
@@ -432,9 +406,9 @@ weapon.register("heavy_rifle", {
       alt_fire = function(ply, active, cmd, swep)
         if swep:charge(ply) < 1.0 then return end
         swep:set_charge(0, ply)
+        if net.is_client() then return end
         swep:hitscan(ply, { range = 8192, amount = 180, radius = 4 })
         ply:set_view_kick({ pitch = -2.4, fov = 3.0 })
-        audio.post_event("play_heavy_rifle_bolt", ply)
       end,
       reticle = { gap = 4, length = 14, dot_radius = 2, ring_radius = 18 },
     },
@@ -444,7 +418,7 @@ weapon.register("heavy_rifle", {
 
 `weapon.register` stores cooldowns, active mod indices, button edges, heat, overheat lockouts, and charge fractions in a weak-keyed per-player table so four co-op players wielding the same rifle never share state. Submesh visibility changes made by `ply:weapon_set_submesh` are tracked per player and restored automatically when the map unloads.
 
-### Recipe C: Gravity-Gun & Physics Capture (`weapon.tractor_beam`)
+### Gravity gun and physics capture (`weapon.tractor_beam`)
 
 Build tractor-beam and gravity-gun weapons (such as DOOM 3: Resurrection of Evil's Ionized Plasma Levitator / Grabber) on the server with `weapon.tractor_beam(options)`. One controller serves every co-op player wielding the weapon while tracking claimed targets internally so two players cannot pull the same object at once.
 
@@ -455,8 +429,7 @@ Build tractor-beam and gravity-gun weapons (such as DOOM 3: Resurrection of Evil
 | `beam:hold(grip, eye, forward, now)` | Sweeps the held bounding box with `physics.trace_box` up to `distance` units ahead of `eye`, smoothly pulling `grip.point` at rate `response` without clipping bodies into walls. Returns `nil` if the target dies or gets pinched against geometry. |
 | `beam:release(grip, direction)` | Releases the claim. Passing a normalized `direction` launches a caught shot as a fresh player-credited round via `owner:launch(decl, pos, direction * speed)` (without firing the equipped weapon or spending ammo), or restores solidity, clears `emp_stun`, wakes physics, and hurls physical bodies at `direction * speed`. Passing `nil` drops the object cleanly. |
 
-```lua
--- scripts/grabber.lua
+```lua scripts/grabber.lua
 api = 1
 owns("entities/grabber")
 
@@ -569,34 +542,30 @@ on.collide("grabber_impact", function(e, _, hit)
 end)
 ```
 
-### Weapon Audio: Wwise Sound Banks vs. Plain `.wav` Files
+### Weapon audio with sound banks or WAV files
 
-Snapmap+ supports two isolated audio pipelines for weapon fire, mechanical foley, reload clicks, and distant third-person echoes. Choose Wwise sound banks when porting multi-layered sound shaders, or drop plain `.wav` files into your folder when you want instant spatial playback without building banks:
+For Wwise, pair a `sounds/*.bnk` bank with a sound declaration for each event. For example, `sounds/heavy_rifle_bolt.decl` refers to `play_heavy_rifle_bolt`. Snapmap+ gives each mod's banks and events private IDs.
 
-<div class="guide-cards">
-  <div class="guide-card">
-    <h4>Wwise Sound Banks (<code>sounds/*.bnk</code> + <code>sounds/*.decl</code>)</h4>
-    <p>Name each sound declaration for its Wwise event: <code>sounds/heavy_rifle_bolt.decl</code> triggers <code>play_heavy_rifle_bolt</code> inside your <code>sounds/*.bnk</code> bank. Snapmap+ salt-isolates every mod bank and event ID automatically so names never clash with DOOM 2016 or other mods, and <strong>Refresh</strong> warns if a sound decl names an event missing from your banks.</p>
-  </div>
-  <div class="guide-card">
-    <h4>Zero-Wwise Plain Audio (<code>sounds/*.wav</code> or <code>audio/*.wav</code>)</h4>
-    <p>Drop standard PCM <code>.wav</code> files into <code>sounds/</code> or <code>audio/</code> with zero Wwise project setup. Scripts play them through Snapmap+'s 32-voice software PCM mixer in 2D or 3D entity-attached space with live volume, pitch, and distance attenuation controls.</p>
-  </div>
-</div>
+For recorded effects, put a PCM WAV in `audio/` or `sounds/` and call `audio.play_wav`. Use `entity` to follow a moving player or `position` for a fixed sound source.
+
+For a local magazine sound, put `rifle_mag_out.wav` in `audio/`. This entry plays it once when the carbine enters its reload action. Skip it if the animation already triggers the same sound.
 
 ```lua scripts/heavy_rifle_audio.lua
--- 1. Wwise event or sound shader decl (entity-attached or world-positioned):
-audio.post_event("play_heavy_rifle_bolt", ply)
-local handle = audio.play_at("heavy_rifle_bolt", muzzle_pos, { min_distance = 120, max_distance = 2400 })
+api = 1
+owns("entities/heavy_rifle")
+uses("audio/rifle_mag_out.wav")
 
--- 2. Plain .wav file played in 3D space following the firing player:
-audio.play_wav("rifle_mag_out.wav", {
-  entity = ply,
-  volume = 0.9,
-  pitch = 1.0,
-  min_dist = 80,
-  max_dist = 1400,
-})
+local was_reloading = false
+on.tick("carbine_audio", function()
+  local ply = player.local_player()
+  local hands = ply and ply:hands_state()
+  local reloading = hands and ply:active_weapon() == ui.hud_material("heavy_rifle")
+    and (hands.node or ""):find("reload", 1, true) ~= nil
+  if reloading and not was_reloading then
+    audio.play_wav("rifle_mag_out.wav", { entity = ply, volume = 0.9 })
+  end
+  was_reloading = reloading
+end)
 ```
 
 If your `type weapon` inherits a stock DOOM `base` weapon whose native fire sound you want to silence or swap dynamically, register `on.before_weapon_sound(key, function(ply, wpn, snd) ... end)`. Return `false` from that filter to mute the stock event, or return a replacement sound declaration name.
@@ -605,14 +574,13 @@ If your `type weapon` inherits a stock DOOM `base` weapon whose native fire soun
 
 ## Custom Weapon & Player HUDs (`require("hud")`)
 
-The **Snapmap+ HUD Modding Framework** separates weapon telemetry from HUD presentation so any weapon pack works with any HUD theme, crosshair, font, or Player Skin in the same map. Weapon scripts publish universal semantic state once through `hud.publish_weapon`, ability mods contribute gadgets through `hud.register_ability`, spatial widgets draw through `hud.register_overlay`, and full themes render modular slots through `hud.register_theme`. When a map stays on DOOM 2016's **Default** HUD, published custom weapons drive DOOM 2016's genuine 3D curved Praetor weapon visor automatically.
+### Choose one HUD publisher
 
-### Publishing Weapon Telemetry & Native 3D Praetor Visor Cohesion
+`weapon.class` and `weapon.register` already publish basic weapon data. Try the default HUD first, then switch themes on **Player HUD**. Both themes can read the same magazine, heat or charge values.
 
-Publish the numbers a HUD needs once per equipped weapon family with `hud.publish_weapon(weapons, spec)`. On every frame (and across co-op peers via a unique `channel` of 1 to 14 characters), the host calls `state(ply, decl, entry)` for each wielder; return `nil` to yield to the stock readout.
+For a custom readout, configure `hud` on the controller or set `hud = false` there and use one `hud.publish_weapon` entry. This example takes the second approach for a separate `entities/plasma_gun.decl` with a magazine and a custom icon. Give it a unique `channel` of 1 to 14 characters. The host supplies `state` for each wielder. The local theme decides how to draw it.
 
-```lua
--- scripts/plasma_gun_hud.lua
+```lua scripts/plasma_gun_hud.lua
 api = 1
 owns("entities/plasma_gun")
 
@@ -661,53 +629,42 @@ Every published packet uses one of five canonical `mode` contracts so any HUD th
 
 - **Status accents & auxiliary meters:** All fractions run `0..1`. The default adapter tints amber at 25% remaining and pulses red at zero or overheat; override with `low`, `empty`, or `status_text`. Add an optional `aux` table (`{ kind = "meter", value = 0.6, label = "CELL" }`, or `kind = "pips"` / `"alt_pool"` with `count` and `max`, plus optional `label`, `icon`, and `state`) for secondary fire modes or underbarrel charges.
 - **Cross-mod icon safety:** The publisher automatically resolves `icon` and `aux.icon` through `ui.hud_material(...)` so themes from another mod can pass `s.weapon.icon` straight to `c:image(...)`. Wrap stock DOOM materials in `native("...")` when publishing.
-- **Automatic `weapon.register` telemetry:** Scripts using `weapon.register` publish basic magazine, heat, or charge telemetry automatically. Customize it with `hud = { state = fn, title = "...", icon = "...", viewmodel = fn, cursor = fn, exclusive_cursor = ... }`, opt out with `hud = false`, or override it with an explicit `hud.publish_weapon` call (which always takes priority).
+- **Controller settings** can include `hud = { state = fn, title = "...", icon = "...", viewmodel = fn, cursor = fn, exclusive_cursor = true }` on either controller.
 - **Cursor precedence:** An explicit **Crosshair** selection on the **Player HUD** node always takes priority over weapon cursors. Otherwise, a weapon's `cursor(ctx, c, tokens)` runs when the theme has no `crosshair` slot or when `exclusive_cursor` is `true` (or returns `true` for functional sights such as charge/lock rings).
 
-**Default (DOOM 2016) 3D Praetor Visor cohesion:** When a map uses the **Default (DOOM 2016)** HUD theme (`cfg.theme == "default"`), `require("hud")` automatically feeds every published custom weapon into DOOM 2016's **genuine 3D curved Praetor weapon visor** (`ui.set_native_weapon_hud`). Magazine `clip / reserve`, thermal `100%`, or charge readouts, the curved sky-blue ammo gauge, low/empty alert colors, and your custom weapon silhouette render inside DOOM's native 3D visor alongside stock bottom-left health and armor, falling back to the slanted 2D Praetor card if the native visor is unavailable.
+On **Default (DOOM 2016)**, the kit sends the numbers, alerts and weapon icon to the curved Praetor visor. If the native visor is unavailable, a 2D card takes its place. A custom theme draws the published data in its own `weapon` slot.
 
 <figure class="guide-shot">
   <img src="/images/modding-hud-praetor-visor.jpg" alt="DOOM 3 Plasma Gun displaying 47 / 100 and its silhouette inside DOOM 2016's native 3D curved Praetor weapon visor beside stock bottom-left health and armor" loading="lazy">
   <figcaption>On the <strong>Default (DOOM 2016)</strong> HUD theme, a published <strong>DOOM 3 Plasma Gun</strong> drives DOOM 2016's genuine 3D curved Praetor weapon visor (<code>47 / 100</code>, curved ammo bar, and custom silhouette) automatically via <code>ui.set_native_weapon_hud</code>.</figcaption>
 </figure>
 
-### Packaging HUD Themes, Crosshairs & Custom Fonts in `mod.json`
+### HUD themes, crosshairs and fonts
 
-Declare reusable HUD themes, crosshairs, and fonts in `mod.json` so map authors can mix and match them independently on the **`*Custom` > `Player HUD`** logic node without scripts:
+A mapper can choose the theme and the sight separately on **Player HUD**. Create one file per choice. The ID comes from the filename. Keep the pack name, description, author and tags in `mod.json`.
 
-```json
+```decl player/huds/doom3_visor.decl
 {
-  "name": "DOOM 3 Visor & Reticles",
-  "description": "UAC Mars City visor theme, combat reticle, and custom console font.",
-  "player_huds": [
-    {
-      "id": "doom3_visor",
-      "name": "DOOM 3 UAC Visor",
-      "script": "scripts/huds/doom3_visor.lua",
-      "description": "UAC visor driving vitals, comms, objectives, match telemetry, and weapon ammo."
-    }
-  ],
-  "crosshairs": [
-    {
-      "id": "doom3_combat",
-      "name": "DOOM 3 Combat Reticle",
-      "material": "materials/d3_combat",
-      "size": 48
-    }
-  ],
-  "fonts": [
-    {
-      "id": "consola_bold",
-      "name": "Consolas Bold",
-      "file": "fonts/consolab.ttf"
-    }
-  ]
+    type hud
+    name "DOOM 3 UAC Visor"
+    script "scripts/huds/doom3_visor.lua"
+    description "Mars City health, armor and weapon displays."
 }
 ```
 
-- **`"player_huds"`:** Each row requires a lowercase `id` (`a-z`, `0-9`, `_`, `-`), display `name`, and entry `script` (e.g. `scripts/huds/doom3_visor.lua`), plus optional `description`. Picking the theme on **`*Custom` > `Player HUD`** automatically slices only that theme's script, materials, and dependencies into the map without turning on **Use in this map** (use `owns("player_huds/<id>")` if you split extra entry scripts for the same theme).
-- **`"crosshairs"`:** Provide `material` (centered at `size` pixels, defaulting to `48`) or `script` (such as `scripts/crosshairs/doom3_combat.lua`) for an animated dynamic sight.
-- **`"fonts"` (TrueType / OpenType & pre-baked bitmaps):** Drop any `.ttf` or `.otf` font into `fonts/` and press **Refresh** — Snapmap+ rasterizes it automatically into a `.build/` glyph atlas (`.bimage`, `guiblend` material, and kerning pairs) with zero external tools. Files placed directly in `fonts/` (`.ttf`, `.otf`, or `.json`) are auto-discovered even without a `mod.json` row (for instance `fonts/small_digits.ttf` registers as **Small Digits**); add an explicit `"fonts"` entry to customize its `id` or display `name`.
+```decl player/crosshairs/doom3_combat.decl
+{
+    type crosshair
+    name "DOOM 3 Combat Reticle"
+    material "materials/d3_combat"
+    size 48
+}
+```
+
+The reticle needs the named material. For a moving sight, replace `material` and `size` with `script "scripts/crosshairs/doom3_combat.lua"`. Begin the script with `api = 1` and check the local selection with `ui.player_hud()` before drawing. The catalog already links each declaration to its entry script. Leave `owns` off those entries. The old `player_skins`, `player_huds` and `crosshairs` arrays still load. Remove a legacy row when moving its ID into `player/`.
+
+For the theme below, put a font you can redistribute at `fonts/consola_bold.ttf`. Press **Refresh** to build the glyph atlas in `.build/`. A `.ttf` or `.otf` file supplies its own ID from the filename. You can also use a stock face or bring a bitmap atlas.
+
 - **Pre-baked bitmap glyph atlases (`fonts/*.json`):** Pair a `.png`, `.tga`, or `.bimage` texture in `fonts/` with a JSON descriptor (`name`, `texture`, `atlas_width`, `atlas_height`, `line_height`, `baseline`, `glyphs` keyed by character or decimal Unicode codepoint with `x`, `y`, `w`, `h`, `advance`, optional `x_off`/`y_off`, and optional `kerning` `[cp_a, cp_b, adjust_px]` arrays).
 - **10 resident DOOM 2016 stock font keys:** Scripts can use any local font `id`, a pinned cross-mod path `mods/<salt>/fonts/<id>`, or one of DOOM 2016's 10 resident SnapMap faces: `tt_supermolot`, `tt_supermolot_bold`, `tt_supermolot_light`, `tt_supermolot_thin`, `tt_supermolot_thin_mono`, `eurostileconreg`, `square721_cn_tl`, `square721_ex_tl`, `pragmatica_book`, and `venacti_rg` (legacy keys such as `korataki_rg`, `idakagi_semibold`, `microgrammadbolext`, `uniwars_rg`, and `zero_threes` alias cleanly to resident faces). Set `allow_override = false` on a `text` call to keep a specific face when a map picks a **HUD Font** override.
 
@@ -715,8 +672,7 @@ Declare reusable HUD themes, crosshairs, and fonts in `mod.json` so map authors 
 
 Register a theme script with `hud.register_theme(id, spec)`. The kit matches `id` and your mod's salt against the local **Player HUD** selection, initializes private per-theme `state`, routes frame impulses to `on_event` before `update(dt, s, state)`, and automatically hides only the stock DOOM widgets replaced by the `slots` you provide (restoring them cleanly on theme change).
 
-```lua
--- scripts/huds/doom3_visor.lua
+```lua scripts/huds/doom3_visor.lua
 api = 1
 local hud = require("hud")
 
@@ -791,12 +747,17 @@ Two additional registration calls let gameplay mods extend **every** active HUD 
 - **`hud.register_ability(id, provider)`:** Registers a local gadget or movement ability provider (`provider(ply, s)` returning `{ label, slot, progress, ready, active, icon, mode }` or `nil` while unavailable). Registered abilities appear automatically inside Default Praetor gadget cells and inside custom themes' `abilities` slot.
 - **`hud.register_overlay(id, { layer = "world" | "reticle", draw = fn(c, s, tokens) })`:** Draws additive indicators in either `"world"` (painted before theme slots, ideal for 3D markers using `c:world_to_screen`) or `"reticle"` (painted after the active crosshair, ideal for center-screen mechanic arcs). Both `Minimal` and `No HUD` omit overlays cleanly.
 
+This optional entry follows a separate `entities/dash.decl` pickup. Its gameplay script sets `ply:set_net_var("dash_charge", fraction)` on the host with a value from 0 to 1. The overlay draws a ring if the first point of interest is visible.
+
 ```lua scripts/dash_hud.lua
+api = 1
+owns("entities/dash")
 local hud = require("hud")
 
 -- Shared across Default Praetor gadget cells and every custom Player HUD theme:
 hud.register_ability("dash", function(ply, s)
-  local st = s.vitals.stamina or 0
+  local st = ply and ply:net_var("dash_charge")
+  if type(st) ~= "number" then return end
   return { label = "DASH", slot = 1, progress = st, ready = st >= 1 }
 end)
 
@@ -804,7 +765,7 @@ end)
 hud.register_overlay("poi_ring", {
   layer = "world",
   draw = function(c, s, tokens)
-    local p = s.pois[1]
+    local p = s.pois and s.pois[1]
     if not p or p.occluded then return end
     local x, y, visible = c:world_to_screen(physics.vec3(p.x, p.y, p.z))
     if visible then
@@ -816,10 +777,9 @@ hud.register_overlay("poi_ring", {
 
 ### Retained Weapon Cards & Scoped Overlays (`hud.weapon_hud` & `hud.player_hud`)
 
-For quick weapon-only cards or self-contained map overlays that do not need a full `Player HUD` theme, `hud.weapon_hud` and `hud.player_hud` provide retained controllers with built-in co-op state sync and reference-counted stock widget suppression. Legacy `hud.weapon_hud` cards yield their weapon panel automatically whenever a `Player HUD` theme or `hud.publish_weapon` publisher supplies the weapon display.
+Use `hud.weapon_hud` for a weapon-specific card or `hud.player_hud` for a map overlay. These controllers can synchronize their own data in co-op and hide the stock widgets they replace. For the carbine below, turn off the controller's automatic card with `hud = false` and leave out any separate publisher. Choose this option when you want to draw the card yourself.
 
-```lua
--- scripts/heavy_rifle_hud.lua
+```lua scripts/heavy_rifle_hud.lua
 api = 1
 owns("entities/heavy_rifle")
 
@@ -840,7 +800,8 @@ local rifle_card = hud.weapon_hud({
     local st = ply:weapon_state() or {}
     return {
       zoomed = (st.zoom_fraction or 0) > 0.5,
-      variant = active:find("precision_bolt", 1, true) and "BOLT" or "MISSILE",
+      variant = active:find("precision_bolt", 1, true) and "BOLT"
+        or active:find("micro_missiles", 1, true) and "MISSILE" or "STD",
     }
   end,
 
@@ -909,7 +870,7 @@ local vitals_panel = hud.player_hud({
 
 ### Drawing on the Aspect-Safe Virtual Canvas
 
-Theme slots, overlays, and controller `draw` callbacks receive `c`, an aspect-safe virtual canvas created by `hud.canvas(h, { virtual_size = { 1280, 720 }, safe_frame_16_9 = true, safe_insets = { ... } })`, alongside the raw pixel surface `h`. The virtual frame defaults to `1280 x 720` (centered without stretching on 21:9 or 32:9 ultrawides, while the full display extends from `-c.ox` to `c.full_width - c.ox` and `-c.oy` to `c.full_height - c.oy` for edge vignettes).
+Theme slots, overlays and controller `draw` callbacks receive a virtual canvas `c`. By default it is 720 units high. Its width follows the display, with the safe frame capped at 16:9. Set `virtual_size = { 1280, 720 }` for an explicit design size. On wider displays, anchor text and counters in the safe frame. For a full-screen vignette, draw from `-c.ox` to `c.full_width - c.ox` and `-c.oy` to `c.full_height - c.oy`.
 
 Call `c:anchor(point, dx, dy)` using any of the nine anchor names (`top_left`, `top_center`, `top_right`, `center_left`, `center`, `center_right`, `bottom_left`, `bottom_center`, `bottom_right`), where positive `dx` moves right and positive `dy` moves down. All drawing and text-measurement methods scale thickness and font sizes to the player's actual resolution automatically:
 

@@ -7,42 +7,36 @@ description: Creating custom SnapMap demons with type enemy, encounter conductor
 
 # Custom Demons & the Enemy SDK
 
-Custom demon packs on the Workshop (such as Eternal Demons, Dark Ages Cosmic Demons, Campaign Boss Demons, and DOOM 3 Demons) run as native `idAI2` actors inside DOOM 2016 SnapMap. Every custom enemy splits its work cleanly between DOOM's native declaration system and the Lua Enemy SDK (`require("enemy")`).
+A SnapMap demon starts as an actor in `entities/`. To put that actor in the Toybox, give it `toybox yes`. The game places a single-demon encounter and spawns your actor when that encounter runs. A summoned helper can use the same actor format with the placement switch left out.
 
-**The Decl-First Rule** governs this split across every layer of an enemy mod. DOOM's C++ engine owns everything it already executes natively at full speed: skeletal MD6 rendering, animation blending, AAS navmesh pathfinding and ledge traversals, ragdolls, regional damage groups, pain and stun reactions, team relations, height-scaled teleport-in FX, corpse burn-away, `idSyncEntity` Glory Kill and chainsaw executions, and 4-player co-op replication. Your Lua brain script drives only high-level combat decisions: target selection, attack scheduling, phase transitions, projectiles, melee strikes, helper summons, and SnapMap encounter orders (`Ambush`, `Hunt`, `Defend`, and `Follow Path`).
+Try this small example before importing a rig. In the [mod folder](/guides/modding#anatomy-of-a-mod-folder-how-slicing-works), save one file next to your listing under `entities/`.
 
-<div class="guide-cards">
-  <div class="guide-card">
-    <span class="guide-level-pill is-lvl1">Native Decl Layer</span>
-    <h4>Engine Body, Senses &amp; Gore</h4>
-    <p><code>type enemy</code> in <code>entities/*.decl</code> plus <code>type wound</code> in <code>decls/gorewounds/*.decl</code> wire up the demon's mesh, animation web, hit spheres, living wounds, Glory Kills, loot drops, teleport-in, and burn-away.</p>
-  </div>
-  <div class="guide-card">
-    <span class="guide-level-pill is-lvl2">Level 2: Combat Parents</span>
-    <h4>Declarative AI in One Table</h4>
-    <p><code>enemy.ground_class</code>, <code>flight_class</code>, <code>stationary_class</code> (<code>turret_class</code>), and <code>boss_class</code> drive pursuit, 3D hover, turrets, hitscan guns, ballistic arcs, shields, phases, and multi-hit combos from a plain Lua table.</p>
-  </div>
-  <div class="guide-card">
-    <span class="guide-level-pill is-lvl3">Level 3: Custom Brains</span>
-    <h4>Full Lifecycle &amp; Engine Control</h4>
-    <p><code>enemy.class(spec)</code> exposes per-tick combat hooks, animation frame notifies, weapon laser targeters, custom positioning queries, summoner helper trees, and client presentation hooks.</p>
-  </div>
-</div>
+```decl entities/gate_guard.decl
+{
+    type enemy
+    name "Gate Guard"
+    description "A Hell Knight guarding the gate."
+    standin hellknight
+    scripted_combat no
+    toybox yes
+    category "Guards"
+}
+```
+
+Press **Refresh** in **Mods**. With the pack **Enabled**, find **Gate Guard** under **Guards** in the Toybox, place it in a test room and try Play. This version uses the stand-in's model and native combat. The Dark Knight example below adds a custom model and a melee attack.
+
+Keep health, damage groups, animation assets and placement in declarations. Add a Lua combat parent when you need to schedule attacks. For a more specialized enemy, `enemy.class` lets you write its behavior directly.
 
 <figure class="guide-shot">
   <img src="/images/mods-toybox-demons.jpg" alt="Custom demon tiles inside DOOM's SnapMap Toybox with 3D preview and properties" loading="lazy">
   <figcaption>Custom demon tiles inside DOOM's SnapMap Toybox with 3D placement previews, category tabs, and native Object Properties.</figcaption>
 </figure>
 
-### The Map Isolation Contract
+### What placing a demon adds
 
-A custom demon never replaces a stock DOOM 2016 demon and never alters stock group encounters, wave events, or the AI Conductor's random director tables. Installing a demon mod adds its tiles to your Toybox and adds its single-demon encounters to SnapMap's encounter pickers, while leaving every map untouched until you actually place or reference that demon.
+Enabling a pack makes its choices available in the editor. Placing a demon or selecting it for an encounter adds that unit to the map. The unit includes the actor, encounter, tile, required assets and associated scripts. Check **Map > Installed Mods** with one demon placed and a second one left in the Toybox.
 
-Once placed through its Toybox tile, a **Single Demon Encounter**, an **Encounter List**, or direct `idAI2` actor placement, the custom demon obeys every standard SnapMap wire. Teams 1 through 4, health and damage modifiers, **Apply Buff**, **AI Filter**, **Miniboss Event** HUD health bars, **Set Point of Interest**, and **For Each AI** iterators all work identically to stock demons (see the [Player & Editor Guide](/guides/player) for map-wiring workflows).
-
-<div class="guide-callout is-note">
-  <p><strong>Vanilla maps stay vanilla:</strong> Growing the editor's Toybox and encounter pickers never flags a map as modded. A map records a dependency on your demon mod only when an author places one of your demon tiles or selects your demon inside an encounter or entity field.</p>
-</div>
+The compiler adds entries to the AI Conductor for the selected actor. It leaves stock encounters, wave membership and random spawns alone. Use the standard team, health and damage controls on the placed encounter.
 
 ---
 
@@ -50,56 +44,66 @@ Once placed through its Toybox tile, a **Single Demon Encounter**, an **Encounte
 
 ### Cooking the Rig & Animations
 
-Start with a weighted `.glb` or `.fbx` character rig (up to 248 joints, up to 4 bone weights per vertex) and baked skeletal actions exported from Blender or another 3D tool. Ensure your mod folder under `%LOCALAPPDATA%\snapmap-plus\mods\<your-mod>\` has a `mod.json`, then use <kbd>Alt</kbd>+<kbd>Tab</kbd> to open Studio's **Mods** tab and press **Refresh** once so Snapmap+ assigns its permanent namespace ID (`snapmap-plus.salt`; see [Page 1: Overview & Zero-Code Props](/guides/modding)).
+Start with a mod named `dark-knight` and press **Refresh** once to create its identity. This example assumes a weighted character in `dark_knight.glb` with three exported actions named `Idle`, `Walk` and `Slash`. Prepare a [skinned character material](/guides/modding/converters-and-graphics) at `materials/dark_knight/body.decl`. The optional tile icon uses `materials/icons/dark_knight.decl`.
 
-Run `md6.py` and `animation.py` from `snapmap-converters` to cook your rig and clips directly into the mod folder. `md6.py` writes the binary mesh, skeleton, and `md6Def` text file, while `animation.py` bakes each named skeletal action against your cooked `.bmd6skl` hierarchy:
+Run the converters from the folder containing the GLB. Use the action spelling from your exporter, including capitalization. Here we sample each action at 30 frames per second.
 
 ```powershell
 $mod = "$env:LOCALAPPDATA\snapmap-plus\mods\dark-knight"
 
 py md6.py dark_knight.glb $mod --name dark_knight --material materials/dark_knight/body `
   --clip idle=dark_knight/idle --clip walk=dark_knight/walk `
-  --clip slash=dark_knight/slash --clip leap=dark_knight/leap
+  --clip slash=dark_knight/slash
 
-py animation.py dark_knight.glb $mod --action "Idle"  --name dark_knight/idle  --rig dark_knight --skeleton "$mod\meshes\dark_knight.bmd6skl"
-py animation.py dark_knight.glb $mod --action "Walk"  --name dark_knight/walk  --rig dark_knight --skeleton "$mod\meshes\dark_knight.bmd6skl"
-py animation.py dark_knight.glb $mod --action "Slash" --name dark_knight/slash --rig dark_knight --skeleton "$mod\meshes\dark_knight.bmd6skl"
-py animation.py dark_knight.glb $mod --action "Leap"  --name dark_knight/leap  --rig dark_knight --skeleton "$mod\meshes\dark_knight.bmd6skl"
+py animation.py dark_knight.glb $mod --action "Idle"  --name dark_knight/idle  --rig dark_knight --skeleton "$mod\meshes\dark_knight.bmd6skl" --fps 30
+py animation.py dark_knight.glb $mod --action "Walk"  --name dark_knight/walk  --rig dark_knight --skeleton "$mod\meshes\dark_knight.bmd6skl" --fps 30
+py animation.py dark_knight.glb $mod --action "Slash" --name dark_knight/slash --rig dark_knight --skeleton "$mod\meshes\dark_knight.bmd6skl" --fps 30
 ```
 
-These commands write `meshes/dark_knight.bmd6model`, `meshes/dark_knight.bmd6skl`, `meshes/dark_knight.md6.decl`, and `animations/dark_knight/*.bmd6anim` with Z-up orientation and `52.4934` DOOM units per meter. See [Page 5: Asset Converters, Archetypes & Graphics SDK](/guides/modding/converters-and-graphics) for full converter flags, multi-slot `--slot` material assignment, custom collision hulls, and virtual-texture skinning.
+Check the joint list and the sample count reported by the converters. The three rig files are `meshes/dark_knight.bmd6model`, `meshes/dark_knight.bmd6skl` and `meshes/dark_knight.md6.decl`. The clips go under `animations/dark_knight/`.
+
+An animation web tells the actor how to play those clips. Supply a compatible `decls/animweb/dark_knight.decl` with locomotion, pain and death transitions. Converting a rig and its actions gives you aliases for that web. Lua requests the **node** in the last column.
+
+| Exported action | Cooked file | MD6 alias | Animation web node |
+|---|---|---|---|
+| `Idle` | `idle.bmd6anim` | `idle` | `hands_combat/idle` loops |
+| `Walk` | `walk.bmd6anim` | `walk` | `hands_combat/walk` and `hands_combat/run` can share this clip during testing |
+| `Slash` | `slash.bmd6anim` | `slash` | `hands_combat/slash` plays once and returns to idle |
+
+For the sample attack, choose a slash whose contact lands on frame 9. Adjust the attack timing below if your exported motion is different.
 
 ### Writing `entities/dark_knight.decl` (`type enemy`)
 
-Save an archetype file in `entities/dark_knight.decl` whose first statement is `type enemy`. At build time, Snapmap+'s C archetype compiler expands these 18 human-readable fields into a complete DOOM 2016 co-op `entityDef` and registers its companion AI behavior, threat table, teleport-in FX, and corpse burn-away declarations automatically:
+Here the skeleton has a joint named `head`. Match the spelling in your own rig. If it has no suitable joint, leave out both headshot fields. If you have no custom thumbnail, omit `icon` to use the stand-in's preview.
 
 ```decl entities/dark_knight.decl
 {
-    type            enemy
-    name            "Dark Knight"
-    standin         hellknight
-    health          1800
-    height          124
-    fov             135
-    model           meshes/dark_knight.md6
-    animweb         decls/animweb/dark_knight
-    gore            decls/gore/dark_knight
-    damage          decls/entitydamage/dark_knight
-    targeting       decls/targeting/dark_knight
-    chainsaw_fuel   3
-    drops           yes
-    burnaway        yes
-    teleport_in     yes
-    stagger         yes
-    scripted_combat yes
+    type enemy
+    name "Dark Knight"
+    description "Closes in for a heavy slash."
+    standin hellknight
+    health 1800
+    model "meshes/dark_knight.md6"
+    animweb "decls/animweb/dark_knight"
+    toybox yes
+    category "Knights"
+    icon "materials/icons/dark_knight"
+    head_joint head
+    headshot_scale 2
 }
 ```
 
-Every field after `type enemy` is validated on **Refresh** with single-sentence diagnostics, including typo suggestions when a field name is misspelled. Omitted fields inherit safe defaults from your chosen `standin` chassis so a minimal enemy archetype needs only five or six lines:
+The stand-in supplies the editor appearance and selection size. Your model and animation web take over in Play. Add the [combat script](#complete-combat-parent-script-scriptsdark_knightlua) before testing its attack.
 
 | Field | Type / Values | Default | What `type enemy` Compiles |
 |---|---|---|---|
 | `name` | String | `""` | Sets `edit.npcName` (accepts plain text or a `#str_<key>` localization key from `editor/strings.json`). |
+| `toybox` | `yes` or `no` | `no` | Generates one encounter, a placeable wrapper, a tile, labels and conductor entries when enabled. |
+| `description` | Text or string key | Title | Describes the demon in the Toybox. |
+| `category` and `tab` | Text or string keys | Inherited | Group related tiles and optionally choose a tab. |
+| `icon` | Material name | Inherited | Overrides the tile thumbnail. |
+| `head_joint` | Cooked joint name | Omitted | Generates missing head damage and targeting data after checking the skeleton. |
+| `headshot_scale` | Positive number | `2` with `head_joint` | Sets the damage multiplier for the generated head group. |
 | `standin` | One of 12 keys | `imp` | Selects the stock co-op donor `entityDef`, base AI behavior, threat table, chainsaw overheat time, and default `height` / `fov`. |
 | `health` | Positive number | Stand-in's | Sets both starting and maximum health on `aiHealth.components[0]`. |
 | `model` | `md6Def` path | Stand-in's | Sets `renderModelInfo.model` (for example `meshes/dark_knight.md6`). |
@@ -113,12 +117,12 @@ Every field after `type enemy` is validated on **Refresh** with single-sentence 
 | `chainsaw_fuel` | `1`, `3`, `5`, or `10` | Stand-in's | Sets `monsterType` on the derived `aiBehavior` decl to control chainsaw pip cost or boss immunity. |
 | `drops` | `yes` or `no` | `yes` | Populates `lootDropComponent` with SnapMap's 5 co-op ammo, armor, health, and Glory Kill bonus drops (or zeroes all random loot when `no`). |
 | `burnaway` | `yes` or `no` | `yes` | Registers a 4-event `deathfadeopacity` dissolve FX (`FX_START_DEATH_2` / `FX_START_DEATH_BFG` fast burn, fire light, burn sound, and 3.1 s `FX_START_DEATH_1` fallback). |
-| `teleport_in` | `yes` or `no` | `yes` | Registers a height-scaled DOOM 2016 spawn FX (`zion/ai/spawnfx/default_mancubus` with `fxSizeScalar = height / 144.0`) at `spawnSettings.spawnFXEntityDef`. |
+| `teleport_in` | `yes` or `no` | `yes` | Registers a height-scaled DOOM 2016 spawn FX (`zion/ai/spawnfx/default_mancubus` with `fxSizeScalar = max(0.1, height / 144.0)`) at `spawnSettings.spawnFXEntityDef`. |
 | `height` | Positive units | Stand-in's | Actor height in DOOM units; scales the derived `teleport_in` portal and lightning burst proportionally. |
 | `stagger` | `yes` or `no` | `yes` | Enables Glory Kill stagger state (`staggerEnabled`) paired with SnapMap's `outlines/actoroutlines_coop` stagger highlight. |
 | `scripted_combat` | `yes` or `no` | `yes` | Enables `aiFSMManagerDeclLayersConfig = "common"` and `smp_scripted_combat = 1` so DOOM runs native idle/search while Lua controls combat. |
 
-Beyond those 18 fields, `type enemy` injects SnapMap's `horde_enemy_tracking` superscript object and enables `attackPathBlockers = true` on movement so spawned actors register cleanly with arena logic. It also appends SnapMap's 4 co-op BFG tendril stun mappings (`PAIN_STUN_LOOP`) onto your donor's threat table so BFG tendrils stun custom demons while preserving inherited plasma and siphon reactions.
+Use `scripted_combat no` for a native stand-in with no combat script. For the Dark Knight, keep the default and let the ground class schedule the slash.
 
 <figure class="guide-shot">
   <img src="/images/modding-demons-cosmic.jpg" alt="A Cosmic Elemental from DOOM: The Dark Ages hovering in a SnapMap Grid Room with a glowing purple eye, open jaws, and inner mouth-hands lit by crimson fire" loading="lazy">
@@ -132,7 +136,7 @@ Pick the `standin` whose locomotion mode (ground vs. air), size class, and SnapM
 | `standin` Key | Inherited Co-op `entityDef` | Default Height | Default FOV | Chainsaw Overheat | Matching Conductor Flag |
 |---|---|---|---|---|---|
 | `imp` | `ai/demon/imp_coop` | `76` | `120` | `1000 ms` | `SPAWN_AI_TYPE_IMP` |
-| `zombie` | `ai/zombie/scientist_coop` | `74` | `110` | `1000 ms` | `SPAWN_AI_TYPE_ZOMBIE_SCIENTIST` |
+| `zombie` | `ai/zombie/scientist_coop` | `74` | `110` | `1000 ms` | `SPAWN_AI_TYPE_ZOMBIE_SCIENTIST SPAWN_AI_TYPE_ANY_ZOMBIE` |
 | `hellknight` | `ai/demon/hellknight_coop` | `112` | `120` | `1250 ms` | `SPAWN_AI_TYPE_HELL_KNIGHT` |
 | `pinky` | `ai/demon/pinky_coop` | `86` | `120` | `1250 ms` | `SPAWN_AI_TYPE_PINKY` |
 | `spectre` | `ai/demon/pinky_spectre_coop` | `86` | `120` | `1250 ms` | `SPAWN_AI_TYPE_SPECTRE` |
@@ -171,6 +175,8 @@ DOOM transitions a killed demon into either an Articulated Figure (AF) ragdoll (
 
 Give every node in your `hands_combat` and locomotion subwebs direct, zero-delay edges into the `death` (`death`, `death_flying`, `falling_loop`), `falter` (`pain`), and `electrocute` (`idle`) subwebs without `sourceEndRelative`:
 
+The following edge is a fragment to insert in a compatible node of an existing animation web. Keep the rest of the web, including its death state.
+
 ```decl decls/animweb/dark_knight.decl
 // Direct any-frame interrupt edge inside a combat or locomotion animWeb node
 edge {
@@ -183,182 +189,49 @@ edge {
 }
 ```
 
-#### Locational Hit Spheres & `2x` Critical Headshots
+#### Checking headshots
 
-Hitscan weapons and directional damage trace against `hitTestGroup` spheres declared in your actor's `.md6.decl`, map hits onto `damageGroups` in `decls/entitydamage/<demon>.decl`, and anchor aim-assist and friendly head markers through `decls/targeting/<demon>.decl`.
+**Refresh** follows the model to its cooked skeleton. A missing `head_joint` produces a build error naming the joint and actor. Check the joint list from `md6.py`, especially after re-exporting a rig.
 
-```decl
-// Inside meshes/dark_knight.md6.decl: keep the head sphere clear of chest occlusion
-hitTestGroup "head" {
-    head { offset ( 0 2 0 ) radius 11 }
-}
-hitTestGroup "chest" {
-    spine2 { offset ( -2 0 0 ) radius 16 }
-}
-```
+The compiler creates a damage group with `headShot = true` and an aim point named `sh_aim_head` attached to that joint. It keeps these changes local to this actor, so another actor can share the model. A custom `damage` declaration takes precedence over the generated damage group. A custom `targeting` declaration takes precedence over the generated aim points. You can override either one independently.
 
-```decl
-// Inside decls/entitydamage/dark_knight.decl: award 2x yellow critical headshot numbers
-item[0] = {
-    groupName = "head";
-    damageGroupScalarInfo = {
-        num = 1;
-        item[0] = {
-            damageFlags = { headShot = true; }
-            damageScale = 2.0;
-        }
-    }
-}
-```
+In Play, compare a shot to the head with a shot to the torso using the same weapon at the same range. If you can't hit the intended region, check the model's `hitTestGroup` geometry. A joint name alone can't fit the hit shapes to the mesh.
 
-<div class="guide-callout is-warn">
-  <p><strong>Prevent torso spheres from occluding headshots:</strong> Check your <code>head</code> and <code>chest</code> <code>hitTestGroup</code> spheres against the actor's first <code>idle</code> pose. If a wide upper-chest or collar sphere extends forward past the front face of the <code>head</code> sphere, frontal shots clip the torso first and never register <code>headShot = true</code> or display DOOM's yellow <code>2x</code> critical damage numbers.</p>
-</div>
+### Encounter identity and existing packs
 
----
+Keep the declaration path stable after publishing. Snapmap+ uses the mod identity and encounter name when a saved map loads alongside other packs. You don't need to choose a number. To add a wolf summoned by the Dark Knight, give the wolf its own `type enemy` file and omit `toybox`. That keeps it out of the placement menu.
 
-## Wiring Into SnapMap: Encounters, Toybox & Variant Pickers
+<details>
+<summary>Advanced encounter packs and custom waves</summary>
 
-### How Toybox Demon Placement & the Conductor Work
+Keep a hand-authored `decls/snapaiencounter/` definition, `idPlaceableSnapAIEncounter` wrapper and `snapmap_default` contributions when a wave needs several actors or an existing map relies on those IDs. Leave automatic placement off for the same encounter. Define each encounter once. The runtime resolves filter assignments across packs, so two single-demon encounters can share a filter while each still spawns its own actor.
 
-In DOOM 2016 SnapMap, dropping a demon from the Toybox places an encounter wrapper (`idPlaceableSnapAIEncounter`) into the room. When triggered in Play, that wrapper asks SnapMap's encounter conductor (`entitydef/ai/conductor/coop/snapmap_default`) which actor `entityDef` corresponds to the encounter's `memberType` number.
-
-To wire `entities/dark_knight.decl` into every SnapMap encounter surface, add three small declarations to your mod. Together they define the single-demon encounter, the Toybox placeable wrapper, and the conductor lookup row:
-
-1. **Single-demon encounter (`decls/snapaiencounter/dark_knight.decl`):** Pick a unique authoring number for each demon in your mod starting at `524288` (`1 << 19`, above DOOM's stock spawn bits), such as `524288`, `1048576`, `2097152`:
-
-   ```decl decls/snapaiencounter/dark_knight.decl
-   {
-       edit = {
-           memberList = {
-               num = 1;
-               item[0] = {
-                   memberType = "524288";
-                   minCount = 1;
-                   maxCount = 1;
-               }
-           }
-           displayStringId = "#str_dark_knight_name";
-           descriptionStringId = "#str_dark_knight_desc";
-       }
-   }
-   ```
-
-2. **Placeable encounter entity (`entities/placeable_dark_knight.decl`):** Point an `idPlaceableSnapAIEncounter` at that single-demon encounter:
-
-   ```decl entities/placeable_dark_knight.decl
-   {
-       class = "idPlaceableSnapAIEncounter";
-       editorVars {
-           placeable = false;
-       }
-       edit = {
-           encounterToSpawn = "decls/snapaiencounter/dark_knight";
-       }
-   }
-   ```
-
-3. **Encounter conductor row (`native/generated/decls/entitydef/ai/conductor/coop/snapmap_default.decl`):** Copy DOOM's full stock `snapmap_default.decl` from Studio's **Assets** tab into your mod under `native/generated/decls/entitydef/ai/conductor/coop/snapmap_default.decl` and append one `aiTypeList` row pairing your `standin`'s `SPAWN_AI_TYPE_*` flag with your demon's unique number (plus an optional `globalAIMods` row with `aiType = "524288";` so map-wide Health and Damage Modifiers apply):
-
-   ```decl native/generated/decls/entitydef/ai/conductor/coop/snapmap_default.decl
-   item[18] = {
-       aiType = "SPAWN_AI_TYPE_HELL_KNIGHT 524288";
-       entityDef = "entities/dark_knight";
-   }
-   ```
-
-<div class="guide-callout is-tip">
-  <p><strong>Why conductor rows are conflict-free across mods:</strong> Always copy the complete stock <code>snapmap_default.decl</code> and append only your mod's rows. Snapmap+ compares your copy field-by-field against DOOM's stock file, classifies your added spawn-type rows as per-mod <strong>Support</strong>, and dynamically allocates conflict-free runtime spawn bits for every active demon mod in a map. Multiple demon packs (Eternal Demons, Dark Ages Cosmic Demons, Campaign Bosses, and your own mod) work side by side in the same map without colliding.</p>
-</div>
-
-With those three files in place, Snapmap+ registers your demon across SnapMap's editor pickers and scoring tables automatically. Stock group encounters, wave events, and AI Conductor random tables keep their shipped contents unchanged:
-
-- **Encounter & Boss Pickers:** Your single-demon encounter appears automatically inside **Single Demon Encounter**, **Encounter List**, and **Miniboss Event** dropdowns (enable **Show On HUD** and **Show Health Bar** on a Miniboss Event for an instant boss bar).
-- **AI Filter & Kill Scores:** Kill scores inherit your `standin`'s `snapAIScore` automatically (unless you supply a custom score row for `aiType = "524288"`), and a map's **AI Filter** offers up to 11 distinct custom demon classes alongside stock demons (additional custom demons share a class slot matched by `standin`).
-
-<figure class="guide-shot">
-  <img src="/images/modding-demons-crossgame-battle-2.jpg" alt="A DOOM Eternal Arachnotron and DOOM 3 Cacodemon on Team 1 trading fireballs across a Grid Room against a Dark Ages Cosmic Cacodemon and Cosmic Elemental on Team 2" loading="lazy">
-  <figcaption>Conflict-free conductor allocation in action: a <strong>DOOM Eternal Arachnotron</strong> and <strong>DOOM 3 Cacodemon</strong> on Team 1 trade fireballs with a <strong>Dark Ages Cosmic Cacodemon</strong> and <strong>Cosmic Elemental</strong> in one room.</figcaption>
-</figure>
-
-### Toybox Tile & Native Object Properties Variant Pickers
-
-Create `editor/toybox.json` and `editor/strings.json` to expose your demon tile in DOOM's Object Mode **Create** menu. Inheriting a stock demon row via `"base": "demons/hellknight_enc"` brings along its budget category, placement sounds, and Spawn Behavior sheet (`Default`, `Ambush`, `Hunt`, and `Defend` on ranged bases such as `demons/mancubus_enc`).
-
-Adding an `entity_properties` block under the same tile key places native <kbd>Left</kbd> / <kbd>Right</kbd> enum switches directly onto the first page of DOOM's **Object Properties** panel. Use `when_selected` to swap `encounterToSpawn` (for example, between a standard guard and an armored variant or Phase 1 vs. full boss) or read the chosen value from Lua via `enemy_snapmap.of(actor).props.variant`:
-
-```json
-{
-  "tabs": {
-    "dark_legion": { "title": "dark_legion_tab" }
-  },
-  "tiles": {
-    "demons/dark_knight": {
-      "entity": "entities/placeable_dark_knight",
-      "base": "demons/hellknight_enc",
-      "title": "dark_knight_name",
-      "description": "dark_knight_desc",
-      "icon": "materials/icons/dark_knight",
-      "tab": "dark_legion"
-    }
-  },
-  "entity_properties": {
-    "demons/dark_knight": {
-      "variant": {
-        "type": "enum",
-        "title": "variant_label",
-        "description": "variant_help",
-        "default": "standard",
-        "options": [
-          {
-            "value": "standard",
-            "title": "variant_standard",
-            "when_selected": { "encounterToSpawn": "decls/snapaiencounter/dark_knight" }
-          },
-          {
-            "value": "armored",
-            "title": "variant_armored",
-            "when_selected": { "encounterToSpawn": "decls/snapaiencounter/armored_dark_knight" }
-          }
-        ]
-      }
-    }
-  }
-}
-```
-
-Each enum property supports 1 to 16 options and up to 8 `edit`-relative field overrides per option, storing the mapper's selection on that placed instance at `edit.sh_props.variant`. Supply matching human-readable labels in `editor/strings.json` (`dark_legion_tab`, `dark_knight_name`, `dark_knight_desc`, `variant_label`, `variant_help`, `variant_standard`, `variant_armored`).
-
-### Direct `idAI2` Actor Placement
-
-Map authors can also spawn `entities/dark_knight` directly without an encounter wrapper. In Studio's **Assets > Gameplay & Logic > Entity defs** browser, select your actor definition and click **Place in map**, or select a `*Custom` > **Unknown** entity in **Entities > Entity State**, set **Classname** to `idAI2`, set **Inherit** to `mods/<salt>/dark_knight`, and click **Save** (see the [Player & Editor Guide](/guides/player)).
-
-Both Toybox encounters and direct `idAI2` placements execute the exact same `type enemy` definition, team rules, **For Each AI** iteration, and Lua combat brain. Use Toybox encounters whenever you want spawn-trigger wires, teleport-in toggles, `On Killed` encounter outputs, or native Variant switches in Object Properties.
+</details>
 
 ---
 
 ## Starting Fast with Combat Parents (`ground`, `flight`, `stationary` / `turret`, `boss`)
 
-Most custom enemies require zero manual state-machine boilerplate. Inheriting one of the four built-in combat parents in `require("enemy")` gives your actor automatic target acquisition, locomotion, range and angle checks, attack animations, frame-accurate hit timing, cooldowns, and clean suspension during pain, stagger, `Follow Path`, or Glory Kills.
+Use a combat parent to handle pursuit, targeting, range checks and cooldowns. You supply the animation nodes and the timing for each attack. The parent pauses attacks while the actor is in pain, staggered, following a path or caught in a Glory Kill.
 
 <div class="guide-cards">
   <div class="guide-card">
-    <span class="guide-level-pill is-lvl2">enemy.ground_class</span>
+    <strong><code>enemy.ground_class</code></strong>
     <h4>Navmesh Pursuers &amp; Bruisers</h4>
     <p>Uses DOOM's AAS navigation to close within <code>standoff</code> units (auto-fitted up to <code>64</code> units from the first attack's range), re-evaluates paths every <code>repath</code> seconds (<code>0.2</code>), and enforces a <code>512</code>-unit <code>Defend</code> leash around home.</p>
   </div>
   <div class="guide-card">
-    <span class="guide-level-pill is-lvl2">enemy.flight_class</span>
+    <strong><code>enemy.flight_class</code></strong>
     <h4>3D Aerial Flyers</h4>
     <p>Drives air actors (<code>cacodemon</code> or <code>lostsoul</code> stand-in) at <code>fly_offset</code> (<code>64</code>) above target center within <code>hover_band</code> (<code>12</code>), with signed lateral <code>orbit</code>, swept <code>clearance</code> (<code>8</code>), ragdoll <code>fall_gravity</code> on death, and optional <code>death_damage</code> / <code>death_effect</code>.</p>
   </div>
   <div class="guide-card">
-    <span class="guide-level-pill is-lvl2">enemy.turret_class</span>
+    <strong><code>enemy.turret_class</code></strong>
     <h4>Stationary Turrets &amp; Ambush Hazards</h4>
     <p>Alias for <code>enemy.stationary_class</code>. Holds fixed placement with zero jitter and tracks targets within <code>yaw_limit</code> and <code>pitch_limit</code> half-angles out to <code>track_range</code>. Add <code>ambush = { emerge_radius = 384, retract_radius = 768 }</code> for pop-up hazards.</p>
   </div>
   <div class="guide-card">
-    <span class="guide-level-pill is-lvl2">enemy.boss_class</span>
+    <strong><code>enemy.boss_class</code></strong>
     <h4>Multi-Phase Arena Bosses</h4>
     <p>Combines ground combat with ordered health thresholds (<code>phases = { { below = 0.5 } }</code>), phase-gated attack rows (<code>phase = 2</code>), <code>on_phase</code> transition hooks, directional frontal <code>shield</code> mitigation, and scripted <code>death_anim</code> support.</p>
   </div>
@@ -371,24 +244,21 @@ Most custom enemies require zero manual state-machine boilerplate. Inheriting on
 
 ### Complete Combat Parent Script (`scripts/dark_knight.lua`)
 
-Save `scripts/dark_knight.lua` in your mod folder. Declaring `api = 1` enables all Engine API modules and domain kits; `owns("entities/dark_knight")` binds this script to the Dark Knight's map slice, and `uses("effects/dark_knight_")` ensures any effect files built dynamically by prefix travel with published maps:
+Save this entry alongside the Dark Knight declaration. `owns` keeps the script with the actor when a map is published. `:bind` installs the behavior for this actor at runtime.
 
-```lua
+```lua scripts/dark_knight.lua
 api = 1
 owns("entities/dark_knight")
-owns("entities/armored_dark_knight")
-uses("effects/dark_knight_")
 
 local enemy = require("enemy")
 
-local DarkKnight = enemy.ground_class({
+enemy.ground_class({
   standoff = 72,
-  repath = 0.2,
-  idle_anim = "idle",
+  idle_anim = "hands_combat/idle",
   attacks = {
     {
       kind = "melee",
-      animation = "slash",
+      animation = "hands_combat/slash",
       range = 108,
       half_angle = 45,
       amount = 35,
@@ -397,54 +267,15 @@ local DarkKnight = enemy.ground_class({
       duration = 0.85,
       cooldown = 0.6,
     },
-    {
-      kind = "leap",
-      animation = "leap",
-      root_motion = true,
-      min_range = 220,
-      range = 520,
-      reach = 112,
-      amount = 50,
-      windup = 0.45,
-      duration = 0.95,
-      cooldown = 4.0,
-    },
-    {
-      kind = "projectile",
-      animation = "cast_volley",
-      decl = "hell_bolt",
-      tags = { "hand_l", "hand_r" },
-      min_range = 180,
-      range = 1400,
-      frame = 8,
-      fps = 30,
-      count = 2,
-      interval = 0.15,
-      duration = 0.9,
-      cooldown = 2.5,
-    },
   },
-})
-
-DarkKnight:bind("dark_knight")
-
--- Variant class: frontal shield reduces incoming damage within a 55-degree half-angle to 25%
-DarkKnight:extend({
-  shield = {
-    half_angle = 55,
-    scale = 0.25,
-    when = function(actor, hit, state)
-      return not enemy.suspended(actor)
-    end,
-  },
-}):bind("armored_dark_knight")
+}):bind("dark_knight")
 ```
 
-Note how `:extend(overrides)` derives a sibling class cleanly without sharing runtime timers or cooldown state across spawns (`state.fighter` is isolated per spawned actor). Any combat parent (`ground_class`, `flight_class`, `stationary_class`, or `boss_class`) can attach a `shield = { half_angle = 60, scale = 0, when = fn }` table to block or scale frontal hits before damage lands.
+Frame 1 starts at time zero. Frame 9 at 30 fps lands about 0.27 seconds into the swing. Compare the contact with the blade in Play. If the timing is off, check the frame count and output rate of the cooked `Slash` action before changing `frame`. Add another attack only after supplying its animation node and any projectile, muzzle tag or sound it needs.
 
 ### The 8 Declarative Attack Kinds & Scheduling Rules
 
-Every combat tick, the controller evaluates `attacks` sorted by descending `priority` (preserving list order among ties) and commits to an eligible row whose `min_range` (`0`), `range` (`96`), `half_angle` (`45` degrees), `phase`, cooldown, and optional `when(actor, target, state)` predicate all pass. Once committed for `duration` seconds, the row plays `animation` through to `idle_anim`, re-verifies sight, hostility, facing, and `reach` at contact, and then enters its `cooldown`:
+The controller chooses the next eligible attack in descending `priority` order, preserving list order among ties. It considers distance, facing and cooldown. Raising a priority changes the next choice without interrupting a swing already in progress.
 
 | `kind` | Required Fields | What the Controller Executes |
 |---|---|---|
@@ -463,12 +294,12 @@ Fine-tune attack selection and hit detection on any class or attack row without 
 
 | Option | Where Set | What It Controls |
 |---|---|---|
-| `priority` | Attack row | Numeric selection priority (`melee` defaults to `1`; all other kinds default to `0`). Higher values are evaluated first so close-range melee naturally interrupts ranged patterns. |
+| `priority` | Attack row | Higher values are checked first when choosing the next attack. Melee defaults to `1` and other kinds to `0`. |
 | `rotate_attacks = true` | Class spec | Cycles across ready attacks of equal `priority`—preferring an unused variant first, then the least recently played variant—instead of repeating the first eligible row. |
 | `hull = true` | Attack row | Measures 3D separation between actor and target collision boxes (`bounds()`) instead of origin centers. Essential so wide bosses (such as Cyberdemons) reliably trigger close-range kicks and stomps rather than failing origin-to-origin range checks. |
 | `contact = true` | `leap` / `charge` / `dive` | Holds a pending strike open across ticks while `distance > reach`, landing the hit the moment the rush closes distance or expiring cleanly when `duration` ends. |
 | `windup` / `frame` + `fps` / `cue` | Attack row | Schedules hit timing by seconds (`windup`), 1-based animation frame (`(frame - 1) / fps`), or native anim notify channel (`cue`). Combine `windup` or `frame` with `count` and `interval` for evenly spaced bursts. |
-| `frames` + `fps` + `hits` | Attack row | Schedules uneven multi-hit volleys on ascending 1-based frames (for example `frames = { 3, 8, 15 }, fps = 24`; equal frames fire together). Pair with `hits = { { amount = 18 }, { amount = 18 }, { damage = "heavy_finisher" } }` (one entry per frame) to deal distinct damage on each contact. |
+| `frames` + `fps` + `hits` | Attack row | Set `amount` or `damage` on the contact attack itself. Give each frame its own row in `hits` to vary the damage. Frames start at 1 and run in ascending order. Equal frames fire together. |
 
 ### Hitscan Bullet Attacks & Gravity-Arcing Projectiles
 
@@ -476,9 +307,11 @@ Gun-wielding enemies, turrets, and artillery demons no longer need to fake bulle
 
 - **Native Hitscan Bullets (`decl`):** Point a `kind = "bullet"` (or `kind = "hitscan"`) row at a projectile declaration that sets `hitscan = true` (along with its `count`, `maxRange`, `spread`, fire sound, and tracer material). The controller invokes `actor:fire(decl, tag, target, spread)`, which runs DOOM's native `FireParms` and `ResolveFireHits` path so shots produce authentic impact decals, pellet spreads, and 3D bullet tracers.
 - **Pure-Lua Cone Rays (omit `decl`):** When you do not need a custom projectile decl, omit `decl` and supply `pellets` (whole count, default `1`), `spread` (cone half-angle `0..180` degrees), `reach` (default `range` or `4096`), and `amount` or `damage` (plus optional `archetype` defaulting to `"rifle"`, `impulse`, `gore`, `tracer`, `decal`, and `sound`). Supplying `damage` without `amount` or `archetype` routes through `render.hitscan` with atlas decals and ribbon tracers; supplying `amount` or `archetype` traces cone rays via `physics.trace` and `combat.damage_hit` with optional `render.draw_beam` tracers.
-- **Gravity-Arcing Ballistic Projectiles:** Add `gravity` (downward acceleration in units/s^2) and a positive `speed` (units/s) to any `kind = "projectile"` row, along with optional `arc = "low"` (direct arc, default) or `arc = "high"` (mortar/lob trajectory), `lead` (`0..2` target-velocity prediction multiplier), and `spread` (`0..180` degrees). The controller calls `enemy_archetype.solve_ballistic_arc(from, to, speed, gravity, high_arc)`, launches the projectile at that solved velocity via `actor:launch`, and applies `proj:set_gravity(gravity)`. Beyond maximum ballistic range, the solver automatically elevates to the optimal inclined-plane range angle instead of dropping short.
+- **Ballistic projectiles** use a positive `speed` in units per second and `gravity` as downward acceleration in units per second squared. Choose `arc = "low"` or `arc = "high"`. Check that the target is in reach and the path is clear. A lob can still miss.
 
-```lua
+The next examples use separate actors. The Heavy Trooper needs `rifle_bash`, `fire_burst`, `fire_buckshot` and `lob_grenade` nodes, `muzzle` and `hand_l` tags, the `trooper_rifle_round` and `frag_grenade` projectiles and the `shotgun_blast` sound.
+
+```lua scripts/heavy_trooper.lua
 api = 1
 owns("entities/heavy_trooper")
 
@@ -494,6 +327,7 @@ enemy.ground_class({
       animation = "rifle_bash",
       hull = true,
       range = 72,
+      amount = 16,
       frames = { 5, 13 },
       fps = 24,
       hits = { { amount = 16 }, { amount = 32 } },
@@ -561,7 +395,9 @@ enemy.ground_class({
 - **Pop-Up Ambush Lifecycles (`ambush`):** Add an `ambush` table to a stationary class to run the built-in `hidden` -> `emerging` -> `active` -> `retracting` state machine (`emerge_radius` default `384`, `retract_radius` `768`, `retract_delay` `4.0`, `emerge_duration` `0.8`, `retract_duration` `0.8`, plus `hidden_anim`, `entrance_anim`, `idle_anim`, `exit_anim`, and `on_phase(actor, old_phase, new_phase)`).
 - **Boss Phases, Shields & Scripted Deaths:** Configure ordered health thresholds on `enemy.boss_class` (or any class) with `phases = { { below = 0.65 }, { below = 0.3 } }`, gate phase-specific attacks with `phase = 2`, and run transitions in `on_phase(actor, index, state)`. Attach a frontal `shield = { half_angle = 60, scale = 0, when = fn }` on any combat parent to block or reduce frontal hits before damage lands (self-hits, unresolved directions, and interrupted actors pass through). Set `death_anim = "boss_die"` on classes using scripted death clips (`useDeathAnims = true`). On `enemy.flight_class`, death disables flight and applies `fall_gravity` (default `1`) to the falling ragdoll, and optional `death_damage` + `death_effect` trigger a credited `weapon.explode` blast on death (never on bare entity removal).
 
-```lua
+Give the sentry its own declaration, `idle` and `fire` nodes, a `sentry_round` projectile and two muzzle tags, `barrel_l` and `barrel_r`.
+
+```lua scripts/sentry_turret.lua
 api = 1
 owns("entities/sentry_turret")
 
@@ -610,7 +446,9 @@ enemy.turret_class({
 
 When a boss or specialist enemy needs custom tactical repositioning (`actor:find_position`), weapon laser sweeps (`actor:laser_add`, `actor:laser_state`), animation-web variables (`actor:anim_variable`), or bespoke phase choreography, build on `enemy.class(spec)` directly or layer lifecycle hooks onto a combat parent with `:extend(...)`. Every hook receives the live `actor` handle alongside a per-spawn `state` table isolated to that actor's generation:
 
-```lua
+Prepare a `summoner_lord` actor and a `summoned_imp` helper. Only the summoner needs a tile. Supply the `cast`, `lord_die` and `claw` nodes, the `summoner_cue` event, the `muzzle_r` tag and the `arc_wave` projectile before using this script.
+
+```lua scripts/summoner_lord.lua
 api = 1
 owns("entities/summoner_lord")
 owns("entities/summoned_imp")
@@ -628,6 +466,11 @@ enemy.ground_class({
 }):bind("summoned_imp")
 
 local SummonerLord = enemy.boss_class({
+  client = {
+    spawn = function(actor)
+      -- Attach local presentation when a client receives the actor.
+    end,
+  },
   phases = { { below = 0.5 } },
   death_anim = "lord_die",
   native_search = true,
@@ -689,7 +532,7 @@ Every callback on `enemy.class(spec)` is optional, and per-spawn state lives in 
 
 `enemy_target` and `enemy_snapmap` reproduce DOOM 2016's native social-relation evaluator (`ai:relations()`) across single-player, 4-player co-op, bots, and multi-faction demon arenas. Your demon automatically ignores dead, downed, spectator, `noTarget`, or sync-protected (`off_limits`) actors, cooperates with allies on its assigned SnapMap team (`TEAM_ONE` through `TEAM_FOUR`), and engages hostiles including player decoys (`idHologram`).
 
-During combat, the target controller holds its current opponent until a sensed hostile of higher hostility priority appears, or an equally hostile opponent closes more than `128` units nearer while confirmed in sight. When `native_search = true` (enabled by default whenever you use `combat_think` without overriding `think`), losing line of sight hands search behavior back to DOOM 2016's native search routines and reclaims script control as soon as a hostile is reacquired.
+A higher-priority hostile can draw attention away from the current target. An equally hostile, confirmed opponent can also take priority when the current target leaves sight or the new opponent is more than 128 units closer. Fixed mounts and flyers returning home disable native search.
 
 <figure class="guide-shot">
   <img src="/images/modding-demons-crossgame-battle-1.jpg" alt="A Dark Ages Cosmic Baron with a white SnapMap ally marker cleaving a green blade arc through a DOOM 3 Mancubus and Bruiser at close range" loading="lazy">
@@ -741,20 +584,7 @@ See [Page 5: Asset Converters, Archetypes & Graphics SDK](/guides/modding/conver
 
 In 4-player SnapMap co-op, all AI combat brains execute authoritatively on the match host (`server` realm). When `enemy.bind(def, spec)` runs on a joining client (`net.is_client()`), it automatically skips `on.enemy` movement and combat hooks so client machines never fight the host for control of an actor's body, while DOOM's snapshot replication synchronizes movement, animations, projectiles, health bars, Glory Kills, and gore wounds to every player.
 
-If your demon adds local presentation that must run on every player's screen, place those listeners inside a `client` subtable on the class spec. Client callbacks use ordinary presentation hooks (`client.bind`, `spawn`, `think`, `damage`, `death`, `frame`) without requesting server movement authority:
-
-```lua scripts/summoner_lord.lua
-SummonerLord:extend({
-  client = {
-    bind = function(def)
-      -- Runs once on clients to register local HUD or net message listeners
-    end,
-    spawn = function(actor)
-      -- Runs on clients when the replicated actor enters the world
-    end,
-  },
-}):bind("summoner_lord")
-```
+Use the `client` table in the summoner example for local presentation on joining clients. Its `spawn` callback receives the replicated actor. Keep the single `:bind("summoner_lord")` at the end of the script, and leave movement and damage on the host.
 
 See [Page 2: Custom Weapons, Player Skins & HUDs](/guides/modding/weapons-and-skins) for `require("hud")` canvas bars and world markers. Full `net` co-op message channels, replicated variables, and realm availability tables are covered in [Page 6: Lua Engine API & Domain Kits](/guides/modding/api).
 

@@ -2,7 +2,7 @@
 layout: guide
 current: modding-guide
 title: Asset Converters, Archetypes & Graphics SDK
-description: Complete on-site reference for Studio asset exports, all 14 snapmap-converters tools, Level 1-2 entity archetypes, custom logic nodes, editor JSON schemas, and the Graphics SDK.
+description: Complete on-site reference for Studio asset exports, all 17 snapmap-converters tools, Level 1-2 entity archetypes, custom logic nodes, editor JSON schemas, and the Graphics SDK.
 ---
 
 # Asset Converters, Archetypes & Graphics SDK
@@ -13,7 +13,7 @@ This reference covers every file format, declaration archetype, shader keyword, 
   <div class="guide-card">
     <span class="guide-level-pill is-lvl1">Assets &amp; Binary Files</span>
     <h4>Studio Exports &amp; Converters</h4>
-    <p>Export stock DOOM models, textures, sounds, and level cutouts from Studio, or cook external Blender, image, and WAV files into engine binaries with the 14 offline Python converters.</p>
+    <p>Export stock DOOM models, textures, sounds, and level cutouts from Studio, or cook external Blender, image, and WAV files into engine binaries with the 17 offline Python converters.</p>
   </div>
   <div class="guide-card">
     <span class="guide-level-pill is-lvl1">Level 1-2 Declarations</span>
@@ -53,9 +53,9 @@ Studio provides two built-in export surfaces: **Assets > Export** (supporting si
 
 ### Installing & Running `snapmap-converters`
 
-The official `snapmap-converters` suite contains 14 standalone Python tools that cook external 3D models, animations, textures, materials, icons, collision hulls, and Wwise media into DOOM (2016) formats while the game is closed. No Blender installation is required to run any converter; only `vmtr` includes a local Windows x64 page-decoding helper (`native/hdp.dll`).
+The 17 standalone Python converters turn models, room geometry, images and sound into game files. Pick one from the table below or download the bundle. Keep the converters and your original assets outside the mod folder.
 
-- **Download all 14 tools at once:** [All 14 Converters Bundle (`doom2016-community-converters.zip`)](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-community-converters.zip)
+- **Download all 17 tools at once:** [All 17 Converters Bundle (`doom2016-community-converters.zip`)](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-community-converters.zip)
 - **Verify archive integrity:** [SHA-256 Checksums (`SHA256SUMS.txt`)](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/SHA256SUMS.txt)
 
 Install 64-bit Python 3.12, then install all model, animation, and image dependencies once in PowerShell:
@@ -64,9 +64,9 @@ Install 64-bit Python 3.12, then install all model, animation, and image depende
 py -3.12 -m pip install numpy assimp-py==1.2.0 Pillow
 ```
 
-Extract the bundle (and the individual tool `.zip` you need), open PowerShell in that folder, and run `py -3.12 <tool>.py -h`, `--help`, or `help` (or invoke the script with no arguments) to print its full option list, examples, and limits. Every converter writes to `out/` by default unless you pass a destination folder (such as `$mod`), and refuses to overwrite existing output files unless you add `--force`.
+Extract the bundle, then unpack the individual ZIPs you need. Run the commands in PowerShell where the script and its inputs are available. Try `py -3.12 module.py --help` or substitute another tool name. Give each converter a destination. Add `--dry-run` to preview the paths and see which files already exist. Check those files before using `--force`.
 
-### Complete 14-Converter Reference
+### Complete 17-Converter Reference
 
 | Tool & Direct Download | Accepted Inputs | Mod Output Folders & Files | Key Options & Notes |
 |---|---|---|---|
@@ -76,7 +76,10 @@ Extract the bundle (and the individual tool `.zip` you need), open PowerShell in
 | `rebind.py`<br>[`doom2016-rebind.zip`](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-rebind.zip) | Cooked inline `.bmodel` (v`0x1B`) | Console listing, or `meshes/<name>.bmodel` | With no flags, prints exact embedded surface material names. Pass repeatable `--replace old=new` (and `--mod` for mod-local `materials/...`) to rewrite material paths cleanly. |
 | `breakable.py`<br>[`doom2016-breakable.zip`](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-breakable.zip) | Pre-fractured `.obj`, `.fbx`, `.glb`, `.gltf` (up to 255 closed mesh objects) | `meshes/<name>.dmodel`<br>`decls/breakable/<name>.decl` | Discrete destructible piece model with per-piece convex collision hulls. Options: `--material`, `--slot`, `--collision-material` (default `textures/common/collision/collision_metal`), `--scale`, `--mod`. |
 | `particle.py`<br>[`doom2016-particle.zip`](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-particle.zip) | Low-poly `.obj`, `.fbx`, `.glb`, `.gltf` | `meshes/<name>.pmodel` | Static mesh particle geometry within DOOM's 34-quad (136-vertex) budget (never decimates silently). Options: `--name`, `--scale`. |
-| `collision.py`<br>[`doom2016-collision.zip`](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-collision.zip) | `.json` (`{"radius": 12, "height": 64}` in DOOM units) | `collision/<name>.bcm` | Centered Z-axis BCM8 capsule or sphere (`height == 2 * radius`) for articulated figures (`collision/<name>.lwo`). Options: `--name`. |
+| `collision.py`<br>[`doom2016-collision.zip`](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-collision.zip) | Capsule or sphere JSON, or scene geometry | `collision/<name>.bcm` for one shape. Room solids and floor support under `map-modules/<id>/`. | Use `--room hall` with a mod root, or `--module hall` with a `map-modules/` destination. Repeat `--flight` for flight volumes. |
+| `module.py`<br>[`doom2016-module.zip`](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-module.zip) | OBJ, FBX, GLB, glTF or inline BMODEL | `map-modules/<id>.decl`, `decls/snapmoduleinfo/<id>.decl`, palette model, outlines and Play files | Pass the mod root with `--name hall`. Check the cooked pair with `--validate`. |
+| `nav.py`<br>[`doom2016-nav.zip`](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-nav.zip) | Room geometry or BCM8 collision | `map-modules/<id>/<id>.baas_monster48`, `96` and `128` | Use `--room hall` and match the room's doorway and coordinate settings. |
+| `sbsp.py`<br>[`doom2016-sbsp.zip`](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-sbsp.zip) | Room geometry, BCM8 collision or sound zones | `map-modules/<id>/<id>.sbsp` | Use `--room hall` for a sound BSP. Use `--zones` to describe separate spaces and their acoustic connections. |
 | `texture.py`<br>[`doom2016-texture.zip`](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-texture.zip) | 8-bit `.png`, `.tga`, `.bmp`, `.jpg`, `.webp`, `.tif`, `.dds` | `images/<name>.bimage`<br>Optional `materials/<name>.decl` | Cooks BIM v7 2D textures with mipmaps. Options: `--format bc1|bc3|bc7|rgba8` (default `bc3`), `--single` (no mips), `--material` (unlit `textureonly`), or `--emissive N` (`basicemissive`). |
 | `material.py`<br>[`doom2016-material.zip`](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-material.zip) | Albedo image + optional normal, specular/metallic, smoothness/roughness, or ORM maps | `images/<name>_albedo.bimage`<br>`images/<name>_normal.bimage`<br>`images/<name>_specular.bimage`<br>`images/<name>_smoothness.bimage`<br>`materials/<name>.decl` | Builds a lit static prop material (`outsidenonvmtr`, alpha cutout `< 0.3`). Options: `--normal`, `--flip-green` (use for positive-up / Studio OBJ normals), `--specular`, `--metallic`, `--smoothness`, `--roughness`, `--orm` (G=roughness, B=metalness), `--surface` (default `surftype_metal`), `--format bc3|rgba8`. |
 | `vmtr.py`<br>[`doom2016-vmtr.zip`](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-vmtr.zip) | `<DOOM>\virtualtextures` path + stock material name | Four `images/<name>_<role>.bimage` maps + `materials/<name>.decl` | Decodes a retail 3-plane virtual-texture surface into loose maps (up to 8192 px/edge) when you want an independent editable copy. Options: `--name`, `--mip N` (`1` halves, `2` quarters), `--surface`, `--format bc3|rgba8`. |
@@ -87,7 +90,7 @@ Extract the bundle (and the individual tool `.zip` you need), open PowerShell in
 
 ### Common CLI Workflow Examples
 
-Point `$mod` at your mod folder under `%LOCALAPPDATA%\snapmap-plus\mods\<your-mod>` after pressing **Refresh** once in Studio's **Mods** tab so `mod.json` has its permanent `snapmap-plus.salt` ID:
+Give your mod a `mod.json` listing and press **Refresh** once to establish its identity. In these examples, `$mod` is that folder. The `Screen` and `Frame` slots must exist in the model. Run the rebind step only when the listing shows a material you want to replace.
 
 ```powershell
 $mod = "$env:LOCALAPPDATA\snapmap-plus\mods\arena-pack"
@@ -98,7 +101,7 @@ py -3.12 bmodel.py panel.glb $mod --name props/panel --slot "Screen=materials/pr
 
 # 2. Inspect or rebind embedded material paths inside an existing .bmodel
 py -3.12 rebind.py "$mod\meshes\props\panel.bmodel"
-py -3.12 rebind.py "$mod\meshes\props\panel.bmodel" $mod --name props/panel --replace "colors/white=materials/props/panel" --force
+py -3.12 rebind.py "$mod\meshes\props\panel.bmodel" $mod --name props/panel_alt --replace "models/mapobjects/prop/arcademachine=materials/props/panel"
 
 # 3. Cook an unlit or emissive sign texture and a 256x256 Toybox icon
 py -3.12 texture.py neon_sign.png $mod --name props/neon_sign --emissive 2.5
@@ -115,6 +118,55 @@ py -3.12 animation.py turret.glb $mod --name turret/fire --action "Fire" --rig a
   <p><strong>2. Duplicate-joint handling &amp; Blender Armature exports:</strong> Every actual bone in your armature must have a unique case-insensitive name (up to 248 joints including <code>origin</code>, and up to 4 weights per vertex or <code>--limit-weights</code>). When a Blender export contains scene mesh objects or helpers that share a bone's name, <code>md6.py</code> and <code>animation.py</code> automatically disambiguate joints using glTF <code>skins[].joints</code> paths, FBX <code>LimbNode</code>/<code>Cluster</code> joint tables, non-mesh filtering, and target <code>--skeleton</code> parent matching, raising a duplicate-joint error only if two real armature joints collide. Unweighted leaf helper bones such as Blender's <code>_end</code> tip bones are skipped automatically (disabling <strong>Add Leaf Bones</strong> in Blender's FBX exporter still keeps hierarchies cleaner).</p>
   <p><strong>3. Mod salt and <code>.tga</code> vs. <code>.bimage</code> names:</strong> Always press <strong>Refresh</strong> in Studio's <strong>Mods</strong> tab once after creating <code>mod.json</code> so Snapmap+ writes <code>snapmap-plus.salt</code>, then pass <code>$mod</code> (or <code>--mod $mod</code> when staging to <code>out/</code>) so private <code>materials/...</code> references embed the matching <code>mods/&lt;salt&gt;/...</code> prefix. In material declarations, texture paths always end in <code>.tga</code> (for example <code>images/props/panel.tga</code>) while the cooked file on disk stays <code>images/props/panel.bimage</code>.</p>
 </div>
+
+The rebind command leaves the original in place. To try the copy, set the prop's `model` to `"meshes/props/panel_alt.bmodel"`.
+
+For a rig, check the ordered joint list for `head_joint` and attachment names. Copy the exported action name exactly into `--action`, including spaces and case. Here `Fire` becomes `animations/turret/fire.bmd6anim` on disk. Inside a weapon clip write `animations/turret/fire.md6anim`.
+
+Use the **output** frame count and rate for `at` cues. The file clock can be in ticks per second. Evenly spaced keys can suggest a source frame rate, while sparse or uneven keys may leave it unknown. For example, sampling a 40 fps take at `--fps 60` puts the same pose at a different frame number.
+
+### Building a room from scene geometry
+
+For a complete room, start with `module.py`. This example uses a Z-up mesh already measured in DOOM units. Leave out `--z-up --scale 1` for a Y-up source in meters. Point faces toward playable space and keep the same origin, scale and doorway options on every pass.
+
+```powershell
+$mod = "$env:LOCALAPPDATA\snapmap-plus\mods\arena-pack"
+py module.py room.obj $mod --name hall --z-up --scale 1
+py module.py --validate $mod --name hall
+```
+
+The converter writes a raw module, its Blueprint card and the supporting files. Keep them together. An unbuilt [`type module` source](/guides/modding/modules-and-worlds#authoring-modules-with-type-module) takes a different route through **Refresh**.
+
+For a single rail or other solid object, `py collision.py rail.obj $mod --name rail --z-up --scale 1` gives you `collision/rail.bcm`. To build **individual room components**, run only the commands you need in a separate staging folder. The full converter already creates these files.
+
+```powershell
+$stage = ".\room-check"
+py collision.py room.obj $stage --room hall --z-up --scale 1
+py nav.py room.obj $stage --room hall --z-up --scale 1
+py sbsp.py room.obj $stage --room hall --z-up --scale 1
+```
+
+Inspect `room-check\map-modules\hall\`. The player hits `_combo/world.bcm`, placement uses `hall_floor_collision.bcm`, monsters navigate on the three `hall.baas_monster*` files and sound uses `hall.sbsp`. Compare those files with the render model before copying them into the matching mod folder.
+
+If the full conversion changed the collision, use the finished `"$mod\map-modules\hall\_combo\world.bcm"` as input to `nav.py` and `sbsp.py` in place of `room.obj`. Omit the scale and axis options for that cooked input. For example, `module.py --sky` opens the roof. Rebuilding from the original mesh could put it back.
+
+The original commands still work. Pass `"$stage\map-modules" --module hall` to `collision.py` and `"$stage\map-modules\hall" --name hall` to `nav.py` and `sbsp.py`. After assembly, run `py module.py --validate $mod --name hall` again. Check doorway joins in Blueprint and walk the room in Play.
+
+### Gameplay requirements
+
+If your mod needs specific console settings or commands while active, put them in `gameplay/requirements.json`. Include only settings you need. This example selects the DOOM hands model and logs when the mod activates and deactivates.
+
+```json gameplay/requirements.json
+{
+  "cvars": { "g_weaponDoomMPUseDoomHands": "1" },
+  "commands": {
+    "activate": ["echo enter"],
+    "deactivate": ["echo leave"]
+  }
+}
+```
+
+The builder handles campaign resource settings automatically. Keep `mod.json` for the listing and identity. Old inline requirements still work. Define a given variable or activation list in one place. If the pack is purely a gameplay rule with nothing to place, choose **Apply to map** in its **Overview**.
 
 ---
 
@@ -313,6 +365,7 @@ Handle the node's pins in `scripts/arena_gate.lua` using `on.node_input` (where 
 
 ```lua scripts/arena_gate.lua
 api = 1
+owns("entities/arena_gate")
 
 on.node_input("arena_gate", "check", function(node, activator, props)
   local p = node:node_props()
@@ -351,27 +404,24 @@ Place a `.decl` file starting with `type speech` inside `audio/` or `sounds/` (f
 }
 ```
 
-Play baked speech or any loose `.wav` file placed in `audio/` or `sounds/` through the client software PCM mixer in 2D or 3D space (see [Lua Engine API & Domain Kits](/guides/modding/api) for full `audio.*` options):
+To announce that the map has loaded when the gate is present, place `klaxon_short.wav` in `audio/` and include the speech declaration above. This example plays once at map start. For a sound on each opening, send the event from the host to the clients when the gate opens.
 
 ```lua scripts/announcer.lua
-audio.play_speech("announcer/gate_open", { volume = 1.0 })
-audio.play_wav("klaxon_short.wav", { position = physics.vec3(0, 0, 128), min_dist = 120, max_dist = 1400 })
+api = 1
+owns("entities/arena_gate")
+
+on.map_start(function()
+  audio.play_speech("announcer/gate_open", { volume = 1.0 })
+  audio.play_wav("klaxon_short.wav", {
+    position = physics.vec3(0, 0, 128), min_dist = 120, max_dist = 1400
+  })
+end)
 ```
 
 ### Weapon & Demon Archetypes (`type weapon` & `type enemy`)
 
-<div class="guide-cards">
-  <div class="guide-card">
-    <span class="guide-level-pill is-lvl2">Weapons &amp; Skins</span>
-    <h4><code>type weapon</code> (<code>entities/*.decl</code>)</h4>
-    <p>Compiles a primary <code>idDeclWeapon</code> declaration (<code>base</code>, <code>viewmodel</code>, <code>worldmodel</code>, <code>pickup_model</code>, <code>subweb</code>, <code>ammo</code>, <code>fire_interval</code>, <code>slot</code>, <code>family</code>, <code>secondary</code>, <code>fx</code>, <code>fx_3rd</code>, <code>reticle</code>, <code>icon</code>, <code>edit { ... }</code>), optional <code>mod &lt;mod_id&gt; { ... }</code> child variant weapon decls, and (unless <code>toybox false</code>) a full pickup chain (<code>propItem</code>, static &amp; drop pickup <code>entityDef</code>s, <code>idSnapMapGameEntity_Spawner</code>, and Toybox tile). See <a href="/guides/modding/weapons-and-skins">2. Custom Weapons, Player Skins &amp; HUDs</a>.</p>
-  </div>
-  <div class="guide-card">
-    <span class="guide-level-pill is-lvl2">Demons &amp; AI</span>
-    <h4><code>type enemy</code> (<code>entities/*.decl</code>)</h4>
-    <p>Compiles a SnapMap-ready demon <code>entityDef</code> injecting DOOM 2016 conventions automatically: <code>FX_START_DEATH_2</code> corpse burn-away, stagger and Glory Kill defaults, SnapMap chassis fields, and tiered chainsaw fuel defaults. See <a href="/guides/modding/demons">3. Custom Demons &amp; the Enemy SDK</a> for full actor fields and combat parents.</p>
-  </div>
-</div>
+- For a [weapon](/guides/modding/weapons-and-skins), use `type weapon` in `entities/<id>.decl`. Add a `viewmodel` block with clips and frame cues. Snapmap+ connects the rig and event files to that weapon.
+- For a [demon](/guides/modding/demons), use `type enemy` and `toybox yes`. Choose a `standin` and, if you want a headshot multiplier, use a `head_joint` from the cooked skeleton.
 
 ---
 
@@ -558,10 +608,20 @@ Adds independent runtime color zones to a skinned virtual-texture model so one m
 }
 ```
 
+Use this material on a guard defined in `entities/guard.decl`. The spawn callback supplies the handle for each new guard.
+
 ```lua scripts/guard_armour.lua
--- Recolour, tint, or pulse glow on any spawned entity handle at zero per-frame script cost:
-guard:recolour({ primary = { 0.8, 0.1, 0.1 }, secondary = { 0.15, 0.15, 0.18 }, seconds = 0.4 })
-guard:glow(0, 0.65, 1.0, 0.3, 0.25)
+api = 1
+owns("entities/guard")
+
+on.spawn("guard", function(guard)
+  guard:recolour({
+    primary = { 0.8, 0.1, 0.1 },
+    secondary = { 0.15, 0.15, 0.18 },
+    seconds = 0.4
+  })
+  guard:glow(0, 0.65, 1.0, 0.3, 0.25)
+end)
 ```
 
 #### 6. `type sky` (Cubemap Sky Openings)
@@ -787,7 +847,7 @@ Snapmap+ reads every `.json` file placed directly inside your mod's `editor/` fo
 - **Moving or overriding existing tiles:** In Studio, open **Assets > Gameplay & Logic > Editor defs**, select any stock or mod tile, and click **Copy editor ID** (such as `weapons/chainsaw_mp_base`, `unknown/unknown`, or another mod's `mods/<salt>/<tile-id>`). Supplying only `"tab"` or `"order"` (integer sort priority) moves that tile while keeping all of its original behavior, bindings, and icon.
 - **Editor FX previews & templates:** On a tile with `"entity"`, adding `"fx": "effects/mist"` sets an editor preview (`startCondition = "FX_NONE"`), and advanced tiles can point `"template"` at a native declaration under `editor/templates/`.
 
-```json
+```json editor/toybox.json
 {
   "tabs": {
     "equipment": { "title": "equipment_tab" },
@@ -816,7 +876,7 @@ Snapmap+ reads every `.json` file placed directly inside your mod's `editor/` fo
 
 Add `entity_properties` under the same tile ID used in `tiles` to place a native left/right enum selector on the first page of SnapMap's Object Properties inspector. Each property supports `1` to `16` options, stores the chosen string on the placed instance at `edit.sh_props.<prop_id>`, and applies up to `8` `edit`-relative string overrides via `when_selected` (aliases `key` for `value` and `overrides` for `when_selected` are also accepted):
 
-```json
+```json editor/toybox.json
 {
   "entity_properties": {
     "control_panel": {
@@ -852,7 +912,7 @@ Add `entity_properties` under the same tile ID used in `tiles` to place a native
 
 Register custom surface materials or `type sky` cubemap openings straight into DOOM's native Blocking Volume material picker. Use `"skyboxes"` for the Skyboxes category (category 05), or `"#str_snapeditor_blocking_category01"` through `"#str_snapeditor_blocking_category06"`. Choosing a mod material in the picker saves its mod-qualified path onto the volume so published maps carry the material and its `.bimage` dependencies automatically:
 
-```json
+```json editor/toybox.json
 {
   "blocking_materials": {
     "hell_rift_sky": {
@@ -873,7 +933,7 @@ Click **Show property IDs** on any item under **Assets > Gameplay & Logic > Edit
 - **`scope: "editor"` settings** belong to the local user's editor preferences (never saved into maps) and can conditionally toggle custom `sheets` via `"when": { "<setting_id>": true }`.
 - **`scope: "map"` settings** travel with each map that uses the mod and are read on the server in Lua (`api = 1`) via `game.map_setting("<setting_id>")`. Settings default to `"type": "bool"` checkboxes and also accept `"int"`, `"float"` (with optional `min`, `max`, `step`), `"string"`, `"enum"` (with `options`), and `"decl"`.
 
-```json
+```json editor/settings.json
 {
   "settings": {
     "show_collision_sheet": {
@@ -908,12 +968,16 @@ Click **Show property IDs** on any item under **Assets > Gameplay & Logic > Edit
 }
 ```
 
+To check a map setting for a hazard defined in `entities/acid_pool.decl`, add this script. The setting is read on the host. The example prints its value without changing damage.
+
 ```lua scripts/hazard_settings.lua
 api = 1
+owns("entities/acid_pool")
 
 on.map_start(function()
-  local mult = game.map_setting("hazard_multiplier")
-  -- Applies the map author's configured setting (or 1.0 default on a fresh map).
+  if net.is_client() then return end
+  local mult = game.map_setting("hazard_multiplier") or 1
+  print("Hazard multiplier", mult)
 end)
 ```
 
@@ -927,7 +991,7 @@ Put your mod's visible text in `editor/strings.json` as one flat JSON object map
 
 Keys work identically with or without a `#str_` prefix (`"panel_name"` and `"#str_panel_name"` refer to the same entry; define each key once per file). You can also reference your mod's strings inside SnapMap HUD messages, objectives, and subtitles as `#str_<key>` whenever the map uses your mod, or override stock game keys (`#str_...`, `#swf_...`, `#dlc_...`) while the mod is active. Legacy mods that keep per-language files under `editor/strings/<lang>.json` continue to load automatically, with entries in `editor/strings.json` taking precedence.
 
-```json
+```json editor/strings.json
 {
   "equipment_tab": "Equipment",
   "panel_name": "Control Panel",
