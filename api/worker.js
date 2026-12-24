@@ -58,6 +58,7 @@ function headersFor(req, env, response) {
   headers.set('X-Content-Type-Options', 'nosniff');
   headers.set('X-Frame-Options', 'DENY');
   headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+  headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()');
   if (req.url.startsWith('https:')) headers.set('Strict-Transport-Security', 'max-age=31536000');
   if (corsOrigin(req, env)) {
     headers.set('Access-Control-Allow-Origin', req.headers.get('Origin'));

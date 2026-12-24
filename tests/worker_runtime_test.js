@@ -74,6 +74,7 @@ async function run() {
     const mediaResponse = await mf.dispatchFetch('http://local.test/media/legacy-screen.png');
     assert.equal(mediaResponse.status, 200);
     assert.equal(mediaResponse.headers.get('content-type'), 'image/png');
+    assert.equal(mediaResponse.headers.get('permissions-policy'), 'camera=(), microphone=(), geolocation=(), payment=(), usb=()');
     assert.deepEqual(new Uint8Array(await mediaResponse.arrayBuffer()), image);
     const account = await mf.dispatchFetch('http://local.test/auth/me', { headers: { Cookie: 'sp_session=' + sidA } });
     assert.equal((await account.json()).handle,'tester-42');
