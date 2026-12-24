@@ -1359,6 +1359,29 @@ section.connect { padding: 64px 0 76px; border-bottom: none; }
   color: var(--muted);
 }
 
+.wk-results {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin: -4px 0 14px; color: var(--s-muted); font-size: 13px;
+}
+.wk-pagination {
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  margin-top: 28px; font-size: 14px; font-weight: 500; font-variant-numeric: tabular-nums;
+}
+.wk-pagination > * {
+  display: grid; place-items: center; min-width: 36px; height: 36px; padding: 0 6px;
+  border: 1px solid transparent; border-radius: 6px; color: var(--s-muted);
+}
+.wk-pagination .ic { width: 16px; height: 16px; flex: none; display: block; }
+.wk-pagination a { color: var(--s-text); text-decoration: none; }
+.wk-pagination a:hover { background: var(--s-panel2); border-color: var(--s-border2); color: var(--s-text); }
+.wk-pagination [aria-current] { color: var(--s-sel-text); background: var(--s-sel); border-color: var(--s-accent); }
+.wk-pagination [aria-disabled] { opacity: 0.55; }
+.wk-pagination .wk-gap { min-width: 0; }
+@media (max-width: 480px) {
+  .wk-pagination { gap: 2px; }
+  .wk-pagination > * { min-width: clamp(26px, 8.6vw, 36px); padding: 0 3px; }
+}
+
 /* ---------- community pages ---------- */
 
 /* Sticky footer: short pages (an empty forum) still push the footer to the viewport bottom. */

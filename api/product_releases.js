@@ -3,7 +3,8 @@ import { readBody, RequestError } from './request_body.js';
 
 export const RELEASE_KEY = 'product:releases:1';
 const REPOSITORY = 'doom-snapmap/snapmap-plus';
-const RELEASES_URL = 'https://api.github.com/repos/' + REPOSITORY + '/releases?per_page=30';
+const RELEASES_URL = 'https://api.github.com/repos/' + REPOSITORY + '/releases?per_page=100';
+const MAX_RELEASE_PAGES = 10;
 
 function appCredentials(env) {
   const id = cleanCredential(env.GITHUB_CLIENT_ID);
@@ -63,34 +64,53 @@ function releaseStatus(response) {
   return details.join(' ');
 }
 
+function hasNextPage(linkHeader) {
+  if (!linkHeader) return false;
+  return linkHeader.split(',').some(part => /;\s*rel="next"(?:\s*;|\s*$)/.test(part));
+}
+
 export async function refreshReleases(env) {
   const { id, secret } = appCredentials(env);
   const cached = await env.SESSIONS.getWithMetadata(RELEASE_KEY);
-  const headers = {
+  const baseHeaders = {
     'User-Agent': 'Snapmap-Website',
     Accept: 'application/vnd.github+json',
     Authorization: 'Basic ' + btoa(id + ':' + secret),
     'Cache-Control': 'no-cache'
   };
-  if (cached.value && cached.metadata?.etag) headers['If-None-Match'] = cached.metadata.etag;
+  const firstHeaders = { ...baseHeaders };
+  if (cached.value && cached.metadata?.etag && cached.metadata?.paged === 2) {
+    firstHeaders['If-None-Match'] = cached.metadata.etag;
+  }
 
-  // Keep app credentials on the fixed GitHub endpoint, even on a redirect.
-  const upstream = await fetch(RELEASES_URL, { headers, redirect: 'manual' });
-  if (upstream.status === 304 && cached.value) {
-    console.info('refreshReleases unchanged', releaseStatus(upstream));
-    return;
+  // Keep app credentials on the fixed GitHub endpoint across every page, even on a redirect.
+  const allRecords = [];
+  let firstUpstream = null;
+  for (let page = 1; page <= MAX_RELEASE_PAGES; page++) {
+    const target = page === 1 ? RELEASES_URL : RELEASES_URL + '&page=' + page;
+    const upstream = await fetch(target, {
+      headers: page === 1 ? firstHeaders : baseHeaders,
+      redirect: 'manual'
+    });
+    if (page === 1 && upstream.status === 304 && cached.value) {
+      console.info('refreshReleases unchanged', releaseStatus(upstream));
+      return;
+    }
+    if (!upstream.ok) {
+      const error = new Error('Product releases returned ' + releaseStatus(upstream));
+      const retry = Number(upstream.headers.get('retry-after'));
+      const reset = upstream.headers.get('x-ratelimit-remaining') === '0'
+        ? Number(upstream.headers.get('x-ratelimit-reset')) : 0;
+      error.retryAt = Math.max(Date.now() + (retry || 0) * 1000, (reset || 0) * 1000);
+      throw error;
+    }
+    const records = await upstream.json().catch(() => null);
+    if (!Array.isArray(records)) throw new Error('Invalid product release response');
+    if (page === 1) firstUpstream = upstream;
+    allRecords.push(...records);
+    if (!hasNextPage(upstream.headers.get('link'))) break;
   }
-  if (!upstream.ok) {
-    const error = new Error('Product releases returned ' + releaseStatus(upstream));
-    const retry = Number(upstream.headers.get('retry-after'));
-    const reset = upstream.headers.get('x-ratelimit-remaining') === '0'
-      ? Number(upstream.headers.get('x-ratelimit-reset')) : 0;
-    error.retryAt = Math.max(Date.now() + (retry || 0) * 1000, (reset || 0) * 1000);
-    throw error;
-  }
-  const records = await upstream.json().catch(() => null);
-  if (!Array.isArray(records)) throw new Error('Invalid product release response');
-  const releases = records
+  const releases = allRecords
     .filter((r) => !r.draft)
     .map((r) => ({
       tag_name: r.tag_name,
@@ -104,7 +124,7 @@ export async function refreshReleases(env) {
   await env.SESSIONS.put(
     RELEASE_KEY,
     JSON.stringify({ latest: releases.find((r) => !r.prerelease) || releases[0] || null, releases }),
-    { metadata: { etag: upstream.headers.get('etag') } }
+    { metadata: { etag: firstUpstream.headers.get('etag'), paged: 2 } }
   );
-  console.info('refreshReleases updated', releaseStatus(upstream));
+  console.info('refreshReleases updated', releaseStatus(firstUpstream));
 }

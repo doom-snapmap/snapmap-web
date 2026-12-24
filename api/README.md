@@ -32,9 +32,10 @@ Visitors and scheduled maintenance never request releases from GitHub.
    It records the delivery in the repository's `ReleaseSync` Durable Object.
    Repeated delivery IDs are ignored while pending or among the last 64 completed IDs.
 
-After five seconds, one authenticated request reads the newest 30 entries from
-the fixed GitHub Releases API URL. The webhook payload never supplies published
-content. A cached ETag permits 304 responses. Errors leave KV intact. Failed
+After five seconds, authenticated requests read 100-entry pages across `Link`
+`rel="next"` from the fixed GitHub Releases API URL. The webhook payload never
+supplies published content. A cached ETag permits 304 responses. Errors leave KV
+intact. Failed
 batches retry after 30 seconds, two minutes, ten minutes, one hour and six hours,
 respecting a later GitHub rate-limit reset or retry instruction. A new event
 during a read gets a separate refresh. No alarm runs once the work finishes.

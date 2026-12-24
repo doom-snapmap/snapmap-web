@@ -551,9 +551,16 @@
     '<svg class="check-icon" xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m20 6-11 11-5-5"/></svg>' +
     '</button>';
 
+  var CHANGELOG_PER_PAGE = 10;
+  var CHEVRON_LEFT_SVG =
+    '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>';
+  var CHEVRON_RIGHT_SVG =
+    '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>';
+
   function releaseHtml(rel, isLatest) {
     var notes = parseNotes(rel.body);
-    var h = '<article class="release"><div class="release-head">';
+    var idAttr = rel.tag_name ? ' id="' + esc(rel.tag_name) + '"' : "";
+    var h = '<article class="release"' + idAttr + '><div class="release-head">';
     h += "<h2>" + esc(rel.tag_name) + "</h2>";
     h += '<time datetime="' + esc(rel.published_at || "") + '">' + esc(longDate(rel.published_at)) + "</time>";
     if (rel.prerelease) h += '<span class="tag-pill tag-beta">Beta</span>';
@@ -582,6 +589,62 @@
     return h + "</article>";
   }
 
+  function changelogPageHref(n) {
+    var base = location.pathname || "/changelog";
+    return n <= 1 ? base : base + "?page=" + n;
+  }
+
+  function changelogPaginationHtml(page, pages) {
+    if (pages <= 1) return "";
+    function link(n, label, content) {
+      var attrs = ' aria-label="' + label + '"';
+      if (n < 1 || n > pages) return "<span" + attrs + ' aria-disabled="true">' + content + "</span>";
+      if (n === page) return "<span" + attrs + ' aria-current="page">' + content + "</span>";
+      return '<a href="' + esc(changelogPageHref(n)) + '" data-changelog-page="' + n + '"' + attrs + ">" + content + "</a>";
+    }
+    var first = pages <= 7 || page <= 4 ? 1 : Math.min(page - 1, pages - 4);
+    var last = pages <= 7 || page >= pages - 3 ? pages : Math.max(page + 1, 5);
+    function number(n) { return link(n, "Page " + n, String(n)); }
+    var gap = '<span class="wk-gap" aria-hidden="true">&hellip;</span>';
+    var buttons = link(page - 1, "Previous page", CHEVRON_LEFT_SVG);
+    if (first > 1) buttons += number(1) + gap;
+    for (var n = first; n <= last; n++) buttons += number(n);
+    if (last < pages) buttons += gap + number(pages);
+    buttons += link(page + 1, "Next page", CHEVRON_RIGHT_SVG);
+    return '<nav class="wk-pagination" aria-label="Pagination">' + buttons + "</nav>";
+  }
+
+  function changelogResultsHtml(total, page, pages) {
+    if (pages <= 1) return "";
+    var start = (page - 1) * CHANGELOG_PER_PAGE + 1;
+    var end = Math.min(total, page * CHANGELOG_PER_PAGE);
+    var word = total === 1 ? "release" : "releases";
+    return '<div class="wk-results"><span>Showing ' +
+      start.toLocaleString("en-US") + "-" + end.toLocaleString("en-US") +
+      " of " + total.toLocaleString("en-US") + " " + word + "</span></div>";
+  }
+
+  function resolveChangelogPage(shown, pages) {
+    var rawHash = String(location.hash || "").replace(/^#/, "");
+    if (rawHash) {
+      var tag = rawHash;
+      try { tag = decodeURIComponent(rawHash); } catch (_) {}
+      for (var i = 0; i < shown.length; i++) {
+        if (shown[i].tag_name === tag) {
+          return { page: Math.floor(i / CHANGELOG_PER_PAGE) + 1, anchor: tag };
+        }
+      }
+    }
+    var p = 1;
+    try {
+      var q = new URLSearchParams(location.search).get("page");
+      if (q && /^\d+$/.test(q)) p = parseInt(q, 10);
+    } catch (_) {}
+    if (!p || p < 1) p = 1;
+    if (p > pages) p = pages;
+    return { page: p, anchor: "" };
+  }
+
   function initChangelog() {
     var host = document.querySelector("[data-releases]");
     if (!host) return;
@@ -602,8 +665,59 @@
       for (var i = 0; i < shown.length; i++) {
         if (!shown[i].prerelease) { latest = shown[i].tag_name; break; }
       }
-      host.innerHTML = shown.map(function (r) { return releaseHtml(r, r.tag_name === latest); }).join("");
-      initChangelogCopy();
+      var total = shown.length;
+      var pages = Math.max(1, Math.ceil(total / CHANGELOG_PER_PAGE));
+      var currentPage = 0;
+
+      function renderPage(page, scrollMode, anchorTag) {
+        var clamped = Math.max(1, Math.min(pages, page));
+        if (clamped !== currentPage) {
+          currentPage = clamped;
+          var start = (clamped - 1) * CHANGELOG_PER_PAGE;
+          var slice = shown.slice(start, start + CHANGELOG_PER_PAGE);
+          host.innerHTML =
+            changelogResultsHtml(total, clamped, pages) +
+            '<div class="changelog-list">' +
+            slice.map(function (r) { return releaseHtml(r, r.tag_name === latest); }).join("") +
+            "</div>" +
+            changelogPaginationHtml(clamped, pages);
+          initChangelogCopy();
+        }
+        if (anchorTag) {
+          var targetEl = document.getElementById(anchorTag);
+          if (targetEl && typeof targetEl.scrollIntoView === "function") {
+            targetEl.scrollIntoView({ block: "start" });
+          }
+        } else if (scrollMode === "top") {
+          var topNode = host.closest(".page-doc") || host;
+          if (topNode && typeof topNode.scrollIntoView === "function") {
+            topNode.scrollIntoView({ behavior: "smooth", block: "start" });
+          }
+        }
+      }
+
+      var initial = resolveChangelogPage(shown, pages);
+      renderPage(initial.page, "", initial.anchor);
+
+      host.addEventListener("click", function (e) {
+        if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        var a = e.target.closest && e.target.closest("a[data-changelog-page]");
+        if (!a || !host.contains(a)) return;
+        var next = parseInt(a.getAttribute("data-changelog-page"), 10);
+        if (!next || next < 1 || next > pages) return;
+        e.preventDefault();
+        if (typeof history !== "undefined" && typeof history.pushState === "function") {
+          history.pushState(null, "", changelogPageHref(next));
+        }
+        renderPage(next, "top", "");
+      });
+
+      function syncFromLocation() {
+        var resolved = resolveChangelogPage(shown, pages);
+        renderPage(resolved.page, "", resolved.anchor);
+      }
+      window.addEventListener("popstate", syncFromLocation);
+      window.addEventListener("hashchange", syncFromLocation);
     });
   }
 

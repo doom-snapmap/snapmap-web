@@ -153,7 +153,7 @@ test('the Worker publishes, edits and removes cached releases only through signe
     kvNamespaces: ['SESSIONS'],
     durableObjects: { RELEASE_SYNC: { className: 'ReleaseSync', useSQLite: true } },
     outboundService: async request => {
-      assert.equal(request.url, 'https://api.github.com/repos/doom-snapmap/snapmap-plus/releases?per_page=30');
+      assert.equal(request.url, 'https://api.github.com/repos/doom-snapmap/snapmap-plus/releases?per_page=100');
       assert.equal(request.headers.get('authorization'), 'Basic ' + btoa('demo:demo'));
       calls.push(request.headers.get('if-none-match'));
       return WorkerResponse.json(records, { headers: { etag: '"revision-' + calls.length + '"' } });
