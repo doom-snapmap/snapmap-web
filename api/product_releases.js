@@ -46,6 +46,7 @@ export async function receiveReleaseHook(request, env) {
     if (!Number.isSafeInteger(payload.hook_id)) throw new RequestError('invalid_ping', 400);
   } else if (event === 'release') {
     if (!Number.isSafeInteger(payload.release?.id) || !payload.action) throw new RequestError('invalid_release', 400);
+    if (payload.release.draft === true && payload.action !== 'unpublished') return new Response(null, { status: 204 });
   } else return new Response(null, { status: 204 });
 
   appCredentials(env);

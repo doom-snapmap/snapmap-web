@@ -51,8 +51,15 @@ test('ping and public release changes schedule one read without taking content f
     const result = await receiveReleaseHook(notification('release', { ...release, action }), env);
     assert.equal(result.status, 202);
   }
+  for (const action of ['created', 'prereleased', 'edited', 'deleted']) {
+    const draftEvent = notification('release', { ...release, action, release: { ...release.release, draft: true } });
+    assert.equal((await receiveReleaseHook(draftEvent, env)).status, 204);
+  }
   assert.equal(alarms.length, 1);
   assert.equal(storage.kv.get('pending').length, 8);
+  const unpub = notification('release', { ...release, action: 'unpublished', release: { ...release.release, draft: true } });
+  assert.equal((await receiveReleaseHook(unpub, env)).status, 202);
+  assert.equal(storage.kv.get('pending').length, 9);
   let reads = 0;
   await runReleaseBatch(storage, async () => { reads++; });
   await runReleaseBatch(storage, async () => { reads++; });
