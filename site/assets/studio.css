@@ -83,9 +83,22 @@ body.studio::before { display: none; }
   transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 .st-btn:disabled, .st-btn[aria-disabled="true"] { opacity: 0.55; cursor: default; }
-.st-btn-primary { background: var(--s-accent); color: var(--s-accent-text); }
-.studio a.st-btn-primary, .studio a.st-btn-primary:hover { color: var(--s-accent-text); }
-.st-btn-primary:hover:not(:disabled) { background: var(--s-accent-hover); }
+.st-btn-primary {
+  background: var(--s-panel2); color: var(--s-accent-strong-text);
+  border-color: color-mix(in srgb, var(--s-accent) 45%, var(--s-border2));
+}
+.studio a.st-btn-primary { color: var(--s-accent-strong-text); }
+.st-btn-primary:hover:not(:disabled):not([aria-disabled="true"]),
+.st-btn-primary:active:not(:disabled):not([aria-disabled="true"]),
+.studio a.st-btn-primary:hover:not([aria-disabled="true"]) {
+  background: var(--s-accent-bg); color: var(--s-accent-strong-text);
+  border-color: var(--s-accent-strong-text);
+}
+.st-btn-primary:disabled, .st-btn-primary[aria-disabled="true"] {
+  opacity: 1; background: var(--s-panel2);
+  color: color-mix(in srgb, var(--s-accent-strong-text) 48%, var(--s-panel2));
+  border-color: color-mix(in srgb, var(--s-accent) 28%, var(--s-border));
+}
 .st-btn-secondary { background: var(--s-panel2); color: var(--s-text); border-color: var(--s-border2); }
 .studio a.st-btn-secondary { color: var(--s-text); }
 .st-btn-secondary:hover:not(:disabled) { background: var(--s-hover); border-color: var(--s-border-hover); color: var(--s-text); }

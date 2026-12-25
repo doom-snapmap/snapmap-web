@@ -11,7 +11,6 @@
 .wk-clear { position: absolute; right: 4px; }
 .wk-clear[hidden], .wk-editor[hidden], .wk-filter-badge[hidden] { display: none; }
 .page-workshop .st-input::placeholder, .page-workshop .st-textarea::placeholder { color: var(--s-muted); }
-.page-workshop .st-btn-primary { background: color-mix(in srgb, var(--s-accent) 75%, var(--s-accent-hover)); }
 .wk-toolbar .wk-sort { flex: none; width: auto; min-width: 176px; }
 .wk-toolbar .wk-submit { flex: none; }
 .wk-toolbar .st-input, .wk-toolbar .st-select, .wk-toolbar .wk-submit, .wk-filter-btn { height: 38px; }
