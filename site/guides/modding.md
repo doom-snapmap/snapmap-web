@@ -251,7 +251,7 @@ Use this table to choose a type for the next object. A typed object can provide 
 
 ### Recipe B: Custom 3D Prop from Blender/OBJ with Custom Texture & Toybox Icon
 
-When you want to bring your own UV-mapped `.obj` mesh, texture, and custom Toybox tab icon from Blender into SnapMap, cook the raw files into your mod folder with `snapmap-converters` (covered in full on [Converters & Graphics](/guides/modding/converters-and-graphics)). Keep your `.obj`, `.png` artwork, and converter scripts in a separate working folder outside `mods\`.
+When you want to bring your own UV-mapped `.obj`, `.fbx`, or `.glb` mesh, texture, and custom Toybox tab icon from Blender into SnapMap, cook the raw files into your mod folder with [Doomforge](https://github.com/doom-snapmap/doomforge) (`doomforge.exe`, covered in full on [Converters & Graphics](/guides/modding/converters-and-graphics)). Keep your raw source artwork outside `mods\`, or open the mod folder directly in `doomforge ui`.
 
 1. Create `%LOCALAPPDATA%\snapmap-plus\mods\wall-panel\mod.json`, then open Studio's **Mods** tab and click **Refresh** once. That initial **Refresh** writes `snapmap-plus.salt` into `mod.json` so the binary converters can embed your mod's permanent namespace inside `.bmodel` files:
 
@@ -263,14 +263,14 @@ When you want to bring your own UV-mapped `.obj` mesh, texture, and custom Toybo
 }
 ```
 
-2. From your working folder in PowerShell, point `$mod` at your mod directory and run `texture.py`, `bmodel.py`, and `icon.py` (for a lit PBR static prop with a normal map, substitute `py material.py panel.png $mod --normal panel_n.png` in place of `texture.py`):
+2. From PowerShell, point `$mod` at your mod directory and run `doomforge convert` (for a lit PBR static prop with a normal map, substitute `doomforge convert material panel.png $mod --normal panel_n.png` in place of `texture`):
 
 ```powershell
 $mod = "$env:LOCALAPPDATA\snapmap-plus\mods\wall-panel"
 
-py texture.py panel.png $mod --material
-py bmodel.py panel.obj $mod --material materials/panel
-py icon.py panel_icon.png $mod --name panel
+doomforge convert texture panel.png $mod --material
+doomforge convert bmodel panel.obj $mod --material materials/panel
+doomforge convert icon panel_icon.png $mod --name panel
 ```
 
 3. Give the panel its model, collision and icon.

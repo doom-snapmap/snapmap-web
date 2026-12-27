@@ -2,7 +2,7 @@
 layout: guide
 current: modding-guide
 title: Asset Converters, Archetypes & Graphics SDK
-description: Complete on-site reference for Studio asset exports, all 17 snapmap-converters tools, Level 1-2 entity archetypes, custom logic nodes, editor JSON schemas, and the Graphics SDK.
+description: Complete on-site reference for Studio asset exports, Doomforge asset converters and Game Mounts, Level 1-2 entity archetypes, custom logic nodes, editor JSON schemas, and the Graphics SDK.
 ---
 
 # Asset Converters, Archetypes & Graphics SDK
@@ -13,7 +13,7 @@ This reference covers every file format, declaration archetype, shader keyword, 
   <div class="guide-card">
     <span class="guide-level-pill is-lvl1">Assets &amp; Binary Files</span>
     <h4>Studio Exports &amp; Converters</h4>
-    <p>Export stock DOOM models, textures, sounds, and level cutouts from Studio, or cook external Blender, image, and WAV files into engine binaries with the 17 offline Python converters.</p>
+    <p>Export stock DOOM models, textures, sounds, and level cutouts from Studio, or cook external Blender, image, and WAV files into engine binaries with Doomforge and its 17 built-in converter commands.</p>
   </div>
   <div class="guide-card">
     <span class="guide-level-pill is-lvl1">Level 1-2 Declarations</span>
@@ -36,7 +36,7 @@ This reference covers every file format, declaration archetype, shader keyword, 
 
 ## Exporting Assets from Studio & Converting External Files
 
-You can pull reference meshes, animations, PBR texture sets, audio, and world cutouts straight out of your installed DOOM archives from Snapmap+ Studio, edit them in external tools such as Blender, Krita, or Audacity, and cook finished assets back into your mod folder with `snapmap-converters`.
+You can pull reference meshes, animations, PBR texture sets, audio, and world cutouts straight out of your installed DOOM archives from Snapmap+ Studio, edit them in external tools such as Blender, Krita, or Audacity, and cook finished assets back into your mod folder with [Doomforge](https://github.com/doom-snapmap/doomforge).
 
 ### Exporting from Snapmap+ Studio
 
@@ -45,48 +45,42 @@ Studio provides two built-in export surfaces: **Assets > Export** (supporting si
 | Studio Surface | Export Format | Scale & Contents | Typical Use |
 |---|---|---|---|
 | **Assets > Export** (3D Models, MD6, Animations, Modules, Clip Models) | `.glb` (glTF 2.0 binary) | Real-world glTF meters (`1 DOOM unit = 0.01905 m`, `52.4934` DOOM units per meter), tagged with `extras.doomUnits = "meters"` metadata so Blender round-trips stay 1:1. Carries surfaces, UVs, skeletons, 4-bone skin weights, attach tags, morph targets, and animation tracks. | Rigging, animation editing, and scale-accurate modeling in Blender or other glTF 2.0 editors. |
-| **Assets > Export** (3D Models & Modules) | `.obj` + `.mtl` | Native DOOM game units (`1.0`). Writes an `exported by SnapMap+ from DOOM (2016)` header, `usemtl` material paths, and companion texture files in a dedicated folder. | Static prop kitbashing, UV inspection, and direct round-trips into `bmodel.py`. |
+| **Assets > Export** (3D Models & Modules) | `.obj` + `.mtl` | Native DOOM game units (`1.0`). Writes an `exported by SnapMap+ from DOOM (2016)` header, `usemtl` material paths, and companion texture files in a dedicated folder. | Static prop kitbashing, UV inspection, and direct round-trips into `doomforge convert bmodel`. |
 | **Assets > Export** (Images, Materials, Decals, Icons, Fonts, Lights) | `.png` or PBR channel folder | Decodes `.bimage` mip 0 to RGBA PNG, or exports a material's full PBR channel set in order (`albedo`, `normal`, `specular`, `smoothness`, `emissive`, `alpha`), including virtual-texture atlas decoding up to 16384 px. | Repainting textures, inspecting normal/specular packing, or building custom material sets. |
 | **Assets > Export** (Audio) | `.wav` (`wav` / `wav_all`) or raw `.wem` | Decodes Wwise sound event media variants to uncompressed 16-bit PCM `.wav` at their native sample rate and channel count, or saves raw `.wem` bytes. | Audio reference, remixing sound effects for `audio.play_wav`, or custom Wwise bank work. |
 | **Assets > Export** (Gameplay & Logic / Any Stage) | `.decl` or `raw` | UTF-8 declaration text (BOM stripped), or exact patched archive bytes written under canonical relative paths. | Studying stock DOOM `entityDef`, weapon, FX, or AI declarations before writing `native/` edits or archetypes. |
 | **3D World Explorer** (**Assets > Brush models > Explore**) | **Place in map**, **Save to mod**, **Create Toybox entry**, `.bmodel`, `.glb`, or `.obj` | Press <kbd>Tab</kbd> to fly, <kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd> for Object, Surface, or Triangle selection, and <kbd>X</kbd> for **Inspect**. Repairs narrow seam gaps, generates `Box`, `Convex hull`, `Exact mesh` (`collision/*.bcm`), or `None` collision, and saves directly into a local mod (default `Extracted Assets`). | Cutting architectural pieces or campaign set-dressing props out of level geometry without leaving Studio. |
 
-### Installing & Running `snapmap-converters`
+### Installing & Running Doomforge (`doomforge.exe`)
 
-The 17 standalone Python converters turn models, room geometry, images and sound into game files. Pick one from the table below or download the bundle. Keep the converters and your original assets outside the mod folder.
+[Doomforge](https://github.com/doom-snapmap/doomforge) supersedes the legacy `snapmap-converters` Python scripts with a single standalone Windows application (`doomforge.exe`) featuring a visual authoring IDE (`doomforge ui`), native C/C++20 compilers for all 17 workflows, a 7-layer offline Build-Check (`doomforge audit --coop`), a D3D11/WARP render-sheet oracle, `< 50 ms` Live-Link reload into running DOOM 2016 (`Reload in DOOM`), and s&box-style **Game Mounts** (`doomforge mount`). No Python or pip installation is required for the core app or converters.
 
-- **Download all 17 tools at once:** [All 17 Converters Bundle (`doom2016-community-converters.zip`)](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-community-converters.zip)
-- **Verify archive integrity:** [SHA-256 Checksums (`SHA256SUMS.txt`)](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/SHA256SUMS.txt)
+- **Source & builds:** [Doomforge on GitHub (`doom-snapmap/doomforge`)](https://github.com/doom-snapmap/doomforge)
+- **Open directly from Studio:** Click **Open in Doomforge** in Snapmap+ Studio's **Mods** tab to edit any local mod workspace.
 
-Install 64-bit Python 3.12, then install all model, animation, and image dependencies once in PowerShell:
-
-```powershell
-py -3.12 -m pip install numpy assimp-py==1.2.0 Pillow
-```
-
-Extract the bundle, then unpack the individual ZIPs you need. Run the commands in PowerShell where the script and its inputs are available. Try `py -3.12 module.py --help` or substitute another tool name. Give each converter a destination. Add `--dry-run` to preview the paths and see which files already exist. Check those files before using `--force`.
+Run `doomforge convert list` to see all 17 built-in commands, or `doomforge mount list --json` to inspect auto-detected local game installs. Add `--dry-run` to preview output paths before writing.
 
 ### Complete 17-Converter Reference
 
-| Tool & Direct Download | Accepted Inputs | Mod Output Folders & Files | Key Options & Notes |
+| Command | Accepted Inputs | Mod Output Folders & Files | Key Options & Notes |
 |---|---|---|---|
-| `bmodel.py`<br>[`doom2016-bmodel.zip`](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-bmodel.zip) | `.obj`, binary `.fbx`, `.glb`, `.gltf` | `meshes/<name>.bmodel` | Static prop geometry (up to 65,535 split vertices per draw). Options: `--name`, `--material`, `--slot "Slot=path"`, `--scale`, `--mod`, `--force`. |
-| `md6.py`<br>[`doom2016-md6.zip`](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-md6.zip) | Rigged `.fbx`, `.glb`, `.gltf`, or rigid `.obj` | `meshes/<name>.bmd6model`<br>`meshes/<name>.bmd6skl`<br>`meshes/<name>.md6.decl` | Skinned character, weapon, or articulated prop (up to 248 joints, 4 weights/vertex). Options: `--clip alias=stem` (repeatable), `--limit-weights`, `--material`, `--slot`, `--scale`, `--mod`. |
-| `animation.py`<br>[`doom2016-animation.zip`](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-animation.zip) | Baked `.fbx`, `.glb`, `.gltf` action, or sampled `.json` | `animations/<name>.bmd6anim` | Cooks one R1 skeletal action (2 to 4,096 frames, 1 to 240 fps, default 30 fps) or JSON pose tracks (`mp_male` / `tp_body` profiles or custom rig). Options: `--action`, `--rig`, `--skeleton`, `--fps`, `--start`, `--end`, `--scale`, `--mod`. |
-| `rebind.py`<br>[`doom2016-rebind.zip`](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-rebind.zip) | Cooked inline `.bmodel` (v`0x1B`) | Console listing, or `meshes/<name>.bmodel` | With no flags, prints exact embedded surface material names. Pass repeatable `--replace old=new` (and `--mod` for mod-local `materials/...`) to rewrite material paths cleanly. |
-| `breakable.py`<br>[`doom2016-breakable.zip`](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-breakable.zip) | Pre-fractured `.obj`, `.fbx`, `.glb`, `.gltf` (up to 255 closed mesh objects) | `meshes/<name>.dmodel`<br>`decls/breakable/<name>.decl` | Discrete destructible piece model with per-piece convex collision hulls. Options: `--material`, `--slot`, `--collision-material` (default `textures/common/collision/collision_metal`), `--scale`, `--mod`. |
-| `particle.py`<br>[`doom2016-particle.zip`](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-particle.zip) | Low-poly `.obj`, `.fbx`, `.glb`, `.gltf` | `meshes/<name>.pmodel` | Static mesh particle geometry within DOOM's 34-quad (136-vertex) budget (never decimates silently). Options: `--name`, `--scale`. |
-| `collision.py`<br>[`doom2016-collision.zip`](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-collision.zip) | Capsule or sphere JSON, or scene geometry | `collision/<name>.bcm` for one shape. Room solids and floor support under `map-modules/<id>/`. | Use `--room hall` with a mod root, or `--module hall` with a `map-modules/` destination. Repeat `--flight` for flight volumes. |
-| `module.py`<br>[`doom2016-module.zip`](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-module.zip) | OBJ, FBX, GLB, glTF or inline BMODEL | `map-modules/<id>.decl`, `decls/snapmoduleinfo/<id>.decl`, palette model, outlines and Play files | Pass the mod root with `--name hall`. Check the cooked pair with `--validate`. |
-| `nav.py`<br>[`doom2016-nav.zip`](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-nav.zip) | Room geometry or BCM8 collision | `map-modules/<id>/<id>.baas_monster48`, `96` and `128` | Use `--room hall` and match the room's doorway and coordinate settings. |
-| `sbsp.py`<br>[`doom2016-sbsp.zip`](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-sbsp.zip) | Room geometry, BCM8 collision or sound zones | `map-modules/<id>/<id>.sbsp` | Use `--room hall` for a sound BSP. Use `--zones` to describe separate spaces and their acoustic connections. |
-| `texture.py`<br>[`doom2016-texture.zip`](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-texture.zip) | 8-bit `.png`, `.tga`, `.bmp`, `.jpg`, `.webp`, `.tif`, `.dds` | `images/<name>.bimage`<br>Optional `materials/<name>.decl` | Cooks BIM v7 2D textures with mipmaps. Options: `--format bc1|bc3|bc7|rgba8` (default `bc3`), `--single` (no mips), `--material` (unlit `textureonly`), or `--emissive N` (`basicemissive`). |
-| `material.py`<br>[`doom2016-material.zip`](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-material.zip) | Albedo image + optional normal, specular/metallic, smoothness/roughness, or ORM maps | `images/<name>_albedo.bimage`<br>`images/<name>_normal.bimage`<br>`images/<name>_specular.bimage`<br>`images/<name>_smoothness.bimage`<br>`materials/<name>.decl` | Builds a lit static prop material (`outsidenonvmtr`, alpha cutout `< 0.3`). Options: `--normal`, `--flip-green` (use for positive-up / Studio OBJ normals), `--specular`, `--metallic`, `--smoothness`, `--roughness`, `--orm` (G=roughness, B=metalness), `--surface` (default `surftype_metal`), `--format bc3|rgba8`. |
-| `vmtr.py`<br>[`doom2016-vmtr.zip`](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-vmtr.zip) | `<DOOM>\virtualtextures` path + stock material name | Four `images/<name>_<role>.bimage` maps + `materials/<name>.decl` | Decodes a retail 3-plane virtual-texture surface into loose maps (up to 8192 px/edge) when you want an independent editable copy. Options: `--name`, `--mip N` (`1` halves, `2` quarters), `--surface`, `--format bc3|rgba8`. |
-| `cubemap.py`<br>[`doom2016-cubemap.zip`](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-cubemap.zip) | Folder with 6 square power-of-two faces (`px`, `nx`, `py`, `ny`, `pz`, `nz`) | `images/<name>.bimage`<br>Optional `materials/<name>.decl` | Packs a 6-face BC3 cube `.bimage` down to 4x4 mips. Add `--sky` to emit a ready-to-use `type sky` material declaration. |
-| `decal.py`<br>[`doom2016-decal.zip`](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-decal.zip) | Straight-alpha diffuse image + optional normal & specular | `atlases/decals/decals/<name>.bimage`<br>`images/decals/<name>.bimage`<br>`materials/decals/<name>.decl` | Cooks BC7 projected decal atlas, companion `.bimage` dependencies (`_n`, `_s` for normal/specular), and decal material. Keep all three output folders together. |
-| `icon.py`<br>[`doom2016-icon.zip`](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-icon.zip) | Transparent 8-bit image (`.png`, `.tga`, `.webp`) | `images/icons/<name>.bimage`<br>`materials/icons/<name>.decl` | Trims transparent margins, centers art at 92% of a single-level 256x256 BC3 canvas, and writes a `guiblend` material (`materials/icons/<name>`). Options: `--fraction 0..1` (`0.74` suits crisp white symbols), `--canvas` (skip crop on pre-framed 256x256 art). |
-| `wem.py`<br>[`doom2016-wem.zip`](https://raw.githubusercontent.com/doom-snapmap/snapmap-converters/downloads/doom2016-wem.zip) | Uncompressed signed 16-bit PCM `.wav` (1, 2, 3, 4, or 6 channels) | `<out>/<name>.wem` | Encodes Wwise IMA ADPCM `.wem` media for external `.bnk` soundbank builds. Keep loose `.wem` files outside your mod folder; for direct script playback without banks, keep `.wav` files in `audio/` or `sounds/`. |
+| `doomforge convert bmodel` | `.obj`, binary `.fbx`, `.glb`, `.gltf` | `meshes/<name>.bmodel` | Static prop geometry (up to 65,535 split vertices per draw). Options: `--name`, `--material`, `--slot "Slot=path"`, `--scale`, `--mod`, `--force`. |
+| `doomforge convert md6` | Rigged `.fbx`, `.glb`, `.gltf`, or rigid `.obj` | `meshes/<name>.bmd6model`<br>`meshes/<name>.bmd6skl`<br>`meshes/<name>.md6.decl` | Skinned character, weapon, or articulated prop (up to 248 joints, 4 weights/vertex). Options: `--clip alias=stem` (repeatable), `--limit-weights`, `--material`, `--slot`, `--scale`, `--mod`. |
+| `doomforge convert animation` | Baked `.fbx`, `.glb`, `.gltf` action, or sampled `.json` | `animations/<name>.bmd6anim` | Cooks one R1 skeletal action (2 to 4,096 frames, 1 to 240 fps, default 30 fps) or JSON pose tracks (`mp_male` / `tp_body` profiles or custom rig). Options: `--action`, `--rig`, `--skeleton`, `--fps`, `--start`, `--end`, `--scale`, `--mod`. |
+| `doomforge convert rebind` | Cooked inline `.bmodel` (v`0x1B`) | Console listing, or `meshes/<name>.bmodel` | With no flags, prints exact embedded surface material names. Pass repeatable `--replace old=new` (and `--mod` for mod-local `materials/...`) to rewrite material paths cleanly. |
+| `doomforge convert breakable` | Pre-fractured `.obj`, `.fbx`, `.glb`, `.gltf` (up to 255 closed mesh objects) | `meshes/<name>.dmodel`<br>`decls/breakable/<name>.decl` | Discrete destructible piece model with per-piece convex collision hulls. Options: `--material`, `--slot`, `--collision-material` (default `textures/common/collision/collision_metal`), `--scale`, `--mod`. |
+| `doomforge convert particle` | Low-poly `.obj`, `.fbx`, `.glb`, `.gltf` | `meshes/<name>.pmodel` | Static mesh particle geometry within DOOM's 34-quad (136-vertex) budget (never decimates silently). Options: `--name`, `--scale`. |
+| `doomforge convert collision` | Capsule or sphere JSON, or scene geometry | `collision/<name>.bcm` for one shape. Room solids and floor support under `map-modules/<id>/`. | Use `--room hall` with a mod root, or `--module hall` with a `map-modules/` destination. Repeat `--flight` for flight volumes. |
+| `doomforge convert module` | OBJ, FBX, GLB, glTF or inline BMODEL | `map-modules/<id>.decl`, `decls/snapmoduleinfo/<id>.decl`, palette model, outlines and Play files | Pass the mod root with `--name hall`. Check the cooked pair with `--validate`. |
+| `doomforge convert nav` | Room geometry or BCM8 collision | `map-modules/<id>/<id>.baas_monster48`, `96` and `128` | Use `--room hall` and match the room's doorway and coordinate settings. |
+| `doomforge convert sbsp` | Room geometry, BCM8 collision or sound zones | `map-modules/<id>/<id>.sbsp` | Use `--room hall` for a sound BSP. Use `--zones` to describe separate spaces and their acoustic connections. |
+| `doomforge convert texture` | 8-bit `.png`, `.tga`, `.bmp`, `.jpg`, `.webp`, `.tif`, `.dds` | `images/<name>.bimage`<br>Optional `materials/<name>.decl` | Cooks BIM v7 2D textures with mipmaps. Options: `--format bc1|bc3|bc7|rgba8` (default `bc3`), `--single` (no mips), `--material` (unlit `textureonly`), or `--emissive N` (`basicemissive`). |
+| `doomforge convert material` | Albedo image + optional normal, specular/metallic, smoothness/roughness, or ORM maps | `images/<name>_albedo.bimage`<br>`images/<name>_normal.bimage`<br>`images/<name>_specular.bimage`<br>`images/<name>_smoothness.bimage`<br>`materials/<name>.decl` | Builds a lit static prop material (`outsidenonvmtr`, alpha cutout `< 0.3`). Options: `--normal`, `--flip-green` (use for positive-up / Studio OBJ normals), `--specular`, `--metallic`, `--smoothness`, `--roughness`, `--orm` (G=roughness, B=metalness), `--surface` (default `surftype_metal`), `--format bc3|rgba8`. |
+| `doomforge convert vmtr` | `<DOOM>\virtualtextures` path + stock material name | Four `images/<name>_<role>.bimage` maps + `materials/<name>.decl` | Decodes a retail 3-plane virtual-texture surface into loose maps (up to 8192 px/edge) when you want an independent editable copy. Options: `--name`, `--mip N` (`1` halves, `2` quarters), `--surface`, `--format bc3|rgba8`. |
+| `doomforge convert cubemap` | Folder with 6 square power-of-two faces (`px`, `nx`, `py`, `ny`, `pz`, `nz`) | `images/<name>.bimage`<br>Optional `materials/<name>.decl` | Packs a 6-face BC3 cube `.bimage` down to 4x4 mips. Add `--sky` to emit a ready-to-use `type sky` material declaration. |
+| `doomforge convert decal` | Straight-alpha diffuse image + optional normal & specular | `atlases/decals/decals/<name>.bimage`<br>`images/decals/<name>.bimage`<br>`materials/decals/<name>.decl` | Cooks BC7 projected decal atlas, companion `.bimage` dependencies (`_n`, `_s` for normal/specular), and decal material. Keep all three output folders together. |
+| `doomforge convert icon` | Transparent 8-bit image (`.png`, `.tga`, `.webp`) | `images/icons/<name>.bimage`<br>`materials/icons/<name>.decl` | Trims transparent margins, centers art at 92% of a single-level 256x256 BC3 canvas, and writes a `guiblend` material (`materials/icons/<name>`). Options: `--fraction 0..1` (`0.74` suits crisp white symbols), `--canvas` (skip crop on pre-framed 256x256 art). |
+| `doomforge convert wem` | Uncompressed signed 16-bit PCM `.wav` (1, 2, 3, 4, or 6 channels) | `<out>/<name>.wem` | Encodes Wwise IMA ADPCM `.wem` media for external `.bnk` soundbank builds. Keep loose `.wem` files outside your mod folder; for direct script playback without banks, keep `.wav` files in `audio/` or `sounds/`. |
 
 ### Common CLI Workflow Examples
 
@@ -96,20 +90,23 @@ Give your mod a `mod.json` listing and press **Refresh** once to establish its i
 $mod = "$env:LOCALAPPDATA\snapmap-plus\mods\arena-pack"
 
 # 1. Cook a lit PBR static material and a multi-slot static prop mesh
-py -3.12 material.py panel_albedo.png $mod --name props/panel --normal panel_n.png --orm panel_orm.png
-py -3.12 bmodel.py panel.glb $mod --name props/panel --slot "Screen=materials/props/panel" --slot "Frame=models/mapobjects/prop/arcademachine"
+doomforge convert material panel_albedo.png $mod --name props/panel --normal panel_n.png --orm panel_orm.png
+doomforge convert bmodel panel.glb $mod --name props/panel --slot "Screen=materials/props/panel" --slot "Frame=models/mapobjects/prop/arcademachine"
 
 # 2. Inspect or rebind embedded material paths inside an existing .bmodel
-py -3.12 rebind.py "$mod\meshes\props\panel.bmodel"
-py -3.12 rebind.py "$mod\meshes\props\panel.bmodel" $mod --name props/panel_alt --replace "models/mapobjects/prop/arcademachine=materials/props/panel"
+doomforge convert rebind "$mod\meshes\props\panel.bmodel"
+doomforge convert rebind "$mod\meshes\props\panel.bmodel" $mod --name props/panel_alt --replace "models/mapobjects/prop/arcademachine=materials/props/panel"
 
 # 3. Cook an unlit or emissive sign texture and a 256x256 Toybox icon
-py -3.12 texture.py neon_sign.png $mod --name props/neon_sign --emissive 2.5
-py -3.12 icon.py panel_icon.png $mod --name panel
+doomforge convert texture neon_sign.png $mod --name props/neon_sign --emissive 2.5
+doomforge convert icon panel_icon.png $mod --name panel
 
 # 4. Cook a rigged MD6 character/prop and bake a skeletal animation clip against its cooked skeleton
-py -3.12 md6.py turret.glb $mod --name actors/turret --material materials/turret/body --clip fire=turret/fire --limit-weights
-py -3.12 animation.py turret.glb $mod --name turret/fire --action "Fire" --rig actors/turret --skeleton "$mod\meshes\actors\turret.bmd6skl"
+doomforge convert md6 turret.glb $mod --name actors/turret --material materials/turret/body --clip fire=turret/fire --limit-weights
+doomforge convert animation turret.glb $mod --name turret/fire --action "Fire" --rig actors/turret --skeleton "$mod\meshes\actors\turret.bmd6skl"
+
+# 5. Run the 7-layer offline Build-Check and co-op simulation before booting DOOM
+doomforge audit $mod --coop --json
 ```
 
 <div class="guide-callout is-tip">
@@ -127,30 +124,30 @@ Use the **output** frame count and rate for `at` cues. The file clock can be in 
 
 ### Building a room from scene geometry
 
-For a complete room, start with `module.py`. This example uses a Z-up mesh already measured in DOOM units. Leave out `--z-up --scale 1` for a Y-up source in meters. Point faces toward playable space and keep the same origin, scale and doorway options on every pass.
+For a complete room, start with `doomforge convert module`. This example uses a Z-up mesh already measured in DOOM units. Leave out `--z-up --scale 1` for a Y-up source in meters. Point faces toward playable space and keep the same origin, scale and doorway options on every pass.
 
 ```powershell
 $mod = "$env:LOCALAPPDATA\snapmap-plus\mods\arena-pack"
-py module.py room.obj $mod --name hall --z-up --scale 1
-py module.py --validate $mod --name hall
+doomforge convert module room.obj $mod --name hall --z-up --scale 1
+doomforge convert module --validate $mod --name hall
 ```
 
 The converter writes a raw module, its Blueprint card and the supporting files. Keep them together. An unbuilt [`type module` source](/guides/modding/modules-and-worlds#authoring-modules-with-type-module) takes a different route through **Refresh**.
 
-For a single rail or other solid object, `py collision.py rail.obj $mod --name rail --z-up --scale 1` gives you `collision/rail.bcm`. To build **individual room components**, run only the commands you need in a separate staging folder. The full converter already creates these files.
+For a single rail or other solid object, `doomforge convert collision rail.obj $mod --name rail --z-up --scale 1` gives you `collision/rail.bcm`. To build **individual room components**, run only the commands you need in a separate staging folder. The full converter already creates these files.
 
 ```powershell
 $stage = ".\room-check"
-py collision.py room.obj $stage --room hall --z-up --scale 1
-py nav.py room.obj $stage --room hall --z-up --scale 1
-py sbsp.py room.obj $stage --room hall --z-up --scale 1
+doomforge convert collision room.obj $stage --room hall --z-up --scale 1
+doomforge convert nav room.obj $stage --room hall --z-up --scale 1
+doomforge convert sbsp room.obj $stage --room hall --z-up --scale 1
 ```
 
 Inspect `room-check\map-modules\hall\`. The player hits `_combo/world.bcm`, placement uses `hall_floor_collision.bcm`, monsters navigate on the three `hall.baas_monster*` files and sound uses `hall.sbsp`. Compare those files with the render model before copying them into the matching mod folder.
 
-If the full conversion changed the collision, use the finished `"$mod\map-modules\hall\_combo\world.bcm"` as input to `nav.py` and `sbsp.py` in place of `room.obj`. Omit the scale and axis options for that cooked input. For example, `module.py --sky` opens the roof. Rebuilding from the original mesh could put it back.
+If the full conversion changed the collision, use the finished `"$mod\map-modules\hall\_combo\world.bcm"` as input to `doomforge convert nav` and `doomforge convert sbsp` in place of `room.obj`. Omit the scale and axis options for that cooked input. For example, `doomforge convert module --sky` opens the roof. Rebuilding from the original mesh could put it back.
 
-The original commands still work. Pass `"$stage\map-modules" --module hall` to `collision.py` and `"$stage\map-modules\hall" --name hall` to `nav.py` and `sbsp.py`. After assembly, run `py module.py --validate $mod --name hall` again. Check doorway joins in Blueprint and walk the room in Play.
+The original commands still work. Pass `"$stage\map-modules" --module hall` to `collision` and `"$stage\map-modules\hall" --name hall` to `nav` and `sbsp`. After assembly, run `doomforge convert module --validate $mod --name hall` again. Check doorway joins in Blueprint and walk the room in Play.
 
 ### Gameplay requirements
 
@@ -435,15 +432,15 @@ DOOM (2016) splits lit surface materials into two distinct rendering paths, so p
 
 | Surface Category | Program & Texture Layout | What It Provides |
 |---|---|---|
-| **Static world props & rigid pickups** (`.bmodel` from `material.py`) | `outsidenonvmtr` (plus `shadownonvmtr` / `prezdraw`) reading four loose 2D `.bimage` maps (`sparediffusemap`, `sparebumpmap`, `sparespecularmap`, `sparepowermap`) | Fast rigid-prop PBR lighting with `surftype_metal` (or custom `--surface`) and alpha cutout `< 0.3`. Built for static world geometry — it does not drive organic subsurface shading, living wounds, stagger pulses, or corpse burn-away. |
+| **Static world props & rigid pickups** (`.bmodel` from `doomforge convert material`) | `outsidenonvmtr` (plus `shadownonvmtr` / `prezdraw`) reading four loose 2D `.bimage` maps (`sparediffusemap`, `sparebumpmap`, `sparespecularmap`, `sparepowermap`) | Fast rigid-prop PBR lighting with `surftype_metal` (or custom `--surface`) and alpha cutout `< 0.3`. Built for static world geometry — it does not drive organic subsurface shading, living wounds, stagger pulses, or corpse burn-away. |
 | **Animated characters, custom demons & `player_skins` (`fp_hands` / `tp_body`)** | Virtual-textured character skinning: `skinvmtr` (bodies) and `skinvmtrwounds` (wounds and gibs), or Graphics SDK `type layered` / `type recolourable` compiling directly onto `skinvmtr` / `skinvmtrwounds` / `skinvmtr_custom` over a private virtual-texture board (`virtual-textures/<family>`, e.g. `_SkinBoard`) | Full skeletal character rendering with `surftype_flesh` subsurface scattering, per-texel specular gloss, dynamic gore wounds, Glory Kill stagger highlights, and native `deathfadeopacity` corpse burn-away dissolve. |
 
 Keep four character-material rules in mind when shading demons, first-person `fp_hands`, and third-person `tp_body` player skins:
 
 - **Subsurface scattering (`surftype_flesh`):** `skinvmtr` and `skinvmtrwounds` enable DOOM's `USE_SSS_LOOKUP` skin shader (`sssmaskscale`, `sssblurradius`, `sssblurscale`, `ssscattering`) alongside `surftype_flesh`, giving exposed hands, skin, and demon flesh soft light scatter instead of rigid metallic shading.
-- **Per-texel specular gloss & tangent-space normal Y convention:** Virtual-texture character pages pack albedo + normal X (plane 0), specular/SSS + normal Y (plane 1, with `packedspec 1` on `skinvmtr` or unpacked `packedspec 0` on `type layered`), and per-texel smoothness/power (plane 2), reconstructing normal Z in the shader. DOOM expects tangent-space normal green (Y) pointing along increasing image V (DirectX convention); flip the green channel (pass `--flip-green` in `material.py` or invert G in your texture baker) when converting positive-up OpenGL, Blender, or Studio OBJ normal maps.
+- **Per-texel specular gloss & tangent-space normal Y convention:** Virtual-texture character pages pack albedo + normal X (plane 0), specular/SSS + normal Y (plane 1, with `packedspec 1` on `skinvmtr` or unpacked `packedspec 0` on `type layered`), and per-texel smoothness/power (plane 2), reconstructing normal Z in the shader. DOOM expects tangent-space normal green (Y) pointing along increasing image V (DirectX convention); flip the green channel (pass `--flip-green` in `doomforge convert material` or invert G in your texture baker) when converting positive-up OpenGL, Blender, or Studio OBJ normal maps.
 - **Native `deathfadeopacity` corpse burn-away & Glory Kill pulse:** Demon bodies and wounds on `skinvmtr` / `skinvmtrwounds` read `deathfadeopacity` directly so DOOM's `FX_START_DEATH_2` burn-away dissolves corpses cleanly, and respond to stagger highlight parms (`pulsefreq`, `pulseinfo`, `pulseparms`, `pulsecolor`) without custom scripts. For hair cards on demons, use Snapmap+'s `snapmapplus/hair/hairprez`, `hairshadow`, and `hairblending` variants so hair dissolves in lockstep with `deathfadeopacity`.
-- **Standalone static props stay on `outsidenonvmtr`:** Use `material.py` for non-skinned `.bmodel` props and rigid pickups where loose `.bimage` maps are simpler and no virtual-texture board is needed.
+- **Standalone static props stay on `outsidenonvmtr`:** Use `doomforge convert material` for non-skinned `.bmodel` props and rigid pickups where loose `.bimage` maps are simpler and no virtual-texture board is needed.
 
 ### Declarative Material Types (`materials/*.decl`)
 
@@ -829,7 +826,7 @@ Files in `decls/gorewounds/<name>.decl` starting with `type wound` define locali
 
 ### Private Virtual Texture Families (`virtual-textures/`)
 
-Most mods use loose `.bimage` maps cooked with `texture.py` or `material.py`, or typed `layered` materials over existing virtual-texture pages. When a high-detail demon or prop pack ships its own streamed virtual-texture page family, its files must follow the private `virtual-textures/` layout strictly:
+Most mods use loose `.bimage` maps cooked with `doomforge convert texture` or `doomforge convert material`, or typed `layered` materials over existing virtual-texture pages. When a high-detail demon or prop pack ships its own streamed virtual-texture page family, its files must follow the private `virtual-textures/` layout strictly:
 
 - **Family path:** `virtual-textures/<family>` in lowercase (nested subfolders such as `virtual-textures/skins/knight` are allowed). Never include `_vmtr` anywhere in `<family>`, because names containing `_vmtr` bind DOOM's stock virtual-texture family.
 - **Member files:** `virtual-textures/<family>_sq<N>.mega2`, where `<N>` runs from `1` to `16` with **no leading zero** (`_sq1.mega2` through `_sq16.mega2`, covering a 4x4 grid of 512x512 level-0 page squares across 12 mip levels). Include only the squares your family uses.

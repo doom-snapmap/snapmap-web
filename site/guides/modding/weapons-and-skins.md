@@ -204,7 +204,7 @@ viewmodel {
 }
 ```
 
-1. Use [`md6.py` and `animation.py`](/guides/modding/converters-and-graphics#common-cli-workflow-examples) to check the attachment joints, action names and clip lengths. The reference `animations/heavy_rifle/fire.md6anim` points to `animations/heavy_rifle/fire.bmd6anim` on disk.
+1. Use [`doomforge convert md6` and `animation`](/guides/modding/converters-and-graphics#common-cli-workflow-examples) to check the attachment joints, action names and clip lengths. The reference `animations/heavy_rifle/fire.md6anim` points to `animations/heavy_rifle/fire.bmd6anim` on disk.
 2. Count frames from **1**. At 30 fps, `at 8 reload` transfers ammo about 0.23 seconds into the action. The reload clip in this example needs at least nine frames. **Refresh** checks the clip, positive frame rate and available cooked frame bounds. The compiler converts frames to native indices.
 3. Put cues in playback order. `sound`, `fire`, `reload` and `event` run on the hands track. `hide` and `show` take a mesh name. For an effect, use a condition such as `at 2 fx FX_CINEMATIC_5`. If you provide a separate `view_animation` for a state, it receives the visual cues.
 4. Test the pickup alone. **Refresh** builds the hands graph, attachment tags and frame events for this weapon. It also finds local graph fragments and carrier models referenced by hand-authored weapons. Keep all three registration lists out of `mod.json` when building a new rig.

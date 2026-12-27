@@ -12,7 +12,7 @@ Choose a connected room when players need to walk through a doorway into the nex
 | Starting point | What you save | How you check it |
 |---|---|---|
 | Dimensions, a scene model or a supported installed level | [A `type module` source](#authoring-modules-with-type-module) at `map-modules/<id>.decl` | Run **Refresh** in Studio to build it. |
-| Geometry you want to cook outside Studio | [A converted module](#building-a-room-with-modulepy) with a raw declaration, Blueprint card and companion files | Run `module.py --validate` on that pair, then **Refresh**. |
+| Geometry you want to cook outside Studio | [A converted module](#building-a-room-with-doomforge) with a raw declaration, Blueprint card and companion files | Run `doomforge convert module --validate` on that pair, then **Refresh**. |
 | A stock reconstruction recipe from a world exporter | [The original `.source.json` record](#keeping-a-stock-room-recipe) beside its declaration | Keep both files with the source folder. |
 
 <div class="guide-cards">
@@ -138,7 +138,7 @@ You can also inspect and place custom modules straight from Snapmap+ Studio. Exp
 
 Save the room you want to edit as `map-modules/<name>.decl`. The first field is `type module`. Run **Refresh** to compile the room, create its Blueprint card and outlines, and build missing companions under `.build/`. Keep editing the original declaration. You can rebuild the generated copies at any time.
 
-Pick one source per room ID. A typed source awaiting its first **Refresh** has no cooked room and card for `module.py --validate` to check. If a converter already wrote a raw room for that ID, give the new source a different name.
+Pick one source per room ID. A typed source awaiting its first **Refresh** has no cooked room and card for `doomforge convert module --validate` to check. If a converter already wrote a raw room for that ID, give the new source a different name.
 
 ### 1. Procedural Box Rooms (`source room`)
 
@@ -205,7 +205,7 @@ When you want doorways only on specific walls instead of all four sides, set `po
 
 ### 2. Custom Blender & Cutout Arenas (`source scene`)
 
-`source scene` builds a Blueprint module around any cooked `.bmodel` mesh—whether modeled from scratch in Blender and cooked via `bmodel.py`, cut from a Campaign level, or ported from another game. Point `model` (or `scene`) at `meshes/<name>.bmodel` (or place the palette mesh directly at `map-modules/palettes/mega_blessed/<name>.bmodel`). If your mesh connects to other rooms, cut the `512 x 256` doorway openings into the mesh geometry before exporting and declare matching `portal` blocks; for a standalone arena, set `portals none`:
+`source scene` builds a Blueprint module around any cooked `.bmodel` mesh—whether modeled from scratch in Blender and cooked via `doomforge convert bmodel`, cut from a Campaign level, or ported from another game. Point `model` (or `scene`) at `meshes/<name>.bmodel` (or place the palette mesh directly at `map-modules/palettes/mega_blessed/<name>.bmodel`). If your mesh connects to other rooms, cut the `512 x 256` doorway openings into the mesh geometry before exporting and declare matching `portal` blocks; for a standalone arena, set `portals none`:
 
 ```decl map-modules/foundry_arena.decl
 {
@@ -287,14 +287,14 @@ The sidecar contains one record with `source`, `recipe`, `resources` and `files`
 
 ---
 
-## Building a room with `module.py`
+## Building a room with Doomforge
 
 Use the [room converter](/guides/modding/converters-and-graphics#building-a-room-from-scene-geometry) when you want to assemble a complete room outside Studio. Here `room.obj` is already Z-up and measured in DOOM units. Keep it outside the mod. For a source measured in meters, use the appropriate import scale instead of `--scale 1`.
 
 ```powershell
 $mod = "$env:LOCALAPPDATA\snapmap-plus\mods\outpost-kit"
-py module.py room.obj $mod --name hall --z-up --scale 1
-py module.py --validate $mod --name hall
+doomforge convert module room.obj $mod --name hall --z-up --scale 1
+doomforge convert module --validate $mod --name hall
 ```
 
 This writes a raw `map-modules/hall.decl` paired with `decls/snapmoduleinfo/hall.decl`, the render model at `map-modules/palettes/mega_blessed/hall.bmodel` and the room files under `map-modules/hall/`. The validator reads the cooked pair. Keep those files with the mod when you move it. Never replace the raw declaration with a `type module` block under the same name.

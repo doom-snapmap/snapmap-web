@@ -51,13 +51,13 @@ Run the converters from the folder containing the GLB. Use the action spelling f
 ```powershell
 $mod = "$env:LOCALAPPDATA\snapmap-plus\mods\dark-knight"
 
-py md6.py dark_knight.glb $mod --name dark_knight --material materials/dark_knight/body `
+doomforge convert md6 dark_knight.glb $mod --name dark_knight --material materials/dark_knight/body `
   --clip idle=dark_knight/idle --clip walk=dark_knight/walk `
   --clip slash=dark_knight/slash
 
-py animation.py dark_knight.glb $mod --action "Idle"  --name dark_knight/idle  --rig dark_knight --skeleton "$mod\meshes\dark_knight.bmd6skl" --fps 30
-py animation.py dark_knight.glb $mod --action "Walk"  --name dark_knight/walk  --rig dark_knight --skeleton "$mod\meshes\dark_knight.bmd6skl" --fps 30
-py animation.py dark_knight.glb $mod --action "Slash" --name dark_knight/slash --rig dark_knight --skeleton "$mod\meshes\dark_knight.bmd6skl" --fps 30
+doomforge convert animation dark_knight.glb $mod --action "Idle"  --name dark_knight/idle  --rig dark_knight --skeleton "$mod\meshes\dark_knight.bmd6skl" --fps 30
+doomforge convert animation dark_knight.glb $mod --action "Walk"  --name dark_knight/walk  --rig dark_knight --skeleton "$mod\meshes\dark_knight.bmd6skl" --fps 30
+doomforge convert animation dark_knight.glb $mod --action "Slash" --name dark_knight/slash --rig dark_knight --skeleton "$mod\meshes\dark_knight.bmd6skl" --fps 30
 ```
 
 Check the joint list and the sample count reported by the converters. The three rig files are `meshes/dark_knight.bmd6model`, `meshes/dark_knight.bmd6skl` and `meshes/dark_knight.md6.decl`. The clips go under `animations/dark_knight/`.
@@ -191,7 +191,7 @@ edge {
 
 #### Checking headshots
 
-**Refresh** follows the model to its cooked skeleton. A missing `head_joint` produces a build error naming the joint and actor. Check the joint list from `md6.py`, especially after re-exporting a rig.
+**Refresh** follows the model to its cooked skeleton. A missing `head_joint` produces a build error naming the joint and actor. Check the joint list from `doomforge convert md6`, especially after re-exporting a rig.
 
 The compiler creates a damage group with `headShot = true` and an aim point named `sh_aim_head` attached to that joint. It keeps these changes local to this actor, so another actor can share the model. A custom `damage` declaration takes precedence over the generated damage group. A custom `targeting` declaration takes precedence over the generated aim points. You can override either one independently.
 
