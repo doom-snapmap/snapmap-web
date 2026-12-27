@@ -53,10 +53,10 @@ Studio provides two built-in export surfaces: **Assets > Export** (supporting si
 
 ### Installing & Running Doomforge (`doomforge.exe`)
 
-[Doomforge](https://github.com/doom-snapmap/doomforge) supersedes the legacy `snapmap-converters` Python scripts with a single standalone Windows application (`doomforge.exe`) featuring a visual authoring IDE (`doomforge ui`), native C/C++20 compilers for all 17 workflows, a 7-layer offline Build-Check (`doomforge audit --coop`), a D3D11/WARP render-sheet oracle, `< 50 ms` Live-Link reload into running DOOM 2016 (`Reload in DOOM`), and s&box-style **Game Mounts** (`doomforge mount`). No Python or pip installation is required for the core app or converters.
+[Doomforge](https://github.com/doom-snapmap/doomforge) supersedes the legacy `snapmap-converters` Python scripts with a single standalone Windows application (`doomforge.exe`) featuring a visual authoring IDE (`doomforge ui`), native C/C++20 compilers for all 17 workflows, a 7-layer offline Build-Check (`doomforge audit --coop`), an embedded Lua 5.4 Host/Client co-op simulator (`doomforge sim --coop`), a D3D11/WARP render-sheet oracle, and s&box-style **Game Mounts** (`doomforge mount`). No Python or pip installation is required for the core app or converters.
 
 - **Source & builds:** [Doomforge on GitHub (`doom-snapmap/doomforge`)](https://github.com/doom-snapmap/doomforge)
-- **Open directly from Studio:** Click **Open in Doomforge** in Snapmap+ Studio's **Mods** tab to edit any local mod workspace.
+- **Standalone mod folders:** Doomforge and Snapmap+ stay completely independent. Use **New Mod...**, **Open Mod...**, **Save**, and **Save Mod As...** in Doomforge to write a Format-2 mod folder (for example into `%LOCALAPPDATA%\snapmap-plus\mods\<slug>`), then press **Refresh** in Snapmap+ Studio's **Mods** tab to load, toggle, or publish it to the Workshop.
 
 Run `doomforge convert list` to see all 17 built-in commands, or `doomforge mount list --json` to inspect auto-detected local game installs. Add `--dry-run` to preview output paths before writing.
 
